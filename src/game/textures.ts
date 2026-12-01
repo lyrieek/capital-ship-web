@@ -58,13 +58,3 @@ export function paintHull(ctx: CanvasRenderingContext2D, ship: Ship, scale: numb
 
   ctx.restore();
 }
-
-export function paintParticle(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  ctx.clearRect(0, 0, width, height);
-  const gradient = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, width / 2);
-  gradient.addColorStop(0, "rgba(255,255,255,1)");
-  gradient.addColorStop(0.6, "rgba(255,255,255,.85)");
-  gradient.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, width, height);
-}

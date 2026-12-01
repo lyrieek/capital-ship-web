@@ -3,11 +3,13 @@
 import {
   Color3,
   DynamicTexture,
+  LinesMesh,
   MeshBuilder,
   StandardMaterial,
   TransformNode,
   Vector3,
-  type LinesMesh,
+  VertexBuffer,
+  VertexData,
   type Mesh,
   type Scene,
 } from "@babylonjs/core";
@@ -40,6 +42,84 @@ const TURRET_PAD = 4;
 // 导航虚线颜色（LinesMesh 原生 color/alpha，不需要单独材质）
 const NAV_LINE_COLOR = Color3.FromHexString("#4ade80");
 const NAV_LINE_ALPHA = 0.6;
+const NAV_DASH_COUNT = 24;
+const NAV_DASH_RATIO = 0.55;
+
+interface SceneVisualCache {
+  hullTextures: Map<string, DynamicTexture>;
+  turretTextures: Map<string, DynamicTexture>;
+  rangeArcFillMaterial: StandardMaterial | null;
+}
+
+const sceneVisualCaches = new WeakMap<Scene, SceneVisualCache>();
+
+function getSceneCache(scene: Scene): SceneVisualCache {
+  const existing = sceneVisualCaches.get(scene);
+  if (existing) return existing;
+  const cache: SceneVisualCache = {
+    hullTextures: new Map(),
+    turretTextures: new Map(),
+    rangeArcFillMaterial: null,
+  };
+  sceneVisualCaches.set(scene, cache);
+  scene.onDisposeObservable.addOnce(() => {
+    sceneVisualCaches.delete(scene);
+  });
+  return cache;
+}
+
+function getSharedHullTexture(scene: Scene, ship: Ship, scale: number): DynamicTexture {
+  const cache = getSceneCache(scene);
+  const key = `${ship.shipClass}:${ship.len}:${ship.wid}:${ship.light}:${ship.dark}:${scale}`;
+  const existing = cache.hullTextures.get(key);
+  if (existing) return existing;
+
+  const texture = new DynamicTexture(
+    `shipTexture_${ship.shipClass}_${ship.team}`,
+    { width: ship.len * scale, height: ship.wid * scale },
+    scene,
+    true,
+  );
+  paintHull(toCanvas2D(texture), ship, scale);
+  texture.update();
+  cache.hullTextures.set(key, texture);
+  return texture;
+}
+
+function getSharedTurretTexture(scene: Scene, ship: Ship, shipSize: number, turretTexSize: number, pxPerWorld: number): DynamicTexture {
+  const cache = getSceneCache(scene);
+  const key = `${ship.light}:${ship.dark}:${shipSize}:${turretTexSize}`;
+  const existing = cache.turretTextures.get(key);
+  if (existing) return existing;
+
+  const texture = new DynamicTexture(`shipTurretTexture_${ship.team}_${turretTexSize}`, { width: turretTexSize, height: turretTexSize }, scene, true);
+  paintCannonTurret(
+    toCanvas2D(texture),
+    turretTexSize / 2,
+    turretTexSize / 2,
+    0,
+    MAIN_TURRET_RADIUS * shipSize * pxPerWorld,
+    MAIN_TURRET_BARREL * shipSize * pxPerWorld,
+    ship.light,
+    ship.dark,
+    0,
+  );
+  texture.update();
+  cache.turretTextures.set(key, texture);
+  return texture;
+}
+
+function getRangeArcFillMaterial(scene: Scene): StandardMaterial {
+  const cache = getSceneCache(scene);
+  if (cache.rangeArcFillMaterial) return cache.rangeArcFillMaterial;
+  const fillMat = new StandardMaterial("rangeArcFillMat", scene);
+  fillMat.diffuseColor = Color3.FromHexString("#ff6b6b");
+  fillMat.emissiveColor = Color3.FromHexString("#ff6b6b");
+  fillMat.alpha = 0.06;
+  fillMat.disableDepthWrite = true;
+  cache.rangeArcFillMaterial = fillMat;
+  return fillMat;
+}
 
 // 单个炮塔：pivot 负责转向，mesh 负责显示与后坐位移
 export interface TurretVisual {
@@ -59,12 +139,13 @@ export interface ShipVisual {
   hud: ShipHud;
   ring: SelectionRing;
   line: LinesMesh | null;
+  linePositions: Float32Array | null;
   turrets: TurretVisual[];
   turretMaterial: StandardMaterial;
   turretTexture: DynamicTexture;
   shipSize: number;
-  /** 每门炮的射程扇形（选中时显示，1秒可转角度）：fill 是填充区域，edges 是边缘弧线 */
-  rangeArcs: { fill: Mesh; edges: Mesh[] }[];
+  /** 每门炮的射程扇形（选中时显示，1秒可转角度）：fill 是填充区域，edge 是合并后的边缘线 */
+  rangeArcs: { fill: Mesh; edge: LinesMesh }[];
 }
 
 // 创建一门炮塔：pivot 挂在舰体上负责转向，plane 挂在 pivot 上负责显示
@@ -102,7 +183,7 @@ function createRangeArc(
   turnRate: number,
 ): {
   fill: Mesh;
-  edges: Mesh[];
+  edge: LinesMesh;
 } {
   const inner = 6;
   const outer = range;
@@ -118,36 +199,14 @@ function createRangeArc(
     outerArc.push(new Vector3(cx * outer, cy * outer, 0));
   }
 
-  // 扇形填充区域：inner -> outer 的环带 Ribbon，极其透明浅红
+  // 扇形填充区域：inner -> outer 的环带 Ribbon，共用材质
   const fill = MeshBuilder.CreateRibbon(`rangeArcFill_${name}`, { pathArray: [innerArc, outerArc] }, scene);
-  const fillMat = new StandardMaterial(`rangeArcFillMat_${name}`, scene);
-  fillMat.diffuseColor = Color3.FromHexString("#ff6b6b");
-  fillMat.emissiveColor = Color3.FromHexString("#ff6b6b");
-  fillMat.alpha = 0.06;
-  fillMat.disableDepthWrite = true;
-  fill.material = fillMat;
+  fill.material = getRangeArcFillMaterial(scene);
   fill.renderingGroupId = RG_SHIP;
   fill.isPickable = false;
   fill.alphaIndex = TURRET_ALPHA_INDEX;
 
-  // 边缘：淡红色弧线与半径线
-  const edgeColor = Color3.FromHexString("#ff6b6b");
-  const edges: Mesh[] = [];
-
-  const innerLine = MeshBuilder.CreateLines(`rangeArcInner_${name}`, { points: innerArc }, scene);
-  innerLine.color = edgeColor;
-  innerLine.alpha = 0.25;
-  innerLine.renderingGroupId = RG_SHIP;
-  innerLine.isPickable = false;
-  edges.push(innerLine);
-
-  const outerLine = MeshBuilder.CreateLines(`rangeArcOuter_${name}`, { points: outerArc }, scene);
-  outerLine.color = edgeColor;
-  outerLine.alpha = 0.25;
-  outerLine.renderingGroupId = RG_SHIP;
-  outerLine.isPickable = false;
-  edges.push(outerLine);
-
+  // 边缘：将内外弧线与两条半径线合并为单次绘制的 LineSystem
   const startA = -turnRate;
   const endA = turnRate;
   const scx = Math.cos(startA);
@@ -155,33 +214,24 @@ function createRangeArc(
   const ecx = Math.cos(endA);
   const ecy = Math.sin(endA);
 
-  const radius1 = MeshBuilder.CreateLines(
-    `rangeArcRadius1_${name}`,
+  const edge = MeshBuilder.CreateLineSystem(
+    `rangeArcEdge_${name}`,
     {
-      points: [Vector3.Zero(), new Vector3(scx * inner, scy * inner, 0), new Vector3(scx * outer, scy * outer, 0)],
+      lines: [
+        innerArc,
+        outerArc,
+        [Vector3.Zero(), new Vector3(scx * inner, scy * inner, 0), new Vector3(scx * outer, scy * outer, 0)],
+        [Vector3.Zero(), new Vector3(ecx * inner, ecy * inner, 0), new Vector3(ecx * outer, ecy * outer, 0)],
+      ],
     },
     scene,
   );
-  radius1.color = edgeColor;
-  radius1.alpha = 0.45;
-  radius1.renderingGroupId = RG_SHIP;
-  radius1.isPickable = false;
-  edges.push(radius1);
+  edge.color = Color3.FromHexString("#ff6b6b");
+  edge.alpha = 0.35;
+  edge.renderingGroupId = RG_SHIP;
+  edge.isPickable = false;
 
-  const radius2 = MeshBuilder.CreateLines(
-    `rangeArcRadius2_${name}`,
-    {
-      points: [Vector3.Zero(), new Vector3(ecx * inner, ecy * inner, 0), new Vector3(ecx * outer, ecy * outer, 0)],
-    },
-    scene,
-  );
-  radius2.color = edgeColor;
-  radius2.alpha = 0.45;
-  radius2.renderingGroupId = RG_SHIP;
-  radius2.isPickable = false;
-  edges.push(radius2);
-
-  return { fill, edges };
+  return { fill, edge };
 }
 
 /**
@@ -195,10 +245,8 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   // 贴图分辨率随 shipSize 放大，矢量绘制放大后更清晰
   const scale = SHIP_TEX_SCALE * shipSize;
 
-  // 舰体贴图只画舰体，不再包含炮塔
-  const texture = new DynamicTexture(`shipTexture_${ship.name}`, { width: ship.len * scale, height: ship.wid * scale }, scene, true);
-  paintHull(toCanvas2D(texture), ship, scale);
-  texture.update();
+  // 舰体贴图按舰级 + 阵营共享（不再每艘船重复绘制与上传纹理）
+  const texture = getSharedHullTexture(scene, ship, scale);
 
   // 舰船本体网格
   const mesh = createPlane(`ship_${ship.name}`, ship.len * shipSize, ship.wid * shipSize, scene, RG_SHIP);
@@ -223,19 +271,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   const turretWorldSize = (MAIN_TURRET_BARREL + TURRET_PAD) * 2 * shipSize;
   const turretTexSize = Math.max(1, Math.round(turretWorldSize * SHIP_TEX_SCALE));
   const pxPerWorld = turretTexSize / turretWorldSize;
-  const turretTexture = new DynamicTexture(`shipTurretTexture_${ship.name}`, { width: turretTexSize, height: turretTexSize }, scene, true);
-  paintCannonTurret(
-    toCanvas2D(turretTexture),
-    turretTexSize / 2,
-    turretTexSize / 2,
-    0,
-    MAIN_TURRET_RADIUS * shipSize * pxPerWorld,
-    MAIN_TURRET_BARREL * shipSize * pxPerWorld,
-    ship.light,
-    ship.dark,
-    0,
-  );
-  turretTexture.update();
+  const turretTexture = getSharedTurretTexture(scene, ship, shipSize, turretTexSize, pxPerWorld);
 
   // createSpriteMaterial 已统一禁用深度写入，炮塔与舰体同层时靠 alphaIndex 排序即可
   const turretMaterial = createSpriteMaterial(`shipTurretMaterial_${ship.name}`, turretTexture, scene);
@@ -267,6 +303,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     hud,
     ring,
     line: null,
+    linePositions: null,
     turrets,
     turretMaterial,
     turretTexture,
@@ -289,45 +326,43 @@ export function syncShipTurrets(visual: ShipVisual, ship: Ship): void {
 }
 
 // 同步射程弧：仅选中时显示，每帧把弧移到炮塔世界坐标并朝向当前 aimAngle。
-// oxlint-disable-next-line complexity
 function syncRangeArcs(visual: ShipVisual, ship: Ship, selected: boolean): void {
   for (let i = 0; i < visual.rangeArcs.length; i++) {
     const arc = visual.rangeArcs[i];
     if (!selected) {
       arc.fill.setEnabled(false);
-      for (const edge of arc.edges) edge.setEnabled(false);
+      arc.edge.setEnabled(false);
       continue;
     }
 
     const from = ship.turretPosition(i);
     const center = worldToScene(from.x, from.y);
     arc.fill.position.copyFrom(center);
-    for (const edge of arc.edges) edge.position.copyFrom(center);
+    arc.edge.position.copyFrom(center);
 
     // 游戏坐标 Y 向下，Babylon 坐标 Y 向上，aimAngle 需要取反才是场景里的朝向
     arc.fill.rotation.z = -ship.aimAngle;
-    for (const edge of arc.edges) edge.rotation.z = -ship.aimAngle;
+    arc.edge.rotation.z = -ship.aimAngle;
 
     arc.fill.setEnabled(true);
-    for (const edge of arc.edges) edge.setEnabled(true);
+    arc.edge.setEnabled(true);
   }
 }
 
-// 释放射程弧
+// 释放射程弧（fill 材质为场景共享，此处只释放网格）
 export function disposeShipRangeArcs(visual: ShipVisual): void {
   for (const arc of visual.rangeArcs) {
     arc.fill.dispose();
-    for (const edge of arc.edges) edge.dispose();
+    arc.edge.dispose();
   }
   visual.rangeArcs.length = 0;
 }
 
-// 释放炮塔：pivot.dispose() 会连同子 Mesh 一起销毁，材质/贴图为所有炮塔共用，只释放一次
+// 释放炮塔：pivot.dispose() 会连同子 Mesh 一起销毁，共享贴图由场景统一释放
 export function disposeShipTurrets(visual: ShipVisual): void {
   for (const turret of visual.turrets) turret.pivot.dispose();
   visual.turrets.length = 0;
   visual.turretMaterial.dispose();
-  visual.turretTexture.dispose();
   disposeShipRangeArcs(visual);
 }
 
@@ -336,44 +371,69 @@ export function disposeNavLine(visual: ShipVisual): void {
   if (!visual.line) return;
   visual.line.dispose();
   visual.line = null;
+  visual.linePositions = null;
+}
+
+/** 释放单艘舰船全部可视化资源（共享贴图由场景生命周期统一管理） */
+export function disposeShipVisual(visual: ShipVisual): void {
+  disposeShipTurrets(visual);
+  visual.material.dispose();
+  visual.mesh.dispose();
+  visual.hud.dispose();
+  visual.ring.dispose();
+  disposeNavLine(visual);
 }
 
 /**
  * 更新舰船的航行导航虚线：从船当前位置到右键下达的目标点。
- * 首次创建可更新的 LineMesh，之后每帧只原地更新两个点位，不销毁重建。
- * ship 无航行目标（order 为 null）时销毁旧线。
+ * 首次创建固定拓扑的可更新 LinesMesh，之后每帧直接原地写入顶点缓冲，不再频繁创建/销毁 Mesh。
  */
 export function updateShipNavigationLine(visual: ShipVisual, ship: Ship, scene: Scene): void {
   const order = ship.order;
   if (!order) {
-    disposeNavLine(visual);
+    visual.line?.setEnabled(false);
     return;
   }
 
   const start = worldToScene(ship.x, ship.y);
   const end = worldToScene(order.x, order.y);
 
-  if (!visual.line) {
-    visual.line = MeshBuilder.CreateDashedLines(
-      `navLine_${ship.name}`,
-      {
-        points: [start, end],
-        dashNb: 24,
-        gapSize: 5,
-        dashSize: 5,
-        // 点数量固定，创建时就标成可更新，后续用 instance 原地改点位
-        updatable: true,
-      },
-      scene,
-    );
-    visual.line.renderingGroupId = RG_HUD;
-    visual.line.isPickable = false;
-    visual.line.color = NAV_LINE_COLOR;
-    visual.line.alpha = NAV_LINE_ALPHA;
-    return;
+  if (!visual.line || !visual.linePositions) {
+    const positions = new Float32Array(NAV_DASH_COUNT * 2 * 3);
+    const indices: number[] = [];
+    for (let i = 0; i < NAV_DASH_COUNT; i++) {
+      indices.push(i * 2, i * 2 + 1);
+    }
+    const data = new VertexData();
+    data.positions = positions;
+    data.indices = indices;
+
+    const line = new LinesMesh(`navLine_${ship.name}`, scene);
+    data.applyToMesh(line, true);
+    line.renderingGroupId = RG_HUD;
+    line.isPickable = false;
+    line.color = NAV_LINE_COLOR;
+    line.alpha = NAV_LINE_ALPHA;
+    visual.line = line;
+    visual.linePositions = positions;
   }
 
-  MeshBuilder.CreateDashedLines(visual.line.name, { points: [start, end], instance: visual.line }, scene);
+  const positions = visual.linePositions;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  for (let i = 0; i < NAV_DASH_COUNT; i++) {
+    const t0 = i / NAV_DASH_COUNT;
+    const t1 = (i + NAV_DASH_RATIO) / NAV_DASH_COUNT;
+    const offset = i * 6;
+    positions[offset] = start.x + dx * t0;
+    positions[offset + 1] = start.y + dy * t0;
+    positions[offset + 2] = 0;
+    positions[offset + 3] = start.x + dx * t1;
+    positions[offset + 4] = start.y + dy * t1;
+    positions[offset + 5] = 0;
+  }
+  visual.line.updateVerticesData(VertexBuffer.PositionKind, positions);
+  visual.line.setEnabled(true);
 }
 
 /**
@@ -387,18 +447,18 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   visual.hud.setVisible(alive);
   visual.ring.mesh.setEnabled(alive && selected);
   if (!alive) {
-    // 船已阵亡：导航虚线和射程扇形必须一起清掉，否则会残留在海面上
-    disposeNavLine(visual);
+    // 船已阵亡：导航虚线和射程扇形必须一起隐藏，否则会残留在海面上
+    visual.line?.setEnabled(false);
     for (const arc of visual.rangeArcs) {
       arc.fill.setEnabled(false);
-      for (const edge of arc.edges) edge.setEnabled(false);
+      arc.edge.setEnabled(false);
     }
     return;
   }
 
-  // 航行导航虚线：仅选中且有航行目标时显示，每帧重新计算不残留旧点
+  // 航行导航虚线：仅选中且有航行目标时显示，复用同一 Mesh 避免反复重建
   if (selected) updateShipNavigationLine(visual, ship, scene);
-  else disposeNavLine(visual);
+  else visual.line?.setEnabled(false);
 
   visual.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
   visual.mesh.rotation.z = -ship.angle;

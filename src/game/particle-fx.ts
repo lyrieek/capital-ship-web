@@ -1,14 +1,11 @@
 // 粒子表现层：用一个 SolidParticleSystem 承载全部爆炸 / 烟雾 / 水花。
 // 所有粒子共享一份材质和一个 Mesh，只更新顶点数据，不再给每个粒子建 Plane + Material。
-import { Color4, DynamicTexture, MeshBuilder, ShaderMaterial, SolidParticleSystem, type Mesh, type Scene, type SolidParticle } from "@babylonjs/core";
-import { toCanvas2D } from "../babylon";
-import { paintParticle } from "./textures";
+import { Color4, MeshBuilder, ShaderMaterial, SolidParticleSystem, type Mesh, type Scene, type SolidParticle } from "@babylonjs/core";
 import { drainFxEvents, type FxEvent } from "./fx";
 import { H, W } from "./utils";
 
 // 粒子池容量：一局最多同时存在的粒子数，超出后新事件会被丢弃
 const CAPACITY = 512;
-const TEXTURE_SIZE = 32;
 // 与旧版手写粒子一致的阻尼系数
 const DRAG = 2.5;
 const TAU = Math.PI * 2;
@@ -64,11 +61,10 @@ precision highp float;
 varying vec2 vUV;
 varying vec4 vColor;
 
-uniform sampler2D particleTexture;
-
 void main(void) {
-  vec4 tex = texture2D(particleTexture, vUV);
-  gl_FragColor = vec4(tex.rgb * vColor.rgb, tex.a * vColor.a);
+  float d = length(vUV - 0.5) * 2.0;
+  float alpha = d <= 0.6 ? mix(1.0, 0.85, d / 0.6) : mix(0.85, 0.0, clamp((d - 0.6) / 0.4, 0.0, 1.0));
+  gl_FragColor = vec4(vColor.rgb, alpha * vColor.a);
 }
 `;
 
@@ -119,7 +115,7 @@ function activate(
   particle.isVisible = true;
 }
 
-function createFxMaterial(scene: Scene, texture: DynamicTexture): ShaderMaterial {
+function createFxMaterial(scene: Scene): ShaderMaterial {
   const material = new ShaderMaterial(
     "particleFxMaterial",
     scene,
@@ -127,11 +123,9 @@ function createFxMaterial(scene: Scene, texture: DynamicTexture): ShaderMaterial
     {
       attributes: ["position", "uv", "color"],
       uniforms: ["worldViewProjection"],
-      samplers: ["particleTexture"],
       needAlphaBlending: true,
     },
   );
-  material.setTexture("particleTexture", texture);
   material.backFaceCulling = false;
   material.disableDepthWrite = true;
   return material;
@@ -371,11 +365,7 @@ function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: 
  * @param renderingGroupId 渲染分组（与弹药同组，压在海面和舰船之上）
  */
 export function createParticleFx(scene: Scene, renderingGroupId: number): ParticleFx {
-  const texture = new DynamicTexture("particleTexture", { width: TEXTURE_SIZE, height: TEXTURE_SIZE }, scene, false);
-  paintParticle(toCanvas2D(texture), TEXTURE_SIZE, TEXTURE_SIZE);
-  texture.update();
-
-  const material = createFxMaterial(scene, texture);
+  const material = createFxMaterial(scene);
 
   const model = MeshBuilder.CreatePlane("particleModel", { size: 1 }, scene);
   model.material = material;
@@ -526,7 +516,6 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
       mesh.dispose();
       wake.dispose();
       material.dispose();
-      texture.dispose();
       colorCache.clear();
     },
   };

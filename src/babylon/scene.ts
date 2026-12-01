@@ -12,6 +12,8 @@ export interface BabylonSceneOptions {
   positionZ?: number;
   /** 保留绘制缓冲：只有需要截图 / readPixels 时才开启，默认关闭以省一次缓冲拷贝 */
   preserveDrawingBuffer?: boolean;
+  /** 是否由场景内部监听画布 ResizeObserver 自动 resize（外部已有统一 resize 调度时可设为 false） */
+  autoResize?: boolean;
 }
 
 export interface BabylonScene {
@@ -21,7 +23,15 @@ export interface BabylonScene {
 }
 
 export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
-  const { canvas, clearColor = [0.04, 0.17, 0.27, 1], width = 1600, height = 900, positionZ = -100, preserveDrawingBuffer = false } = options;
+  const {
+    canvas,
+    clearColor = [0.04, 0.17, 0.27, 1],
+    width = 1600,
+    height = 900,
+    positionZ = -100,
+    preserveDrawingBuffer = false,
+    autoResize = true,
+  } = options;
   const engine = new Engine(canvas, true, { preserveDrawingBuffer, stencil: true }, true);
   engine.setHardwareScalingLevel(1 / Math.min(globalThis.devicePixelRatio || 1, MAX_RENDER_PIXEL_RATIO));
   const scene = new Scene(engine);
@@ -36,17 +46,20 @@ export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
   createOrthoCamera(scene, { width, height, positionZ });
   engine.resize();
 
-  const observer = new ResizeObserver(() => {
-    // 画布被隐藏（display: none）时 client 尺寸为 0，跳过避免把 backbuffer 清成 0。
-    if (canvas.clientWidth > 0 && canvas.clientHeight > 0) engine.resize();
-  });
-  observer.observe(canvas);
+  let observer: ResizeObserver | null = null;
+  if (autoResize) {
+    observer = new ResizeObserver(() => {
+      // 画布被隐藏（display: none）时 client 尺寸为 0，跳过避免把 backbuffer 清成 0。
+      if (canvas.clientWidth > 0 && canvas.clientHeight > 0) engine.resize();
+    });
+    observer.observe(canvas);
+  }
 
   return {
     engine,
     scene,
     dispose() {
-      observer.disconnect();
+      observer?.disconnect();
       engine.stopRenderLoop();
       engine.dispose();
     },

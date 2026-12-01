@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { Scene } from "@babylonjs/core";
-import { AdvancedDynamicTexture, Button, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
-import { registerGuiLayer, unregisterGuiLayer } from "../babylon/gui";
+import { Button, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
+import { acquireGuiLayer } from "../babylon/gui";
 import { popUiBlocker, pushUiBlocker } from "../game/ui-state";
 
 export interface ModelAction {
@@ -89,8 +89,8 @@ export default function Model({
 
   useEffect(() => {
     if (!scene) return;
-    const root = AdvancedDynamicTexture.CreateFullscreenUI(`model${id}`, true, scene);
-    registerGuiLayer(root, "modal");
+    const layer = acquireGuiLayer(scene, "modal");
+    const root = layer.container;
 
     const backdrop = new Rectangle("modelBackdrop");
     backdrop.width = "100%";
@@ -150,8 +150,7 @@ export default function Model({
     footerRef.current = footer;
 
     return () => {
-      unregisterGuiLayer(root);
-      root.dispose();
+      layer.dispose();
       backdropRef.current = null;
       panelRef.current = null;
       titleRef.current = null;

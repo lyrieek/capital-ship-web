@@ -17,7 +17,7 @@ import { applyZoomToCamera, createBabylonScene, getViewHeight, setCameraBaseSize
 import { emitWake } from "./fx";
 import { createParticleFx, type ParticleFx } from "./particle-fx";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
-import { createShipVisual, disposeNavLine, disposeShipTurrets, type ShipVisual, RG_SHIP, syncShipVisual } from "../ship/render-visual";
+import { createShipVisual, disposeShipVisual, type ShipVisual, RG_SHIP, syncShipVisual } from "../ship/render-visual";
 
 // 渲染分组（Babylon 最多 4 组 0..3），组间自动清深度，按组顺序层叠：
 // 0 = 海面；1 = 地物 + 舰船/选中圈/炮塔（组内 alphaIndex 排序）；2 = 弹药/粒子/导航线。
@@ -135,12 +135,7 @@ function syncShips(game: GameState) {
 
   for (const [ship, visual] of shipVisuals) {
     if (seen.has(ship)) continue;
-    disposeShipTurrets(visual);
-    visual.mesh.dispose();
-    visual.hud.dispose();
-    visual.ring.dispose();
-    visual.texture.dispose();
-    disposeNavLine(visual);
+    disposeShipVisual(visual);
     shipVisuals.delete(ship);
   }
 }
@@ -181,6 +176,7 @@ export function initRender(canvas: HTMLCanvasElement, areas: readonly RestrictAr
     clearColor: [0.04, 0.17, 0.27, 1],
     width: viewport.width,
     height: viewport.height,
+    autoResize: false,
   });
   engine = babylon.engine;
   scene = babylon.scene;

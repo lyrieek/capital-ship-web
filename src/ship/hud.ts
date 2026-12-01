@@ -1,8 +1,8 @@
 import type { Mesh, Scene } from "@babylonjs/core";
-import { AdvancedDynamicTexture, Control, Rectangle, TextBlock } from "@babylonjs/gui";
+import { Control, Rectangle, TextBlock } from "@babylonjs/gui";
 import i18n from "i18next";
 import "../i18n";
-import { registerGuiLayer, unregisterGuiLayer } from "../babylon/gui";
+import { acquireGuiLayer } from "../babylon/gui";
 import type { Ship } from "./ship";
 
 const HUD_WIDTH = 104;
@@ -194,10 +194,10 @@ function createHudControls(ship: Ship): HudControls {
 
 // oxlint-disable-next-line max-lines-per-function
 export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLayer {
-  const root = AdvancedDynamicTexture.CreateFullscreenUI("shipHudUi", true, scene);
-  registerGuiLayer(root, "shipHud");
+  const layer = acquireGuiLayer(scene, "shipHud");
+  // linkWithMesh 要求控件直接挂在 AdvancedDynamicTexture 根容器下；层级通过 zIndex 与其他层区分
+  const root = layer.adt;
   root.idealWidth = designWidth;
-  root.disablePicking = true;
 
   const huds: ShipHudImpl[] = [];
 
@@ -209,12 +209,14 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
   const create = (ship: Ship, mesh: Mesh, shipSize: number): ShipHud => {
     const { panel, nameLabel, ghost, fill, stateBubble, stateText, stateTail } = createHudControls(ship);
 
+    panel.zIndex = layer.zIndex;
     panel.scaleX = shipSize;
     panel.scaleY = shipSize;
     root.addControl(panel);
     panel.linkWithMesh(mesh);
     panel.linkOffsetYInPixels = -(ship.wid / 2 + 26) * shipSize;
 
+    stateBubble.zIndex = layer.zIndex;
     stateBubble.scaleX = shipSize;
     stateBubble.scaleY = shipSize;
     root.addControl(stateBubble);
@@ -375,8 +377,7 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
     dispose: () => {
       i18n.off("languageChanged", refreshAll);
       for (let index = huds.length - 1; index >= 0; index -= 1) huds[index].dispose();
-      unregisterGuiLayer(root);
-      root.dispose();
+      layer.dispose();
     },
   };
 }

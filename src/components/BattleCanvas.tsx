@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Scene, FreeCamera } from "@babylonjs/core";
+import { PointerEventTypes, type Scene, type FreeCamera } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
 import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultiplier, clearGameInstance } from "../game/Game";
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
-import { panCameraBy, screenToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
+import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
 import { setTerrainField } from "../terrain";
 import { getZoom, zoomBy, applyZoomToCamera } from "../babylon";
 import { bindAttackKey } from "../game/selection";
@@ -65,8 +65,6 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
   const winnerTeamRef = useRef<"red" | "blue" | null>(null);
   // Last mouse position in world coordinates, used for F-key aiming.
   const mouseRef = useRef<{ x: number; y: number }>({ x: W / 2, y: H / 2 });
-  // Last mouse screen position: the camera moves, so F recomputes the world point.
-  const pointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   // Held WASD / arrow keys, applied every frame by the render loop.
   const panKeysRef = useRef(new Set<string>());
   // 可用空间与运行时视口：固定 16:9，最小 MIN_VIEW_W x MIN_VIEW_H。
@@ -133,44 +131,39 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     if (scene && selection) {
       bindAttackKey(scene, () => {
         const game = getGameInstance();
-        const pointer = pointerRef.current;
-        const rect = canvas.getBoundingClientRect();
-        if (!game || !pointer || rect.width <= 0 || rect.height <= 0) return;
-        const aim = screenToWorld(scene, pointer.clientX, pointer.clientY, rect);
+        if (!game) return;
+        const aim = scenePointToWorld(scene, scene.pointerX, scene.pointerY) ?? mouseRef.current;
         mouseRef.current = aim;
         game.focusFireAt(selection.list, aim.x, aim.y);
       });
     }
 
-    const handleMove = (event: MouseEvent) => {
-      const currentScene = sceneRef.current;
-      const rect = canvas.getBoundingClientRect();
-      if (!currentScene || rect.width <= 0 || rect.height <= 0) return;
-      pointerRef.current = { clientX: event.clientX, clientY: event.clientY };
-      mouseRef.current = screenToWorld(currentScene, event.clientX, event.clientY, rect);
-    };
-    canvas.addEventListener("mousemove", handleMove);
+    const pointerObserver = scene?.onPointerObservable.add((info) => {
+      if (info.type === PointerEventTypes.POINTERMOVE) {
+        const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        if (point) mouseRef.current = point;
+        return;
+      }
+      if (info.type === PointerEventTypes.POINTERWHEEL) {
+        const event = info.event as WheelEvent;
+        if (event.cancelable) event.preventDefault();
+        const before = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        if (!before) return;
 
-    const handleWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const currentScene = sceneRef.current;
-      const rect = canvas.getBoundingClientRect();
-      if (!currentScene || rect.width <= 0 || rect.height <= 0) return;
+        const factor = Math.exp(-event.deltaY * 0.0012);
+        const oldZoom = getZoom();
+        zoomBy(factor);
+        if (getZoom() === oldZoom) return;
 
-      const before = screenToWorld(currentScene, event.clientX, event.clientY, rect);
-      const factor = Math.exp(-event.deltaY * 0.0012);
-      const oldZoom = getZoom();
-      zoomBy(factor);
-      if (getZoom() === oldZoom) return;
+        const camera = scene.activeCamera as FreeCamera | null;
+        if (camera) applyZoomToCamera(camera);
 
-      const camera = currentScene.activeCamera as FreeCamera | null;
-      if (camera) applyZoomToCamera(camera);
-
-      const after = screenToWorld(currentScene, event.clientX, event.clientY, rect);
-      const focus = getCameraFocus();
-      setCameraFocus(focus.x + before.x - after.x, focus.y + before.y - after.y, 2);
-    };
-    canvas.addEventListener("wheel", handleWheel, { passive: false });
+        const after = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        if (!after) return;
+        const focus = getCameraFocus();
+        setCameraFocus(focus.x + before.x - after.x, focus.y + before.y - after.y, 2);
+      }
+    });
 
     // WASD / arrow keys: hold to pan the camera viewport.
     const panKeys = panKeysRef.current;
@@ -248,8 +241,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       globalThis.removeEventListener("keyup", handleKeyUp);
       globalThis.removeEventListener("blur", handleBlur);
       panKeys.clear();
-      canvas.removeEventListener("mousemove", handleMove);
-      canvas.removeEventListener("wheel", handleWheel);
+      if (pointerObserver && scene) scene.onPointerObservable.remove(pointerObserver);
       engine.stopRenderLoop();
       disposeRender();
       clearGameInstance();

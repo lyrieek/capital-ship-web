@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Scene } from "@babylonjs/core";
-import { AdvancedDynamicTexture, Button, Control, Grid, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
+import { Button, Control, Grid, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
 import { useTranslation } from "react-i18next";
-import { registerGuiLayer, unregisterGuiLayer } from "../babylon/gui";
+import { acquireGuiLayer } from "../babylon/gui";
 import { getGameInstance } from "../game/Game";
 import { popUiBlocker, pushUiBlocker } from "../game/ui-state";
 import type { DeathInfo, ShipBattleRecord } from "../game/BattleRecord";
@@ -486,8 +486,8 @@ export default function BattleResult({
 
   useEffect(() => {
     if (!scene) return;
-    const root = AdvancedDynamicTexture.CreateFullscreenUI(`battleResult${id}`, true, scene);
-    registerGuiLayer(root, "modal");
+    const layer = acquireGuiLayer(scene, "modal");
+    const root = layer.container;
 
     const backdrop = new Rectangle("battleResultBackdrop");
     backdrop.width = "100%";
@@ -554,8 +554,7 @@ export default function BattleResult({
     restartLabelRef.current = labelBlock;
 
     return () => {
-      unregisterGuiLayer(root);
-      root.dispose();
+      layer.dispose();
       backdropRef.current = null;
       panelRef.current = null;
       titleRef.current = null;

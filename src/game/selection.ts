@@ -91,6 +91,27 @@ export function nearestEnemyOrders(ships: readonly Ship[], selected: readonly Sh
 // 默认 Torus 立于 XZ 平面，rotation.x = PI/2 将其躺平到 XY 平面面对正交相机；
 // X 轴保持完整直径（宽，对应舰船长度方向），Y 轴按舰船宽度缩放（窄），形成“宽长高窄”的椭圆；
 // 单面朝相机 + 轻微透明，保持完整不闪烁，不做任何动画。
+const ringMaterials = new WeakMap<Scene, StandardMaterial>();
+
+function getSelectionRingMaterial(scene: Scene): StandardMaterial {
+  const cached = ringMaterials.get(scene);
+  if (cached) return cached;
+  const material = new StandardMaterial("shipRingMaterial", scene);
+  material.diffuseColor = Color3.FromHexString("#4ade80");
+  material.emissiveColor = Color3.FromHexString("#4ade80");
+  material.alpha = 0.6;
+  // 单面朝相机，避免正反面透明叠加在薄环上产生深度闪烁
+  // separateCullingPass：先渲染背面再渲染正面，修复单网格内自透明导致的三角形排序瑕疵
+  // disableDepthWrite：选中圈不写入深度缓冲，不遮挡其上的舰船与血条
+  material.separateCullingPass = true;
+  material.disableDepthWrite = true;
+  ringMaterials.set(scene, material);
+  scene.onDisposeObservable.addOnce(() => {
+    ringMaterials.delete(scene);
+  });
+  return material;
+}
+
 export function createSelectionRing(scene: Scene, ship: Ship, renderingGroupId: number): SelectionRing {
   const diameter = ship.len * 1.3;
   const mesh = MeshBuilder.CreateTorus(
@@ -111,23 +132,13 @@ export function createSelectionRing(scene: Scene, ship: Ship, renderingGroupId: 
   // 与舰体同组内靠 alphaIndex 排在舰体下面（0 → 1 → 炮塔 2）
   mesh.alphaIndex = 0;
 
-  const material = new StandardMaterial(`shipRingMaterial_${ship.name}`, scene);
-  material.diffuseColor = Color3.FromHexString("#4ade80");
-  material.emissiveColor = Color3.FromHexString("#4ade80");
-  material.alpha = 0.6;
-  // 单面朝相机，避免正反面透明叠加在薄环上产生深度闪烁
-  // separateCullingPass：先渲染背面再渲染正面，修复单网格内自透明导致的三角形排序瑕疵
-  // disableDepthWrite：选中圈不写入深度缓冲，不遮挡其上的舰船与血条
-  material.separateCullingPass = true;
-  material.disableDepthWrite = true;
-  mesh.material = material;
+  mesh.material = getSelectionRingMaterial(scene);
   mesh.setEnabled(false);
 
   return {
     mesh,
     dispose: () => {
       mesh.dispose();
-      material.dispose();
     },
   };
 }

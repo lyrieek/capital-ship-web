@@ -1,7 +1,7 @@
-import type { Layer, Scene } from "@babylonjs/core";
-import type { AdvancedDynamicTexture } from "@babylonjs/gui";
+import type { Scene } from "@babylonjs/core";
+import { AdvancedDynamicTexture, Container } from "@babylonjs/gui";
 
-// GUI 图层角色：数值越小越先渲染（越靠下）。
+// GUI 图层角色：数值越小越靠下（zIndex 越小）。
 export type GuiLayerRole = "shipHud" | "hud" | "modal";
 
 const BASE_ORDER: Record<GuiLayerRole, number> = {
@@ -10,84 +10,73 @@ const BASE_ORDER: Record<GuiLayerRole, number> = {
   modal: 2,
 };
 
-interface Entry {
+export interface GuiLayerHandle {
   adt: AdvancedDynamicTexture;
-  order: number;
-  seq: number;
+  container: Container;
+  zIndex: number;
+  dispose(): void;
 }
 
-// 每个场景一份登记表。顺序由 order + 注册顺序决定，不再靠 layer 名字猜。
-const registry = new WeakMap<Scene, Entry[]>();
+interface SharedGui {
+  adt: AdvancedDynamicTexture;
+  activeCount: number;
+  disposed: boolean;
+}
+
+const registry = new WeakMap<Scene, SharedGui>();
 let nextSeq = 0;
 
-function applyOrder(scene: Scene): void {
-  const entries = registry.get(scene);
-  if (!entries) return;
+function getOrCreateSharedGui(scene: Scene): SharedGui {
+  const existing = registry.get(scene);
+  if (existing && !existing.disposed) return existing;
 
-  // 清掉已经销毁的 ADT
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (!entries[i].adt.layer) entries.splice(i, 1);
-  }
-  if (entries.length === 0) return;
+  const adt = AdvancedDynamicTexture.CreateFullscreenUI("sharedGui", true, scene);
+  const shared: SharedGui = { adt, activeCount: 0, disposed: false };
+  registry.set(scene, shared);
 
-  const ours = new Set<Layer>();
-  for (const entry of entries) {
-    const layer = entry.adt.layer;
-    if (layer) ours.add(layer);
-  }
+  scene.onDisposeObservable.addOnce(() => {
+    if (shared.disposed) return;
+    shared.disposed = true;
+    registry.delete(scene);
+  });
 
-  const layers = scene.layers;
-  for (let i = layers.length - 1; i >= 0; i--) {
-    if (ours.has(layers[i])) layers.splice(i, 1);
-  }
-
-  // 插入排序：GUI 图层数量很少，避免依赖 Array#toSorted
-  const sorted: Entry[] = [];
-  for (const entry of entries) {
-    let index = sorted.length;
-    while (index > 0) {
-      const previous = sorted[index - 1];
-      if (previous.order < entry.order || (previous.order === entry.order && previous.seq < entry.seq)) break;
-      index -= 1;
-    }
-    sorted.splice(index, 0, entry);
-  }
-
-  for (const entry of sorted) {
-    const layer = entry.adt.layer;
-    if (layer) layers.push(layer);
-  }
+  return shared;
 }
 
-/** 登记一个全屏 GUI 图层，并按角色重排。 */
-export function registerGuiLayer(adt: AdvancedDynamicTexture, role: GuiLayerRole): void {
-  const scene = adt.getScene();
-  if (!scene) return;
+/**
+ * 获取当前场景共享全屏 GUI 下的一个分层容器。
+ * 所有全屏 UI（舰船头顶 HUD / 战斗 HUD / 模态窗）共用同一张 AdvancedDynamicTexture，
+ * 通过 Container.zIndex 控制前后层级，避免创建多张全屏离屏贴图或手动重排 scene.layers。
+ */
+export function acquireGuiLayer(scene: Scene, role: GuiLayerRole): GuiLayerHandle {
+  const shared = getOrCreateSharedGui(scene);
+  shared.activeCount += 1;
 
-  let entries = registry.get(scene);
-  if (!entries) {
-    entries = [];
-    registry.set(scene, entries);
-  }
+  const seq = nextSeq++;
+  const zIndex = BASE_ORDER[role] * 100 + seq;
+  const container = new Container(`guiLayer_${role}_${seq}`);
+  container.width = "100%";
+  container.height = "100%";
+  container.isHitTestVisible = false;
+  container.zIndex = zIndex;
+  shared.adt.addControl(container);
 
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].adt === adt) entries.splice(i, 1);
-  }
-  entries.push({ adt, order: BASE_ORDER[role], seq: nextSeq++ });
-  applyOrder(scene);
-}
-
-/** 注销 GUI 图层；应在 root.dispose() 之前调用。 */
-export function unregisterGuiLayer(adt: AdvancedDynamicTexture): void {
-  const scene = adt.getScene();
-  if (!scene) return;
-
-  const entries = registry.get(scene);
-  if (!entries) return;
-
-  const index = entries.findIndex((entry) => entry.adt === adt);
-  if (index === -1) return;
-
-  entries.splice(index, 1);
-  applyOrder(scene);
+  let released = false;
+  return {
+    adt: shared.adt,
+    container,
+    zIndex,
+    dispose() {
+      if (released) return;
+      released = true;
+      shared.adt.removeControl(container);
+      container.dispose();
+      shared.activeCount -= 1;
+      if (shared.activeCount <= 0 && !shared.disposed) {
+        shared.disposed = true;
+        registry.delete(scene);
+        shared.adt.dispose();
+      }
+    },
+  };
 }

@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 import type { Scene } from "@babylonjs/core";
-import { AdvancedDynamicTexture, Button, Control, StackPanel, TextBlock } from "@babylonjs/gui";
+import { Button, Control, StackPanel, TextBlock } from "@babylonjs/gui";
 import { useTranslation } from "react-i18next";
 import { getGameSpeed, setGameSpeed } from "../game/Game";
-import { registerGuiLayer, unregisterGuiLayer } from "../babylon/gui";
+import { acquireGuiLayer } from "../babylon/gui";
 
 export interface HudProps {
   scene: Scene | null;
@@ -69,8 +69,8 @@ export default function Hud({ scene, allow2x }: HudProps) {
 
   useEffect(() => {
     if (!scene) return;
-    const root = AdvancedDynamicTexture.CreateFullscreenUI("hudUi", true, scene);
-    registerGuiLayer(root, "hud");
+    const layer = acquireGuiLayer(scene, "hud");
+    const root = layer.container;
 
     const title = makeTextBlock("hudTitle", "#b4d7f5", "600", 15, "left", "top", 22, 32, "20%", 20);
     root.addControl(title);
@@ -117,8 +117,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
     speedBtnRef.current = speedBtn;
 
     return () => {
-      unregisterGuiLayer(root);
-      root.dispose();
+      layer.dispose();
       titleRef.current = null;
       weaponRef.current = null;
       selectionHintRef.current = null;

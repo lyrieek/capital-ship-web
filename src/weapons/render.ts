@@ -1,6 +1,19 @@
 // 武器渲染：弹药合批、弹道预览与尾迹
 // 主场景和 playground 调试页共用同一套渲染实现。
-import { Color3, Matrix, MeshBuilder, Quaternion, Vector3, type DynamicTexture, type Mesh, type Scene, type StandardMaterial } from "@babylonjs/core";
+import {
+  Color3,
+  LinesMesh,
+  Matrix,
+  MeshBuilder,
+  Quaternion,
+  Vector3,
+  VertexBuffer,
+  VertexData,
+  type DynamicTexture,
+  type Mesh,
+  type Scene,
+  type StandardMaterial,
+} from "@babylonjs/core";
 import { createCannonTexture } from "./cannon";
 import { getWeaponSpec, type WeaponId } from "./spec";
 import { createSpriteMaterial } from "./texture";
@@ -8,7 +21,10 @@ import { createTorpedoTexture } from "./torpedo";
 import { sampleCurvePoints } from "./trajectory";
 import type { Projectile, WeaponKind } from "./types";
 
-type LinesMesh = ReturnType<typeof MeshBuilder.CreateLines>;
+interface PooledLine {
+  mesh: LinesMesh;
+  positions: Float32Array;
+}
 
 // 弹道预览的采样段数
 const PATH_SAMPLES = 24;
@@ -64,57 +80,82 @@ interface ThinBatch {
   capacity: number;
 }
 
-// 世界坐标（原点左上、y 向下）-> 场景坐标（居中、y 向上）
-function worldToScene(context: RenderContext, x: number, y: number): Vector3 {
-  return new Vector3(x - context.worldWidth / 2, context.worldHeight / 2 - y, 0);
+function createPooledLine(name: string, pointCount: number, colorHex: string, context: RenderContext): PooledLine {
+  const positions = new Float32Array(pointCount * 3);
+  const indices: number[] = [];
+  for (let i = 0; i < pointCount - 1; i++) indices.push(i, i + 1);
+  const data = new VertexData();
+  data.positions = positions;
+  data.indices = indices;
+
+  const mesh = new LinesMesh(name, context.scene);
+  data.applyToMesh(mesh, true);
+  mesh.color = Color3.FromHexString(colorHex);
+  mesh.isPickable = false;
+  mesh.renderingGroupId = context.renderingGroupId;
+  return { mesh, positions };
 }
 
-// 同步弹道预览线（整条贝塞尔曲线）
-function syncPath(context: RenderContext, pool: LinesMesh[], projectile: Projectile, index: number): number {
-  const points = sampleCurvePoints(projectile.arc.curve, PATH_SAMPLES).map((point) => worldToScene(context, point.x, point.y));
-  const existing = pool[index];
-  if (existing) {
-    MeshBuilder.CreateLines(existing.name, { points, instance: existing });
-  } else {
-    const mesh = MeshBuilder.CreateLines(`weaponPath_${index}`, { points, updatable: true }, context.scene);
-    mesh.color = Color3.FromHexString("#7cc4ff");
-    mesh.alpha = 0.4;
-    mesh.isPickable = false;
-    mesh.renderingGroupId = context.renderingGroupId;
-    pool[index] = mesh;
+// 同步弹道预览线（整条贝塞尔曲线），复用顶点缓冲避免每帧分配 Vector3[]
+function syncPath(context: RenderContext, pool: PooledLine[], projectile: Projectile, index: number): number {
+  let entry = pool[index];
+  if (!entry) {
+    entry = createPooledLine(`weaponPath_${index}`, PATH_SAMPLES + 1, "#7cc4ff", context);
+    pool[index] = entry;
   }
-  pool[index].setEnabled(true);
+
+  const points = sampleCurvePoints(projectile.arc.curve, PATH_SAMPLES);
+  const { positions, mesh } = entry;
+  const halfW = context.worldWidth / 2;
+  const halfH = context.worldHeight / 2;
+  for (let i = 0; i <= PATH_SAMPLES; i++) {
+    const point = points[i];
+    const offset = i * 3;
+    positions[offset] = point.x - halfW;
+    positions[offset + 1] = halfH - point.y;
+    positions[offset + 2] = 0;
+  }
+  mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
+  mesh.setEnabled(true);
   // 未命中的鱼雷进入淡出时，弹道预览也一起变淡
-  pool[index].alpha = 0.4 * (projectile.fade ?? 1);
+  mesh.alpha = 0.4 * (projectile.fade ?? 1);
   return index + 1;
 }
 
-// 尾迹线：点数必须恒定，否则 Babylon 无法用 instance 复用
-function trailPoint(context: RenderContext, projectile: Projectile, index: number): Vector3 {
-  const x = projectile.trail[index * 2] ?? projectile.x;
-  const y = projectile.trail[index * 2 + 1] ?? projectile.y;
-  return worldToScene(context, x, y);
-}
-
-function syncTrail(context: RenderContext, pool: LinesMesh[], projectile: Projectile, index: number): number {
-  const available = Math.min(TRAIL_POINTS, Math.floor(projectile.trail.length / 2));
-  const points: Vector3[] = [];
-  for (let i = 0; i < TRAIL_POINTS - available; i++) points.push(trailPoint(context, projectile, 0));
-  for (let i = 0; i < available; i++) points.push(trailPoint(context, projectile, i));
-  const existing = pool[index];
-  if (existing) {
-    MeshBuilder.CreateLines(existing.name, { points, instance: existing });
-  } else {
-    const mesh = MeshBuilder.CreateLines(`weaponTrail_${index}`, { points, updatable: true }, context.scene);
-    mesh.color = Color3.FromHexString("#ffd166");
-    mesh.alpha = 0.5;
-    mesh.isPickable = false;
-    mesh.renderingGroupId = context.renderingGroupId;
-    pool[index] = mesh;
+// 尾迹线：点数必须恒定，复用顶点缓冲原地更新
+function syncTrail(context: RenderContext, pool: PooledLine[], projectile: Projectile, index: number): number {
+  let entry = pool[index];
+  if (!entry) {
+    entry = createPooledLine(`weaponTrail_${index}`, TRAIL_POINTS, "#ffd166", context);
+    pool[index] = entry;
   }
-  pool[index].setEnabled(true);
+
+  const available = Math.min(TRAIL_POINTS, Math.floor(projectile.trail.length / 2));
+  const { positions, mesh } = entry;
+  const halfW = context.worldWidth / 2;
+  const halfH = context.worldHeight / 2;
+  const padCount = TRAIL_POINTS - available;
+  const firstX = (projectile.trail[0] ?? projectile.x) - halfW;
+  const firstY = halfH - (projectile.trail[1] ?? projectile.y);
+
+  for (let i = 0; i < padCount; i++) {
+    const offset = i * 3;
+    positions[offset] = firstX;
+    positions[offset + 1] = firstY;
+    positions[offset + 2] = 0;
+  }
+  for (let i = 0; i < available; i++) {
+    const x = (projectile.trail[i * 2] ?? projectile.x) - halfW;
+    const y = halfH - (projectile.trail[i * 2 + 1] ?? projectile.y);
+    const offset = (padCount + i) * 3;
+    positions[offset] = x;
+    positions[offset + 1] = y;
+    positions[offset + 2] = 0;
+  }
+  mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
+  mesh.setEnabled(true);
   // 尾迹跟着弹体一起淡出，避免鱼雷消失后还留着一条亮线
-  pool[index].alpha = 0.5 * (projectile.fade ?? 1);
+  mesh.alpha = 0.5 * (projectile.fade ?? 1);
   return index + 1;
 }
 
@@ -136,8 +177,8 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   const textures: DynamicTexture[] = [];
   // 每种武器一个 thin instance 批次，弹量再多也只是一次 draw call
   const batches = new Map<WeaponId, ThinBatch>();
-  const pathPool: LinesMesh[] = [];
-  const trailPool: LinesMesh[] = [];
+  const pathPool: PooledLine[] = [];
+  const trailPool: PooledLine[] = [];
 
   // 合批时复用的临时对象，避免每发弹药分配 Matrix / Vector3
   const tmpPosition = new Vector3();
@@ -246,15 +287,15 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
       }
     }
 
-    for (; pathIndex < pathPool.length; pathIndex++) pathPool[pathIndex].setEnabled(false);
-    for (; trailIndex < trailPool.length; trailIndex++) trailPool[trailIndex].setEnabled(false);
+    for (; pathIndex < pathPool.length; pathIndex++) pathPool[pathIndex].mesh.setEnabled(false);
+    for (; trailIndex < trailPool.length; trailIndex++) trailPool[trailIndex].mesh.setEnabled(false);
   }
 
   function dispose(): void {
     for (const batch of batches.values()) batch.mesh.dispose();
     batches.clear();
-    for (const mesh of pathPool) mesh.dispose();
-    for (const mesh of trailPool) mesh.dispose();
+    for (const line of pathPool) line.mesh.dispose();
+    for (const line of trailPool) line.mesh.dispose();
     pathPool.length = 0;
     trailPool.length = 0;
     for (const material of materials.values()) material.dispose();

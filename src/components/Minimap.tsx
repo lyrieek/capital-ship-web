@@ -15,6 +15,8 @@ const MM_W = 440;
 const MM_H = 248;
 const SCALE_X = MM_W / WORLD_W;
 const SCALE_Y = MM_H / WORLD_H;
+// 非拖拽状态下小地图按 ~30fps 刷新即可，降低主线程 2D 绘制频率；拖拽视口时实时重绘保证跟手
+const MINIMAP_INTERVAL_MS = 33;
 
 const OCEAN_CENTER = "#177d96";
 const OCEAN_EDGE = "#0b4254";
@@ -179,18 +181,42 @@ function drawViewport(ctx: CanvasRenderingContext2D): void {
   ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, right - x - 1), Math.max(1, bottom - y - 1));
 }
 
-function paintMinimap(ctx: CanvasRenderingContext2D): void {
-  const gradient = ctx.createLinearGradient(0, 0, 0, MM_H);
-  gradient.addColorStop(0, OCEAN_EDGE);
-  gradient.addColorStop(0.5, OCEAN_CENTER);
-  gradient.addColorStop(1, OCEAN_EDGE);
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, MM_W, MM_H);
+interface StaticBackdropCache {
+  canvas: HTMLCanvasElement;
+  field: ReturnType<typeof getTerrainField>;
+}
 
-  // 顺序：海面 → 地形 → 网格 → 限制区 → 舰船 → 视口。
-  // 地形压在网格下面，网格线才不会画在陆地上看起来像道路。
-  drawTerrain(ctx);
-  drawGrid(ctx);
+let staticCache: StaticBackdropCache | null = null;
+
+function getStaticBackdrop(): HTMLCanvasElement {
+  const field = getTerrainField();
+  if (staticCache && staticCache.field === field) return staticCache.canvas;
+
+  const canvas = staticCache?.canvas ?? document.createElement("canvas");
+  canvas.width = MM_W;
+  canvas.height = MM_H;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const gradient = ctx.createLinearGradient(0, 0, 0, MM_H);
+    gradient.addColorStop(0, OCEAN_EDGE);
+    gradient.addColorStop(0.5, OCEAN_CENTER);
+    gradient.addColorStop(1, OCEAN_EDGE);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, MM_W, MM_H);
+
+    // 顺序：海面 → 地形 → 网格（地形压在网格下面，网格线才不会画在陆地上）
+    drawTerrain(ctx);
+    drawGrid(ctx);
+  }
+
+  staticCache = { canvas, field };
+  return canvas;
+}
+
+function paintMinimap(ctx: CanvasRenderingContext2D): void {
+  ctx.drawImage(getStaticBackdrop(), 0, 0);
+
+  // 动态层：限制区 → 舰船 → 视口框
   drawRestrictAreas(ctx);
   drawShips(ctx);
   drawViewport(ctx);
@@ -233,11 +259,16 @@ export default function Minimap() {
     if (!canvas || !ctx) return;
 
     let raf = 0;
-    const frame = () => {
-      paintMinimap(ctx);
+    let lastPaint = 0;
+    const frame = (now: number) => {
+      if (dragging || now - lastPaint >= MINIMAP_INTERVAL_MS) {
+        paintMinimap(ctx);
+        lastPaint = now;
+      }
       raf = requestAnimationFrame(frame);
     };
-    frame();
+    paintMinimap(ctx);
+    raf = requestAnimationFrame(frame);
 
     return () => cancelAnimationFrame(raf);
   }, []);
