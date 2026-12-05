@@ -18,24 +18,24 @@ export function paintTorpedo(ctx: CanvasRenderingContext2D, width: number, heigh
   ctx.translate(width / 2, height / 2);
 
   // 尾翼
-  ctx.fillStyle = "rgba(142,231,255,.55)";
+  ctx.fillStyle = "rgba(74,154,184,.5)";
   ctx.beginPath();
-  ctx.moveTo(-width * 0.3, 0);
-  ctx.lineTo(-width * 0.42, -height * 0.34);
-  ctx.lineTo(-width * 0.42, height * 0.34);
+  ctx.moveTo(-width * 0.32, 0);
+  ctx.lineTo(-width * 0.45, -height * 0.32);
+  ctx.lineTo(-width * 0.45, height * 0.32);
   ctx.closePath();
   ctx.fill();
 
-  // 弹体
-  ctx.fillStyle = "#8ee7ff";
+  // 弹体（略深一点的钢青色，长度更修长）
+  ctx.fillStyle = "#4a9ab8";
   ctx.beginPath();
-  ctx.ellipse(0, 0, width * 0.35, height * 0.32, 0, 0, TAU);
+  ctx.ellipse(0, 0, width * 0.38, height * 0.28, 0, 0, TAU);
   ctx.fill();
 
   // 弹头高光
-  ctx.fillStyle = "#e6fbff";
+  ctx.fillStyle = "#9ad8eb";
   ctx.beginPath();
-  ctx.arc(width * 0.22, 0, height * 0.16, 0, TAU);
+  ctx.arc(width * 0.25, 0, height * 0.14, 0, TAU);
   ctx.fill();
 
   ctx.restore();

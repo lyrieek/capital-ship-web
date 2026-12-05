@@ -63,6 +63,12 @@ export interface GameState {
   /** 在舰船位置产生上升烟雾 */
   smoke(x: number, y: number): void;
 
+  /** 在沉船位置产生浓密黑烟 */
+  darkSmoke(x: number, y: number, count?: number): void;
+
+  /** 在沉船位置产生少量橙色火焰 */
+  flame(x: number, y: number, count?: number): void;
+
   /**
    * 处理舰船间碰撞（同舰互推开）
    */

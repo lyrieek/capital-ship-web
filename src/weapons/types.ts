@@ -28,10 +28,14 @@ export interface ProjectileOwner {
 export interface ProjectileTarget extends ProjectileOwner {
   /** 剩余生命值 */
   hp: number;
+  /** 是否正在下沉中（生命值为 0 但船体尚未完全沉没，仍能阻挡鱼雷） */
+  sinking?: boolean;
   /** 碰撞盒长度 */
   len: number;
   /** 碰撞盒宽度 */
   wid: number;
+  /** 朝向角（弧度），缺省为 0 */
+  angle?: number;
   /** 受到伤害 */
   takeDamage(dmg: number): void;
 }

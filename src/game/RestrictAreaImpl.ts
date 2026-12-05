@@ -22,6 +22,8 @@ const RG_HUD = 2;
 const SPAWN_TRIES = 24;
 // 摆船净空：约等于半舰长（100 / 2）+ 余量，避免船头插进沙滩
 const SPAWN_CLEARANCE = 60;
+// 同队出生时舰船之间的最小中心距，避免多艘船出生即叠在一起穿模
+const SPAWN_SHIP_CLEARANCE = 140;
 
 // 出生集结带：靠己方中线一侧，避免大地图开局双方隔屏相望；
 // Y 轴收拢到地图中部，保证交战能被相机同时拍到。
@@ -66,6 +68,8 @@ export class RestrictAreaImpl extends RestrictArea {
   private dashCount = 0;
   /** 相位用 0..1 的归一化值表示，扩张改变周长后无需换算 */
   private dashPhase = 0;
+  /** 本轮对局已在该限制区内摆出的舰船，用于出生点防重叠 */
+  private readonly spawned: Ship[] = [];
 
   constructor(zone: MapZone, enabled = true, isBlocked: (x: number, y: number, radius: number) => boolean = defaultIsBlocked) {
     super(zone);
@@ -103,6 +107,7 @@ export class RestrictAreaImpl extends RestrictArea {
   resetBounds(): void {
     this.curMinX = this.bounds.minX;
     this.curMaxX = this.bounds.maxX;
+    this.spawned.length = 0;
   }
 
   /** 当前周长随扩张实时变化，虚线的参数化必须基于它而不是初始尺寸 */
@@ -281,7 +286,16 @@ export class RestrictAreaImpl extends RestrictArea {
     ship.bounds = this.enabled ? this : null;
   }
 
-  // 在本队集结带内随机找一个不被地物占用的点。
+  // 检查候选出生点是否既在限制区水面上，又与同队已摆出的舰船保持安全间距
+  private isSpawnSpotClear(x: number, y: number): boolean {
+    if (!this.contains(x, y) || this.isBlocked(x, y, SPAWN_CLEARANCE)) return false;
+    for (const other of this.spawned) {
+      if (Math.hypot(x - other.x, y - other.y) < SPAWN_SHIP_CLEARANCE) return false;
+    }
+    return true;
+  }
+
+  // 在本队集结带内随机找一个不被地物占用且不与其他船重叠的点。
   // 反复随机而不是「发现岛就挪开」，是因为集结带可能整片被占住，需要多次尝试确认。
   pickFreeSpot(): { x: number; y: number } | null {
     const band = Math.min(SPAWN_BAND_X, this.width);
@@ -290,18 +304,29 @@ export class RestrictAreaImpl extends RestrictArea {
     for (let i = 0; i < SPAWN_TRIES; i++) {
       const x = this.team === "red" ? this.maxX - Math.random() * band : this.minX + Math.random() * band;
       const y = centerY + (Math.random() - 0.5) * bandY;
+      if (this.isSpawnSpotClear(x, y)) return { x, y };
+    }
+    for (let i = 0; i < SPAWN_TRIES; i++) {
+      const x = this.team === "red" ? this.maxX - Math.random() * band : this.minX + Math.random() * band;
+      const y = centerY + (Math.random() - 0.5) * bandY;
       if (!this.isBlocked(x, y, SPAWN_CLEARANCE)) return { x, y };
     }
     return null;
   }
 
-  // 在指定点附近随机找一个不被地物占用的点，用于让同一出生点出港的多艘船不完全重叠。
+  // 在指定点附近逐步扩大范围找一个不被地物占用且不与同队船重叠的点，让多艘船出港时不叠在一起。
   private pickNear(x: number, y: number): { x: number; y: number } | null {
-    const offset = 40;
+    for (const offset of [90, 180, 280, 400]) {
+      for (let i = 0; i < SPAWN_TRIES; i++) {
+        const nx = x + (Math.random() - 0.5) * offset * 2;
+        const ny = y + (Math.random() - 0.5) * offset * 2;
+        if (this.isSpawnSpotClear(nx, ny)) return { x: nx, y: ny };
+      }
+    }
     for (let i = 0; i < SPAWN_TRIES; i++) {
-      const nx = x + (Math.random() - 0.5) * offset * 2;
-      const ny = y + (Math.random() - 0.5) * offset * 2;
-      if (!this.isBlocked(nx, ny, SPAWN_CLEARANCE)) return { x: nx, y: ny };
+      const nx = x + (Math.random() - 0.5) * 160;
+      const ny = y + (Math.random() - 0.5) * 160;
+      if (this.contains(nx, ny) && !this.isBlocked(nx, ny, SPAWN_CLEARANCE)) return { x: nx, y: ny };
     }
     return null;
   }
@@ -351,6 +376,7 @@ export class RestrictAreaImpl extends RestrictArea {
     const error = this.validate(ship);
     if (error) throw new Error(error);
     this.attach(ship);
+    this.spawned.push(ship);
     return ship;
   }
 

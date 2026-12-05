@@ -1,6 +1,6 @@
 // 主游戏状态：地图、限制区、舰船、弹药与胜负判定。
 import type { GameState } from "./types";
-import { emitBurst, emitSmoke, emitSplash } from "./fx";
+import { emitBurst, emitDarkSmoke, emitFlame, emitSmoke, emitSplash } from "./fx";
 import type { Ship, ShipMotionTarget } from "../ship/ship";
 import { clearParticles, renderGame } from "./render";
 import { resolveCollisions as resolveShipCollisions } from "./collision";
@@ -214,6 +214,14 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       emitSmoke(x, y);
     },
 
+    darkSmoke(x: number, y: number, count?: number) {
+      emitDarkSmoke(x, y, count);
+    },
+
+    flame(x: number, y: number, count?: number) {
+      emitFlame(x, y, count);
+    },
+
     resolveCollisions() {
       // Game 创建的运行时实例均为 ShipImpl；只在物理求解边界提升为可修正位置的能力类型。
       resolveShipCollisions(this.ships as unknown as ShipMotionTarget[], getTerrainField());
@@ -230,12 +238,13 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         onHit: (projectile, target, x, y) => {
           // 弹药的 owner 就是发射舰船，用对象身份反查，避免再给弹药加一层索引
           const killer = this.ships.find((ship) => ship === projectile.owner) ?? null;
-          // 只在目标尚存活时记录命中与伤害，避免沉船后的残余弹药重复计分
-          if (target.hp > 0) {
+          // 只在目标尚存活时记录命中与伤害，避免沉船后的残余弹药或挡雷重复计分
+          const wasAlive = target.hp > 0;
+          if (wasAlive) {
             this.record.recordHit(killer, target as Ship, projectile.type, projectile.dmg);
           }
           target.takeDamage(projectile.dmg);
-          if (target.hp <= 0) {
+          if (wasAlive && target.hp <= 0) {
             // target 一定来自 this.ships；ProjectileTarget 只是更新器需要的最小接口
             this.record.recordKill(killer, target as Ship, projectile.type, projectile.shotDistance, this.time);
           }

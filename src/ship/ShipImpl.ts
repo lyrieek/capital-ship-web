@@ -43,6 +43,11 @@ const GUN_SALVO_INTERVAL = 0.07;
 const GUN_RETRY_DELAY = 0.4;
 // 主炮弹道检查的安全余量（像素）
 const SHELL_SAFETY_MARGIN = 18;
+
+// 舰船摧毁后的下沉时长与火焰持续时长（均按游戏时间秒计算）
+const SINK_DURATION = 5;
+const SINK_FLAME_DURATION = 3;
+const SINK_SMOKE_INTERVAL = 0.1;
 // 鱼雷逐发补射前的友舰安全余量（像素）
 const TORPEDO_SAFETY_MARGIN = 24;
 
@@ -135,6 +140,7 @@ export class ShipImpl implements ShipMotionTarget {
   private gunVolley: GunVolley | null;
   hitFlash: number;
   smokeTimer: number;
+  private sinkTime = 0;
   recoil: number;
   aimAngle: number;
   aimOrder: SailOrder | null;
@@ -271,6 +277,17 @@ export class ShipImpl implements ShipMotionTarget {
     return this.hp > 0;
   }
 
+  get sinking() {
+    // 是否正在下沉中（生命值归零后持续 5 秒游戏时间，直到彻底消失）
+    return this.hp <= 0 && this.sinkTime < SINK_DURATION;
+  }
+
+  get sinkProgress() {
+    // 下沉进度：存活时为 0，下沉期间从 0 线性推进到 1
+    if (this.hp > 0) return 0;
+    return Math.min(1, this.sinkTime / SINK_DURATION);
+  }
+
   findTarget() {
     // 查找最近的敌方舰船（同阵营或已死亡的舰船不考虑）
     const game = getGameInstance();
@@ -344,8 +361,37 @@ export class ShipImpl implements ShipMotionTarget {
   }
 
   update(dt: number) {
-    // 更新舰船状态（每帧调用）
-    if (!this.alive) return;
+    // 更新舰船状态（每帧调用，dt 已按游戏倍速缩放）
+    if (!this.alive) {
+      if (this.sinkTime >= SINK_DURATION) return;
+      this.sinkTime = Math.min(SINK_DURATION, this.sinkTime + dt);
+      this.stopMotion();
+      this.hitFlash = Math.max(0, this.hitFlash - dt * 4);
+      this.recoil = Math.max(0, this.recoil - dt * 6);
+      for (let i = 0; i < this.turretRecoil.length; i++) {
+        this.turretRecoil[i] = Math.max(0, this.turretRecoil[i] - dt * 6);
+      }
+
+      // 下沉过程中持续沿舰体冒更多黑烟；前 3 秒（游戏时间）还带少量橙色火焰
+      this.smokeTimer -= dt;
+      if (this.smokeTimer <= 0) {
+        const game = getGameInstance();
+        if (game) {
+          const along = (Math.random() - 0.5) * this.len * 0.65;
+          const sx = this.x + Math.cos(this.angle) * along;
+          const sy = this.y + Math.sin(this.angle) * along;
+          game.darkSmoke(sx, sy, 4);
+          if (this.sinkTime <= SINK_FLAME_DURATION) {
+            const flameAlong = (Math.random() - 0.5) * this.len * 0.5;
+            const fx = this.x + Math.cos(this.angle) * flameAlong;
+            const fy = this.y + Math.sin(this.angle) * flameAlong;
+            game.flame(fx, fy, 2);
+          }
+        }
+        this.smokeTimer = SINK_SMOKE_INTERVAL;
+      }
+      return;
+    }
 
     // 减少闪白和后坐力效果
     this.hitFlash = Math.max(0, this.hitFlash - dt * 4);
@@ -763,9 +809,14 @@ export class ShipImpl implements ShipMotionTarget {
     this.hp = Math.max(0, this.hp - dmg);
     this.hitFlash = 1;
     if (this.hp <= 0) {
-      // 沉船时立刻作废还没打出去的鱼雷 / 炮弹齐射，避免沉船后仍在开火
+      // 沉船时立刻作废还没打出去的鱼雷 / 炮弹齐射，清除移动与瞄准指令，开始 5 秒下沉
       this.torpVolley = null;
       this.gunVolley = null;
+      this.aimOrder = null;
+      this.order = null;
+      this.stopMotion();
+      this.sinkTime = 0;
+      this.smokeTimer = 0;
       const game = getGameInstance();
       if (game) {
         // 产生爆炸效果

@@ -1,6 +1,6 @@
 // 表现事件队列：玩法层只描述「在哪发生了什么」，具体粒子由渲染层用 SolidParticleSystem 播放。
 // 刻意不 import Babylon，保证模拟逻辑和渲染解耦（固定步长 / 回放时粒子不进模拟状态）。
-export type FxKind = "burst" | "smoke" | "splash" | "wake";
+export type FxKind = "burst" | "smoke" | "darkSmoke" | "flame" | "splash" | "wake";
 
 export interface FxEvent {
   kind: FxKind;
@@ -28,6 +28,18 @@ export function emitBurst(x: number, y: number, count: number, color: string): v
 /** 受损冒烟：在世界坐标 (x, y) 生成一缕烟 */
 export function emitSmoke(x: number, y: number): void {
   queue.push({ kind: "smoke", x, y, count: 3, color: "" });
+}
+
+/** 沉船浓黑烟：在世界坐标 (x, y) 生成更浓、更黑的持续烟雾 */
+export function emitDarkSmoke(x: number, y: number, count = 4): void {
+  if (count <= 0) return;
+  queue.push({ kind: "darkSmoke", x, y, count, color: "" });
+}
+
+/** 沉船火焰：在世界坐标 (x, y) 冒出少量橙色火焰粒子 */
+export function emitFlame(x: number, y: number, count = 2): void {
+  if (count <= 0) return;
+  queue.push({ kind: "flame", x, y, count, color: "" });
 }
 
 /** 弹药落海：在世界坐标 (x, y) 生成向上喷起并受重力回落的水花 */

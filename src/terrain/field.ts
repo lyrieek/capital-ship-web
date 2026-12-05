@@ -9,6 +9,7 @@
 //   - 贴岸推出：game/collision.ts（舰船胶囊 vs 地形圆）；
 //   - 提前拐弯：这里（avoidAngle / avoidSide），避免船一头顶死在岸上。
 import { getTerrainSpec } from "./spec";
+import { islandRadiusAt } from "./coastline";
 import { isInShipyardZone } from "./shipyard-zone";
 import type { TerrainBounds, TerrainItem } from "./types";
 
@@ -21,8 +22,32 @@ export const QUAY_RANGE = 150;
 /** 避让前视距离（世界单位）：约 2.8 秒航程，足够在撞上礁石前转完一个弯 */
 export const TERRAIN_AVOID_LOOK_AHEAD = 170;
 
-// 避让时依次尝试的偏航角（度）：0 / 左右 25 / 50 / 75 / 100
-const AVOID_ANGLES = [0, 25, -25, 50, -50, 75, -75, 100, -100].map((deg) => (deg * Math.PI) / 180);
+// 避让时依次尝试的偏航角幅值（度）：覆盖全周，避免 100° 外被挡住时退回直撞岸边
+const AVOID_ANGLE_MAGS = [0, 25, 50, 75, 100, 125, 150, 180].map((deg) => (deg * Math.PI) / 180);
+
+function signedAngleDiff(from: number, to: number): number {
+  let d = to - from;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/** 生成按「尽量贴近 currentAngle」排序的候选角，避免对称试探导致左右反复抽头 */
+function orderedAvoidCandidates(desired: number, currentAngle?: number): number[] {
+  const candidates: number[] = [];
+  const preferSign = currentAngle === undefined ? 1 : signedAngleDiff(desired, currentAngle) >= 0 ? 1 : -1;
+  for (const mag of AVOID_ANGLE_MAGS) {
+    if (mag === 0 || mag === Math.PI) {
+      candidates.push(desired + mag);
+    } else {
+      candidates.push(desired + preferSign * mag, desired - preferSign * mag);
+    }
+  }
+  return candidates;
+}
+
+// 岛屿岸线碰撞额外余量（世界单位），补偿径向采样与局部法线之间的微小差异
+const ISLAND_SHORELINE_MARGIN = 4;
 
 /** 船厂检测结果 */
 export interface ShipyardCheck {
@@ -36,11 +61,29 @@ export interface ShipyardCheck {
   docked: boolean;
 }
 
-/** 单个地物的碰撞半径（世界单位）；不参与碰撞的类型返回 0 */
+/** 单个地物的基准碰撞半径（世界单位）；不参与碰撞的类型返回 0 */
 export function terrainRadius(item: TerrainItem): number {
   const spec = getTerrainSpec(item.kind);
   if (!spec.solid) return 0;
   return spec.collisionRadius * (item.scale ?? 1);
+}
+
+/**
+ * 单个地物在世界坐标 (x, y) 方向上的实际碰撞半径（世界单位）。
+ * 岛屿使用与渲染/小地图完全一致的 coastline 岸线函数，避免半岛穿模或开阔水面空气墙。
+ */
+export function terrainRadiusAt(item: TerrainItem, x: number, y: number): number {
+  const spec = getTerrainSpec(item.kind);
+  if (!spec.solid) return 0;
+  const scale = item.scale ?? 1;
+  if (item.kind === "island") {
+    const dx = x - item.x;
+    const dy = y - item.y;
+    // 世界坐标 Y 向下，场景网格局部坐标 Y 向上且 mesh.rotation.z = -item.rotation
+    const localAngle = -(Math.atan2(dy, dx) - (item.rotation ?? 0));
+    return islandRadiusAt(localAngle, spec, item.seed ?? 0) * scale + ISLAND_SHORELINE_MARGIN;
+  }
+  return spec.collisionRadius * scale;
 }
 
 export class TerrainField {
@@ -61,8 +104,9 @@ export class TerrainField {
    */
   isBlockedCircle(x: number, y: number, radius: number): boolean {
     for (const item of this.items) {
-      const r = terrainRadius(item) + radius + this.padding;
-      if (r <= 0) continue;
+      const itemR = terrainRadiusAt(item, x, y);
+      if (itemR <= 0) continue;
+      const r = itemR + radius + this.padding;
       const dx = x - item.x;
       const dy = y - item.y;
       if (dx * dx + dy * dy <= r * r) return true;
@@ -79,7 +123,7 @@ export class TerrainField {
   distanceToLand(x: number, y: number): number {
     let best = Infinity;
     for (const item of this.items) {
-      const r = terrainRadius(item);
+      const r = terrainRadiusAt(item, x, y);
       if (r <= 0) continue;
       const d = Math.hypot(x - item.x, y - item.y) - r;
       if (d < best) best = d;
@@ -126,7 +170,7 @@ export class TerrainField {
   isPathBlocked(x: number, y: number, angle: number, lookAhead: number, radius: number): boolean {
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    for (const ratio of [0.45, 0.75, 1]) {
+    for (const ratio of [0.25, 0.5, 0.75, 1]) {
       const px = x + cos * lookAhead * ratio;
       const py = y + sin * lookAhead * ratio;
       if (this.isBlockedCircle(px, py, radius)) return true;
@@ -135,16 +179,30 @@ export class TerrainField {
   }
 
   /**
-   * 提前避让：从期望角度开始，依次尝试 0 / ±25° / ±50° / ±75° / ±100°，
-   * 返回第一个前方通畅的角度。
-   * 全被挡住时返回期望角度，交给 Babylon 碰撞兜底（至少不会卡在原地不动）。
+   * 提前避让：从期望角度开始，依次尝试全周偏航角，返回第一个前方通畅的角度。
+   * 若全距被挡住则缩短前视距离再试；仍被挡住时选离岸最远的方向，避免直撞岸边卡死。
    */
-  avoidAngle(x: number, y: number, desired: number, radius: number, lookAhead = TERRAIN_AVOID_LOOK_AHEAD): number {
-    for (const offset of AVOID_ANGLES) {
-      const angle = desired + offset;
+  avoidAngle(x: number, y: number, desired: number, radius: number, lookAhead = TERRAIN_AVOID_LOOK_AHEAD, currentAngle?: number): number {
+    const candidates = orderedAvoidCandidates(desired, currentAngle);
+    for (const angle of candidates) {
       if (!this.isPathBlocked(x, y, angle, lookAhead, radius)) return angle;
     }
-    return desired;
+    const shortLookAhead = lookAhead * 0.5;
+    for (const angle of candidates) {
+      if (!this.isPathBlocked(x, y, angle, shortLookAhead, radius)) return angle;
+    }
+    // 已被岸线或海峡夹住：选前方探测点离最近岸线最远的方向（尽量往开阔水域脱出）
+    let bestAngle = desired;
+    let bestClearance = -Infinity;
+    const probeDist = Math.max(radius, shortLookAhead * 0.6);
+    for (const angle of candidates) {
+      const clearance = this.distanceToLand(x + Math.cos(angle) * probeDist, y + Math.sin(angle) * probeDist);
+      if (clearance > bestClearance) {
+        bestClearance = clearance;
+        bestAngle = angle;
+      }
+    }
+    return bestAngle;
   }
 
   /**

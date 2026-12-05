@@ -5,13 +5,17 @@ import { drainFxEvents, type FxEvent } from "./fx";
 import { H, W } from "./utils";
 
 // 粒子池容量：一局最多同时存在的粒子数，超出后新事件会被丢弃
-const CAPACITY = 512;
+const CAPACITY = 768;
 // 与旧版手写粒子一致的阻尼系数
 const DRAG = 2.5;
 const TAU = Math.PI * 2;
 
 // 烟雾颜色表：与旧版 createSmoke 保持一致
 const SMOKE_COLORS = ["#475569", "#64748b", "#94a3b8"];
+// 沉船浓黑烟颜色表：更深更暗的焦黑/深灰烟雾
+const DARK_SMOKE_COLORS = ["#0f172a", "#1e293b", "#1f2937", "#334155"];
+// 沉船前期的橙色火焰颜色表
+const FLAME_COLORS = ["#ff6b00", "#ff8c42", "#fb923c", "#ffb703"];
 
 // 水花颜色表：从白色到浅蓝，模拟浪花与飞沫
 const SPLASH_COLORS = ["#ffffff", "#e6f8ff", "#bde9ff"];
@@ -433,6 +437,46 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
     }
   };
 
+  const spawnDarkSmoke = (event: FxEvent): void => {
+    for (let i = 0; i < event.count; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const life = Math.random() * 0.9 + 1.4;
+      const color = DARK_SMOKE_COLORS[Math.floor(Math.random() * DARK_SMOKE_COLORS.length)];
+      activate(
+        particle,
+        event.x + Math.random() * 22 - 11,
+        event.y + Math.random() * 16 - 8,
+        Math.random() * 26 - 13,
+        -(Math.random() * 28 + 16),
+        life,
+        Math.random() * 6 + 9,
+        tintOf(color),
+        { drag: 1.8, alpha: 0.92 },
+      );
+    }
+  };
+
+  const spawnFlame = (event: FxEvent): void => {
+    for (let i = 0; i < event.count; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const life = Math.random() * 0.25 + 0.3;
+      const color = FLAME_COLORS[Math.floor(Math.random() * FLAME_COLORS.length)];
+      activate(
+        particle,
+        event.x + Math.random() * 14 - 7,
+        event.y + Math.random() * 10 - 5,
+        Math.random() * 22 - 11,
+        -(Math.random() * 34 + 18),
+        life,
+        Math.random() * 3.5 + 3.5,
+        tintOf(color),
+        { drag: 2.0, alpha: 0.95 },
+      );
+    }
+  };
+
   const spawnSplash = createSplashSpawner(acquire, tintOf);
 
   sps.initParticles = () => {
@@ -497,6 +541,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
         if (event.kind === "burst") spawnBurst(event);
         else if (event.kind === "splash") spawnSplash(event);
         else if (event.kind === "wake") wake.spawnWake(event);
+        else if (event.kind === "darkSmoke") spawnDarkSmoke(event);
+        else if (event.kind === "flame") spawnFlame(event);
         else spawnSmoke(event);
       }
       sps.setParticles();

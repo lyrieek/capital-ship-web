@@ -475,16 +475,41 @@ export function updateShipNavigationLine(visual: ShipVisual, ship: Ship, scene: 
  */
 export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean, scene: Scene): void {
   const alive = ship.alive;
-  visual.mesh.setEnabled(alive);
+  const sinking = ship.sinking;
+  const visible = alive || sinking;
+
+  visual.mesh.setEnabled(visible);
   visual.hud.setVisible(alive);
   visual.ring.mesh.setEnabled(alive && selected);
   if (!alive) {
-    // 船已阵亡：导航虚线和射程扇形必须一起隐藏，否则会残留在海面上
+    // 船已阵亡：导航虚线、射程扇形和头顶 HUD 必须一起隐藏，否则会残留在海面上
     visual.line?.setEnabled(false);
     for (const arc of visual.rangeArcs) {
       arc.fill.setEnabled(false);
       arc.edge.setEnabled(false);
     }
+    if (!sinking) return;
+
+    // 下沉阶段（5 秒游戏时间）：逐渐变黑、微倾并缩小模拟沉入水面，最后淡出消失
+    const p = ship.sinkProgress;
+    visual.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
+    visual.mesh.rotation.x = p * 0.28;
+    visual.mesh.rotation.y = p * 0.16;
+    visual.mesh.rotation.z = -ship.angle;
+    const scale = 1 - p * 0.35;
+    visual.mesh.scaling.set(scale, scale, 1);
+
+    const darken = Math.max(0.08, 1 - p ** 0.75 * 0.92);
+    const brightness = darken + ship.hitFlash * 0.6 * (1 - p);
+    const alpha = p < 0.64 ? 1 : Math.max(0, 1 - (p - 0.64) / 0.36);
+    visual.material.emissiveColor.set(brightness, brightness, brightness);
+    visual.material.alpha = alpha;
+    for (const mat of visual.turretMaterials) {
+      mat.emissiveColor.set(brightness, brightness, brightness);
+      mat.alpha = alpha;
+    }
+
+    syncShipTurrets(visual, ship);
     return;
   }
 
@@ -493,12 +518,19 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   else visual.line?.setEnabled(false);
 
   visual.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
+  visual.mesh.rotation.x = 0;
+  visual.mesh.rotation.y = 0;
   visual.mesh.rotation.z = -ship.angle;
+  visual.mesh.scaling.set(1, 1, 1);
   visual.ring.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
 
   const flash = 1 + ship.hitFlash * 0.9;
   visual.material.emissiveColor.set(flash, flash, flash);
-  for (const mat of visual.turretMaterials) mat.emissiveColor.set(flash, flash, flash);
+  visual.material.alpha = 1;
+  for (const mat of visual.turretMaterials) {
+    mat.emissiveColor.set(flash, flash, flash);
+    mat.alpha = 1;
+  }
 
   // 炮塔转向 / 后坐只改变换，舰体贴图创建后不再重绘
   syncShipTurrets(visual, ship);

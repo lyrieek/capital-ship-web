@@ -1,5 +1,6 @@
 // 弹药更新：沿弹道推进、记录尾迹、判定命中
 import { curveTangent, sampleCurve } from "./trajectory";
+import { getWeaponSpec } from "./spec";
 import type { TerrainField } from "../terrain/field";
 import type { Projectile, ProjectileTarget } from "./types";
 
@@ -49,7 +50,82 @@ function advance(projectile: Projectile, dt: number): void {
   projectile.life -= dt;
 }
 
-/** 判断弹药是否命中目标（椭圆判定） */
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** 两条 2D 线段 AB 与 CD 之间的最短距离 */
+function segmentSegmentDistance(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): number {
+  const d1x = bx - ax;
+  const d1y = by - ay;
+  const d2x = dx - cx;
+  const d2y = dy - cy;
+  const rx = ax - cx;
+  const ry = ay - cy;
+
+  const lenSq1 = d1x * d1x + d1y * d1y;
+  const lenSq2 = d2x * d2x + d2y * d2y;
+  const f = d2x * rx + d2y * ry;
+
+  let s = 0;
+  let t = 0;
+
+  if (lenSq1 <= 1e-6 && lenSq2 <= 1e-6) {
+    return Math.hypot(ax - cx, ay - cy);
+  }
+  if (lenSq1 <= 1e-6) {
+    t = clamp01(f / lenSq2);
+  } else {
+    const e = d1x * rx + d1y * ry;
+    if (lenSq2 <= 1e-6) {
+      s = clamp01(-e / lenSq1);
+    } else {
+      const bDot = d1x * d2x + d1y * d2y;
+      const denom = lenSq1 * lenSq2 - bDot * bDot;
+      s = denom === 0 ? 0 : clamp01((bDot * f - e * lenSq2) / denom);
+      t = (bDot * s + f) / lenSq2;
+      if (t < 0) {
+        t = 0;
+        s = clamp01(-e / lenSq1);
+      } else if (t > 1) {
+        t = 1;
+        s = clamp01((bDot - e) / lenSq1);
+      }
+    }
+  }
+
+  return Math.hypot(ax + d1x * s - (cx + d2x * t), ay + d1y * s - (cy + d2y * t));
+}
+
+/** 鱼雷是否真正接触到舰体（按鱼雷实际弹体线段 vs 舰船旋转后的胶囊船体判定） */
+function isTorpedoTouchingTarget(projectile: Projectile, target: ProjectileTarget): boolean {
+  const shipRadius = target.wid / 2;
+  const shipHalf = Math.max(0, target.len / 2 - shipRadius);
+  const shipAngle = target.angle ?? 0;
+  const sx = Math.cos(shipAngle) * shipHalf;
+  const sy = Math.sin(shipAngle) * shipHalf;
+
+  const speed = Math.hypot(projectile.vx, projectile.vy);
+  const ux = speed > 1e-6 ? projectile.vx / speed : 1;
+  const uy = speed > 1e-6 ? projectile.vy / speed : 0;
+  const torpHalf = Math.max(0, getWeaponSpec(projectile.type).spriteWidth * 0.35 - projectile.r);
+  const tx = ux * torpHalf;
+  const ty = uy * torpHalf;
+
+  const dist = segmentSegmentDistance(
+    projectile.x - tx,
+    projectile.y - ty,
+    projectile.x + tx,
+    projectile.y + ty,
+    target.x - sx,
+    target.y - sy,
+    target.x + sx,
+    target.y + sy,
+  );
+  return dist <= shipRadius + projectile.r;
+}
+
+/** 判断弹药是否命中目标 */
 function findHit(
   projectile: Projectile,
   targets: ProjectileTarget[],
@@ -57,14 +133,25 @@ function findHit(
 ): ProjectileTarget | null {
   for (const target of targets) {
     if (target === projectile.owner) continue;
-    if (target.hp <= 0) continue;
+    if (target.hp <= 0 && !(projectile.kind === "torpedo" && target.sinking)) continue;
     if (canHit && !canHit(projectile, target)) continue;
 
+    if (projectile.kind === "torpedo") {
+      if (isTorpedoTouchingTarget(projectile, target)) return target;
+      continue;
+    }
+
+    // 炮弹按目标朝向旋转后的局部椭圆判定
     const dx = projectile.x - target.x;
     const dy = projectile.y - target.y;
+    const angle = target.angle ?? 0;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const lx = dx * cos + dy * sin;
+    const ly = -dx * sin + dy * cos;
     const rx = target.len / 2 + projectile.r;
     const ry = target.wid / 2 + projectile.r;
-    if ((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1) return target;
+    if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) return target;
   }
   return null;
 }

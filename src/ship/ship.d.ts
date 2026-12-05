@@ -195,6 +195,10 @@ export interface Ship extends ShipConfig {
 
   // 是否存活（hp>0）
   get alive(): boolean;
+  // 是否正在下沉中（hp<=0 且未满 5 秒下沉时长，仍可阻挡其他舰船和鱼雷）
+  get sinking(): boolean;
+  // 下沉进度（0~1，存活时为 0，下沉 5 秒后到达 1）
+  get sinkProgress(): number;
   // 查找最近的敌方舰船
   findTarget(): Ship | null;
   // 查找来袭威胁（炮弹/鱼雷）
