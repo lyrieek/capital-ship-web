@@ -22,6 +22,7 @@ export interface SelectionRing {
 // 选中状态：只维护舰船列表，通过 onChange 同步外部 UI
 export class ShipSelection {
   private ships: Ship[] = [];
+  private hovered: Ship | null = null;
   private readonly onChange?: (ships: readonly Ship[]) => void;
 
   constructor(onChange?: (ships: readonly Ship[]) => void) {
@@ -40,6 +41,14 @@ export class ShipSelection {
     return this.ships.includes(ship);
   }
 
+  setHovered(ship: Ship | null): void {
+    this.hovered = ship && ship.alive ? ship : null;
+  }
+
+  isHovered(ship: Ship): boolean {
+    return this.hovered === ship;
+  }
+
   select(ship: Ship, additive = false): void {
     if (!ship.alive) return;
     if (!additive) {
@@ -55,6 +64,9 @@ export class ShipSelection {
 
   // 清理已死亡或已不在战场上的舰船（重开一局后旧对象会全部失效）
   retain(ships: readonly Ship[]): void {
+    if (this.hovered && (!this.hovered.alive || !ships.includes(this.hovered))) {
+      this.hovered = null;
+    }
     const next = this.ships.filter((ship) => ship.alive && ships.includes(ship));
     if (next.length !== this.ships.length) this.set(next);
   }
@@ -161,12 +173,17 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
   const observer = scene.onPointerObservable.add((info) => {
     // Modal / 遮罩打开时暂停场景输入
     if (isUiBlocking()) {
-      if (info.type === PointerEventTypes.POINTERMOVE) scene.hoverCursor = "default";
+      if (info.type === PointerEventTypes.POINTERMOVE) {
+        scene.hoverCursor = "default";
+        selection.setHovered(null);
+      }
       return;
     }
 
     if (info.type === PointerEventTypes.POINTERMOVE) {
-      scene.hoverCursor = pickShip(scene) ? "pointer" : "default";
+      const ship = pickShip(scene);
+      scene.hoverCursor = ship ? "pointer" : "default";
+      selection.setHovered(ship);
       return;
     }
 
@@ -189,6 +206,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
   return () => {
     scene.onPointerObservable.remove(observer);
     scene.hoverCursor = "default";
+    selection.setHovered(null);
   };
 }
 

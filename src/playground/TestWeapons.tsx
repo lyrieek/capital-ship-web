@@ -1,62 +1,45 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import {
-  Color3,
-  DynamicTexture,
-  MeshBuilder,
-  TransformNode,
-  Vector3,
-  type LinesMesh,
-  type Scene,
-  type Mesh,
-  type StandardMaterial,
-} from "@babylonjs/core";
+import { Color3, DynamicTexture, MeshBuilder, Vector3, type LinesMesh, type Scene, type Mesh, type StandardMaterial } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
 import {
   clampToBounds,
+  createTurret3D,
   createWeaponRender,
   fireWeapon,
-  getWeaponKindSpec,
+  getTurretSpec,
   getWeaponSpec,
-  isWeaponKindImplemented,
-  paintCannonTurret,
   paintLauncherPlatform,
-  paintTurretBarrel,
-  paintTurretHouse,
   updateProjectiles,
-  WEAPON_IDS,
-  WEAPON_KIND_IDS,
   type Projectile,
+  type Turret3DObject,
   type TurretVariant,
   type WeaponId,
   type WeaponRender,
 } from "../weapons";
+import { emitBurst, emitSplash } from "../game/fx";
+import { createParticleFx, type ParticleFx } from "../game/particle-fx";
 import { approachValue, clamp, P } from "../game/utils";
 import { DEFAULT_TURRET_HALF_ARC } from "../ship/ship-class";
 import { createBabylonScene, createPlane, createSpriteMaterial, toCanvas2D } from "../babylon";
 import { playgroundToScene, usePlaygroundViewport, type PlaygroundViewport } from "./viewport";
+import { createWeaponsGui, type DebugTeam, type WeaponsGuiHandle, type WeaponsGuiState } from "./weapons-gui";
+import { createDebugTargetShip, type DebugTargetShip } from "./weapons-target";
 import "./playground.css";
 import "./TestWeapons.css";
 
+const TEAM_COLORS: Record<DebugTeam, { light: string; dark: string }> = {
+  blue: { light: "#7cc4ff", dark: "#1d5c9e" },
+  red: { light: "#ff7b6b", dark: "#b8322a" },
+};
+
 const TAU = Math.PI * 2;
 
-// 发射平台位置：相对画布左侧 / 垂直居中，随视口大小缩放
-const LAUNCHER_X_RATIO = 0.14;
+// 发射平台位置：留出左侧 Babylon GUI 控制面板宽度（276px），水平适当右移
+const LAUNCHER_X_RATIO = 0.28;
 const LAUNCHER_Y_RATIO = 0.5;
 // 落点标记数量与存活时间
 const MARKER_COUNT = 16;
 const MARKER_LIFE = 1.6;
-// 齐射数量输入范围
-const SALVO_MIN = 1;
-const SALVO_MAX = 50;
-// 只占位、尚未实现的武器大类：在调试页里以禁用项展示，方便后续补齐
-const PLANNED_WEAPON_KINDS = WEAPON_KIND_IDS.filter((kind) => !isWeaponKindImplemented(kind));
-
-// 炮塔样式预览列表：直接复用实际游戏中的 paintCannonTurret 绘制
-const TURRET_SHOWCASE: readonly { variant: TurretVariant; label: string; scale: number }[] = [
-  { variant: "heavy", label: "单管重炮", scale: 1 },
-  { variant: "twin", label: "双联主炮", scale: 1 },
-  { variant: "light", label: "轻型副炮", scale: 0.85 },
-];
 
 function launcherPoint(viewport: PlaygroundViewport): { x: number; y: number } {
   return { x: viewport.width * LAUNCHER_X_RATIO, y: viewport.height * LAUNCHER_Y_RATIO };
@@ -84,47 +67,22 @@ interface ShotMarker {
   kind: "shot" | "splash";
 }
 
-/** 调试页的控件状态：直接对应左侧 HTML 面板的显示内容 */
-interface WeaponsState {
-  /** 当前选择的武器 */
-  weapon: WeaponId;
-  /** 当前选择的炮塔样式 */
-  turret: TurretVariant;
-  /** 单次齐射的弹药数量 */
-  salvo: number;
-  /** 曲射弯曲度（相对弦长） */
-  bend: number;
-  /** 是否显示弹道预览线 */
-  showPath: boolean;
-  /** 是否显示尾迹线 */
-  showTrail: boolean;
-  /** 当前帧率 */
-  fps: number;
-  /** 场上在飞的弹药数量 */
-  live: number;
-  /** 累计发射的弹药数量 */
-  fired: number;
-}
+/** 调试页的控件状态：同步到 Babylon GUI 控制面板 */
+type WeaponsState = WeaponsGuiState;
 
-/** 调试页的控件操作：由左侧 HTML 面板的交互触发 */
+/** 调试页的控件操作：由 Babylon GUI 面板交互触发 */
 interface WeaponsActions {
-  /** 切换武器 */
   onWeaponChange: (weapon: WeaponId) => void;
-  /** 切换炮塔样式 */
   onTurretChange: (turret: TurretVariant) => void;
-  /** 修改齐射数量 */
+  onTeamChange: (team: DebugTeam) => void;
   onSalvoChange: (salvo: number) => void;
-  /** 修改曲射弯曲度 */
   onBendChange: (bend: number) => void;
-  /** 开关弹道预览 */
   onPathToggle: (value: boolean) => void;
-  /** 开关尾迹 */
   onTrailToggle: (value: boolean) => void;
-  /** 向随机位置开火 */
+  onTargetToggle: (value: boolean) => void;
+  onAutoFireToggle: (value: boolean) => void;
   onFireRandom: () => void;
-  /** 清空场上弹药与落点标记 */
   onClear: () => void;
-  /** 恢复默认设置并清场 */
   onReset: () => void;
 }
 // 绘制调试用的发射平台
@@ -134,7 +92,6 @@ function paintLauncher(ctx: CanvasRenderingContext2D, width: number, height: num
 
 // 落点标记颜色（贴图本身画成白色，用材质自发光染色）
 const MARKER_SHOT_COLOR = "#ffd166";
-const MARKER_SPLASH_COLOR = "#7cc4ff";
 
 // 绘制落点标记
 function paintMarker(ctx: CanvasRenderingContext2D, width: number, height: number): void {
@@ -152,26 +109,6 @@ function paintMarker(ctx: CanvasRenderingContext2D, width: number, height: numbe
   ctx.stroke();
 }
 
-// 绘制落海水花：由内向外扩散的同心涟漪，不再使用陆地上的准星图案
-function paintRipple(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  ctx.clearRect(0, 0, width, height);
-  const cx = width / 2;
-  const cy = height / 2;
-  for (const [radius, alpha, lineWidth] of [
-    [0.16, 0.95, 3],
-    [0.3, 0.6, 2],
-    [0.42, 0.3, 1.4],
-  ] as const) {
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = lineWidth;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, width * radius, height * radius * 0.62, 0, 0, TAU);
-    ctx.strokeStyle = "#ffffff";
-    ctx.stroke();
-  }
-  ctx.globalAlpha = 1;
-}
-
 // 绘制鼠标瞄准标记
 function paintAim(ctx: CanvasRenderingContext2D, width: number, height: number): void {
   ctx.clearRect(0, 0, width, height);
@@ -185,54 +122,26 @@ function paintAim(ctx: CanvasRenderingContext2D, width: number, height: number):
   ctx.stroke();
 }
 
-// 预览窗内可旋转的炮塔（固定炮座 + 独立后坐炮管 + 252° 射界边界线）
-interface PreviewTurret {
-  pivot: TransformNode;
-  houseMesh: PlaneMesh;
-  barrelMesh: PlaneMesh;
+// 预览窗内可旋转的 3D 炮塔（与舰船共用 weapons/turret-3d 组装 + 252° 射界边界线）
+interface PreviewTurret extends Turret3DObject {
   arcEdge: LinesMesh;
-  dispose(): void;
 }
 
-function createPreviewTurret(scene: Scene, variant: TurretVariant, viewport: PlaygroundViewport): PreviewTurret {
-  const size = 96;
-  const texSize = 192;
-  const radius = 16;
-  const barrelLen = 38;
-  const pxPerWorld = texSize / size;
-
-  const houseTex = new DynamicTexture(`previewTurretHouseTex_${variant}`, { width: texSize, height: texSize }, scene, true);
-  paintTurretHouse(toCanvas2D(houseTex), texSize / 2, texSize / 2, 0, radius * pxPerWorld, "#7cc4ff", "#1d5c9e", variant);
-  houseTex.update();
-
-  const barrelTex = new DynamicTexture(`previewTurretBarrelTex_${variant}`, { width: texSize, height: texSize }, scene, true);
-  paintTurretBarrel(toCanvas2D(barrelTex), texSize / 2, texSize / 2, 0, radius * pxPerWorld, barrelLen * pxPerWorld, 0, variant);
-  barrelTex.update();
+function createPreviewTurret(scene: Scene, variant: TurretVariant, team: DebugTeam, viewport: PlaygroundViewport): PreviewTurret {
+  const palette = TEAM_COLORS[team];
+  const turret = createTurret3D({
+    name: `previewTurret_${variant}_${team}`,
+    scene,
+    variant,
+    radius: 32,
+    barrelLen: 76,
+    lightHex: palette.light,
+    darkHex: palette.dark,
+    includeBarbette: true,
+  });
 
   const mount = turretMountPoint(viewport);
-  const pivot = new TransformNode("previewTurretPivot", scene);
-  pivot.position.copyFrom(playgroundToScene(mount.x, mount.y, viewport));
-
-  const houseMat = createSpriteMaterial(`previewTurretHouseMat_${variant}`, houseTex, scene);
-  const barrelMat = createSpriteMaterial(`previewTurretBarrelMat_${variant}`, barrelTex, scene);
-
-  const houseMesh = createPlane("previewTurretHouse", size, size, scene);
-  houseMesh.material = houseMat;
-  houseMesh.parent = pivot;
-  houseMesh.isPickable = false;
-
-  const barrelMesh = createPlane("previewTurretBarrel", size, size, scene);
-  barrelMesh.material = barrelMat;
-  barrelMesh.parent = pivot;
-  barrelMesh.isPickable = false;
-
-  if (variant === "light") {
-    houseMesh.alphaIndex = 2;
-    barrelMesh.alphaIndex = 3;
-  } else {
-    barrelMesh.alphaIndex = 2;
-    houseMesh.alphaIndex = 3;
-  }
+  turret.pivot.position.copyFrom(playgroundToScene(mount.x, mount.y, viewport));
 
   // 252° 有效射界边界线（后方 30% 为盲区）
   const arcR = 120;
@@ -248,24 +157,16 @@ function createPreviewTurret(scene: Scene, variant: TurretVariant, viewport: Pla
     },
     scene,
   );
-  arcEdge.position.copyFrom(pivot.position);
+  arcEdge.position.copyFrom(turret.pivot.position);
   arcEdge.color = Color3.FromHexString("#ff6b6b");
   arcEdge.alpha = 0.35;
   arcEdge.isPickable = false;
 
   return {
-    pivot,
-    houseMesh,
-    barrelMesh,
+    ...turret,
     arcEdge,
     dispose() {
-      houseMesh.dispose();
-      barrelMesh.dispose();
-      houseMat.dispose();
-      barrelMat.dispose();
-      houseTex.dispose();
-      barrelTex.dispose();
-      pivot.dispose();
+      turret.dispose();
       arcEdge.dispose();
     },
   };
@@ -285,10 +186,9 @@ function createLauncherMesh(scene: Scene, weapon: WeaponId, viewport: Playground
   return mesh;
 }
 
-// 单个落点位置的两种标记：普通落点（准星）与落海水花（涟漪）
+// 落点准星标记
 interface MarkerMesh {
   shot: PlaneMesh;
-  splash: PlaneMesh;
 }
 
 // 落点标记池
@@ -296,9 +196,6 @@ function createMarkerPool(scene: Scene): MarkerMesh[] {
   const markerTexture = new DynamicTexture("markerTexture", { width: 48, height: 48 }, scene, true);
   paintMarker(toCanvas2D(markerTexture), 48, 48);
   markerTexture.update();
-  const rippleTexture = new DynamicTexture("rippleTexture", { width: 48, height: 48 }, scene, true);
-  paintRipple(toCanvas2D(rippleTexture), 48, 48);
-  rippleTexture.update();
 
   const pool: MarkerMesh[] = [];
   for (let i = 0; i < MARKER_COUNT; i++) {
@@ -306,13 +203,7 @@ function createMarkerPool(scene: Scene): MarkerMesh[] {
     shot.material = createSpriteMaterial(`markerMaterial_${i}`, markerTexture, scene);
     shot.isPickable = false;
     shot.setEnabled(false);
-
-    const splash = createPlane(`ripple_${i}`, 26, 26, scene);
-    splash.material = createSpriteMaterial(`rippleMaterial_${i}`, rippleTexture, scene);
-    splash.isPickable = false;
-    splash.setEnabled(false);
-
-    pool.push({ shot, splash });
+    pool.push({ shot });
   }
   return pool;
 }
@@ -334,58 +225,41 @@ function updateMarkers(pool: MarkerMesh[], markers: ShotMarker[], now: number, v
   for (let i = 0; i < pool.length; i++) {
     const entry = pool[i];
     entry.shot.setEnabled(false);
-    entry.splash.setEnabled(false);
 
     const marker = markers[i];
     if (!marker) continue;
     const age = now - marker.born;
     if (age > MARKER_LIFE) continue;
 
-    const isSplash = marker.kind === "splash";
-    const mesh = isSplash ? entry.splash : entry.shot;
+    const mesh = entry.shot;
     mesh.setEnabled(true);
     mesh.position.copyFrom(playgroundToScene(marker.x, marker.y, viewport));
     const material = mesh.material as StandardMaterial;
-    material.emissiveColor = Color3.FromHexString(isSplash ? MARKER_SPLASH_COLOR : MARKER_SHOT_COLOR);
-    // 落海水花会扩散变大，普通落点标记保持原样
-    mesh.scaling.setAll(isSplash ? 0.6 + (age / MARKER_LIFE) * 1.6 : 1);
+    material.emissiveColor = Color3.FromHexString(MARKER_SHOT_COLOR);
+    mesh.scaling.setAll(1);
     material.alpha = Math.max(0, 1 - age / MARKER_LIFE);
   }
 }
 
-// 齐射数量输入：限制在 1~50
-function clampSalvo(value: string): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return SALVO_MIN;
-  return Math.max(SALVO_MIN, Math.min(SALVO_MAX, Math.round(parsed)));
-}
-
 /** 调试页的控件状态与操作 */
 interface WeaponsDebug {
-  /** 控件状态（供面板渲染） */
   state: WeaponsState;
-  /** 控件操作（供面板触发） */
   actions: WeaponsActions;
-  /** 帧率与在场弹药统计回调（渲染循环里限流调用） */
-  onStats: (fps: number, live: number) => void;
-  /** 武器渲染器 */
+  onLiveChange: (live: number) => void;
+  onHit: () => void;
   renderRef: RefObject<WeaponRender | null>;
-  /** 场上在飞的弹药 */
+  particleFxRef: RefObject<ParticleFx | null>;
   projectilesRef: RefObject<Projectile[]>;
-  /** 最近若干次射击的落点标记 */
   markersRef: RefObject<ShotMarker[]>;
-  /** 调试场景的累计时间（秒） */
   timeRef: RefObject<number>;
-  /** 当前炮管后坐量（0~1） */
   recoilRef: RefObject<number>;
-  /** 鼠标期望瞄准角（相对炮塔正前方） */
   targetAimRef: RefObject<number>;
-  /** 向指定目标点开火（距离随机抖动） */
   fireAt: (target: { x: number; y: number }, distanceJitter?: number) => void;
 }
 
 function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const renderRef = useRef<WeaponRender | null>(null);
+  const particleFxRef = useRef<ParticleFx | null>(null);
   const projectilesRef = useRef<Projectile[]>([]);
   const markersRef = useRef<ShotMarker[]>([]);
   const timeRef = useRef(0);
@@ -401,20 +275,24 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
 
   const [weapon, setWeapon] = useState<WeaponId>("shell");
   const [turret, setTurret] = useState<TurretVariant>("heavy");
+  const [team, setTeam] = useState<DebugTeam>("blue");
   const [salvo, setSalvo] = useState(3);
   const [bend, setBend] = useState(0.12);
   const [showPath, setShowPath] = useState(true);
   const [showTrail, setShowTrail] = useState(true);
-  const [fps, setFps] = useState(0);
+  const [showTarget, setShowTarget] = useState(false);
+  const [autoFire, setAutoFire] = useState(false);
   const [live, setLive] = useState(0);
   const [fired, setFired] = useState(0);
+  const [hits, setHits] = useState(0);
 
-  // 向目标点开火：距离随机抖动，每发弹药的落点再各自随机散布
+  // 向目标点开火：距离随机抖动，并触发与主游戏共用的炮口焰粒子
   const fireAt = useCallback((target: { x: number; y: number }, distanceJitter = 0.18) => {
     const world = viewportRef.current;
     if (!world) return;
     const id = weaponRef.current;
-    const isCannon = getWeaponSpec(id).kind === "cannon";
+    const spec = getWeaponSpec(id);
+    const isCannon = spec.kind === "cannon";
     const from = isCannon ? turretMountPoint(world) : launcherPoint(world);
     const dx = target.x - from.x;
     const dy = target.y - from.y;
@@ -427,12 +305,15 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
     }
     const bounds = worldBounds(world);
     const scale = 1 + (Math.random() * 2 - 1) * distanceJitter;
-    // 抖动后可能超出画面，目标点限制在边界内
     const aim = clampToBounds({ x: from.x + dx * scale, y: from.y + dy * scale }, bounds);
+    const turretSpec = isCannon ? getTurretSpec(turretRef.current) : null;
     const projectiles = fireWeapon(id, { ...from, vx: 0, vy: 0 }, from, aim, {
       salvo: salvoRef.current,
+      damage: turretSpec?.damage,
+      range: turretSpec?.range,
       bend: isCannon ? bendRef.current : 0,
       bounds,
+      onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
     });
     for (const projectile of projectiles) projectilesRef.current.push(projectile);
     markersRef.current.unshift({
@@ -445,35 +326,47 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
     setFired((count) => count + projectiles.length);
   }, []);
 
-  const changeWeapon = (next: WeaponId) => {
+  const changeWeapon = useCallback((next: WeaponId) => {
     weaponRef.current = next;
     setWeapon(next);
-  };
+  }, []);
 
-  const changeTurret = (next: TurretVariant) => {
+  const changeTurret = useCallback((next: TurretVariant) => {
     turretRef.current = next;
     setTurret(next);
-  };
+  }, []);
 
-  const changeSalvo = (value: number) => {
+  const changeTeam = useCallback((next: DebugTeam) => {
+    setTeam(next);
+  }, []);
+
+  const changeSalvo = useCallback((value: number) => {
     salvoRef.current = value;
     setSalvo(value);
-  };
+  }, []);
 
-  const changeBend = (value: number) => {
+  const changeBend = useCallback((value: number) => {
     bendRef.current = value;
     setBend(value);
-  };
+  }, []);
 
-  const togglePath = (value: boolean) => {
+  const togglePath = useCallback((value: boolean) => {
     renderRef.current?.setShowPaths(value);
     setShowPath(value);
-  };
+  }, []);
 
-  const toggleTrail = (value: boolean) => {
+  const toggleTrail = useCallback((value: boolean) => {
     renderRef.current?.setShowTrails(value);
     setShowTrail(value);
-  };
+  }, []);
+
+  const toggleTarget = useCallback((value: boolean) => {
+    setShowTarget(value);
+  }, []);
+
+  const toggleAutoFire = useCallback((value: boolean) => {
+    setAutoFire(value);
+  }, []);
 
   // 随机角度 + 随机距离开火（目标点会被限制在画面内）
   const fireRandom = useCallback(() => {
@@ -495,43 +388,57 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const clear = useCallback(() => {
     projectilesRef.current.length = 0;
     markersRef.current.length = 0;
+    particleFxRef.current?.clear();
     setLive(0);
   }, []);
 
   const reset = useCallback(() => {
     changeWeapon("shell");
+    changeTurret("heavy");
+    changeTeam("blue");
     changeSalvo(3);
     changeBend(0.12);
     togglePath(true);
     toggleTrail(true);
+    toggleTarget(false);
+    toggleAutoFire(false);
     clear();
     setFired(0);
-  }, [clear]);
+    setHits(0);
+  }, [changeBend, changeSalvo, changeTeam, changeTurret, changeWeapon, clear, toggleAutoFire, togglePath, toggleTarget, toggleTrail]);
 
-  // 帧率与在场弹药统计（限流调用，避免每帧触发 React 重渲染）
-  const onStats = useCallback((currentFps: number, currentLive: number) => {
-    setFps(currentFps);
+  const onLiveChange = useCallback((currentLive: number) => {
     setLive(currentLive);
+  }, []);
+
+  const onHit = useCallback(() => {
+    setHits((count) => count + 1);
   }, []);
 
   const state: WeaponsState = {
     weapon,
     turret,
+    team,
     salvo,
     bend,
     showPath,
     showTrail,
-    fps,
+    showTarget,
+    autoFire,
     live,
     fired,
+    hits,
   };
   const actions: WeaponsActions = {
     onWeaponChange: changeWeapon,
     onTurretChange: changeTurret,
+    onTeamChange: changeTeam,
     onSalvoChange: changeSalvo,
     onBendChange: changeBend,
     onPathToggle: togglePath,
     onTrailToggle: toggleTrail,
+    onTargetToggle: toggleTarget,
+    onAutoFireToggle: toggleAutoFire,
     onFireRandom: fireRandom,
     onClear: clear,
     onReset: reset,
@@ -540,8 +447,10 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   return {
     state,
     actions,
-    onStats,
+    onLiveChange,
+    onHit,
     renderRef,
+    particleFxRef,
     projectilesRef,
     markersRef,
     timeRef,
@@ -551,159 +460,31 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   };
 }
 
-// 单座炮塔预览卡片：使用实际游戏炮塔绘制函数渲染，支持点击切换预览
-function TurretPreviewCard({
-  variant,
-  label,
-  scale,
-  active,
-  onSelect,
-}: {
-  variant: TurretVariant;
-  label: string;
-  scale: number;
-  active: boolean;
-  onSelect: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-    paintCannonTurret(ctx, w * 0.34, h * 0.58, -0.35, 16 * scale, 38 * scale, "#7cc4ff", "#1d5c9e", 0, variant);
-  }, [variant, scale]);
-
-  return (
-    <button type="button" className={active ? "weapons-turret-card is-active" : "weapons-turret-card"} onClick={onSelect}>
-      <canvas ref={canvasRef} width={112} height={92} className="weapons-turret-canvas" />
-      <span className="weapons-turret-name">{label}</span>
-    </button>
-  );
-}
-
-// 左侧 HTML 控件面板：选武器、设定齐射数量与弯曲度、开关弹道/尾迹
-function WeaponsControls({ state, actions }: { state: WeaponsState; actions: WeaponsActions }) {
-  const { t } = useTranslation();
-  const spec = getWeaponSpec(state.weapon);
-
-  return (
-    <section className="playground-controls">
-      <h2>{t("weapons.controls")}</h2>
-      <fieldset>
-        <legend>{t("weapons.weapon")}</legend>
-        {WEAPON_IDS.map((id) => {
-          const label = t(`weapons.${id}`);
-          return (
-            <label key={id}>
-              <input type="radio" name="weapon" checked={state.weapon === id} onChange={() => actions.onWeaponChange(id)} />
-              {label}
-            </label>
-          );
-        })}
-      </fieldset>
-      <fieldset>
-        <legend>炮塔样式</legend>
-        <div className="weapons-turret-grid">
-          {TURRET_SHOWCASE.map((item) => (
-            <TurretPreviewCard
-              key={item.variant}
-              variant={item.variant}
-              label={item.label}
-              scale={item.scale}
-              active={state.turret === item.variant}
-              onSelect={() => actions.onTurretChange(item.variant)}
-            />
-          ))}
-        </div>
-      </fieldset>
-      <fieldset>
-        <legend>{t("weapons.planned")}</legend>
-        {PLANNED_WEAPON_KINDS.map((kind) => (
-          <label key={kind} className="weapons-planned">
-            <input type="checkbox" disabled />
-            {t(getWeaponKindSpec(kind).nameKey)}
-          </label>
-        ))}
-      </fieldset>
-      <fieldset>
-        <legend>{t("weapons.fire")}</legend>
-        <label className="playground-field">
-          <span>{t("weapons.salvo")}</span>
-          <input
-            type="number"
-            min={SALVO_MIN}
-            max={SALVO_MAX}
-            value={state.salvo}
-            onChange={(e) => actions.onSalvoChange(clampSalvo(e.target.value))}
-          />
-        </label>
-        <label className="playground-field">
-          <span>{t("weapons.bend")}</span>
-          <input type="range" min={0} max={0.3} step={0.01} value={state.bend} onChange={(e) => actions.onBendChange(Number(e.target.value))} />
-          <span className="playground-value">{state.bend.toFixed(2)}</span>
-        </label>
-        <label>
-          <input type="checkbox" checked={state.showPath} onChange={(e) => actions.onPathToggle(e.target.checked)} />
-          {t("weapons.showPath")}
-        </label>
-        <label>
-          <input type="checkbox" checked={state.showTrail} onChange={(e) => actions.onTrailToggle(e.target.checked)} />
-          {t("weapons.showTrail")}
-        </label>
-        <button type="button" onClick={actions.onFireRandom}>
-          {t("weapons.fireRandom")}
-        </button>
-        <button type="button" onClick={actions.onClear}>
-          {t("weapons.clear")}
-        </button>
-        <button type="button" onClick={actions.onReset}>
-          {t("weapons.reset")}
-        </button>
-      </fieldset>
-      <p className="weapons-hint">{t("weapons.hint")}</p>
-      <dl className="weapons-stats">
-        <dt>{t("weapons.fps")}</dt>
-        <dd>{state.fps}</dd>
-        <dt>{t("weapons.live")}</dt>
-        <dd>{state.live}</dd>
-        <dt>{t("weapons.fired")}</dt>
-        <dd>{state.fired}</dd>
-        <dt>{t("weapons.defaultSalvo")}</dt>
-        <dd>
-          {spec.salvoMin}~{spec.salvoMax}
-        </dd>
-        <dt>{t("weapons.speed")}</dt>
-        <dd>{spec.speed}</dd>
-        <dt>{t("weapons.range")}</dt>
-        <dd>{spec.range}</dd>
-        <dt>{t("weapons.damage")}</dt>
-        <dd>{spec.damage}</dd>
-        <dt>{t("weapons.cooldown")}</dt>
-        <dd>
-          {spec.cooldownMin}~{spec.cooldownMax}
-        </dd>
-      </dl>
-    </section>
-  );
-}
-
-// 武器调试页：单独渲染武器的发射与弹道，
-// 便于不启动整局对战就单独调试炮弹曲射、鱼雷齐射等表现。
+// 武器调试页：控制面板与右上角 FPS 均由 Babylon GUI 渲染，
+// 便于不启动整局对战就单独调试炮弹曲射、鱼雷齐射与公共火炮模型。
 export default function TestWeapons() {
+  const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewRef = useRef<HTMLElement>(null);
   const viewport = usePlaygroundViewport(previewRef);
   const viewportRef = useRef<PlaygroundViewport | null>(viewport);
   viewportRef.current = viewport;
-  const { state, actions, onStats, renderRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, fireAt } = useWeaponsDebug(viewport);
+  const { state, actions, onLiveChange, onHit, renderRef, particleFxRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, fireAt } =
+    useWeaponsDebug(viewport);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const launcherRef = useRef<PlaneMesh | null>(null);
   const previewTurretRef = useRef<PreviewTurret | null>(null);
+  const targetShipRef = useRef<DebugTargetShip | null>(null);
+  const guiRef = useRef<WeaponsGuiHandle | null>(null);
   const turretAngleRef = useRef(0);
+  const autoFireTimerRef = useRef(0);
+  const lastCursorRef = useRef<{ x: number; y: number } | null>(null);
   const turretVariantRef = useRef<TurretVariant>(state.turret);
   turretVariantRef.current = state.turret;
   const weaponKindRef = useRef(getWeaponSpec(state.weapon).kind);
@@ -724,12 +505,38 @@ export default function TestWeapons() {
     const thisScene = babylon.scene;
     sceneRef.current = thisScene;
 
-    launcherRef.current = createLauncherMesh(thisScene, state.weapon, viewport);
-    if (getWeaponSpec(state.weapon).kind === "cannon") {
-      previewTurretRef.current = createPreviewTurret(thisScene, state.turret, viewport);
+    const gui = createWeaponsGui(thisScene, stateRef.current, {
+      t: (key) => tRef.current(key),
+      onWeaponChange: (w) => actionsRef.current.onWeaponChange(w),
+      onTurretChange: (v) => actionsRef.current.onTurretChange(v),
+      onTeamChange: (team) => actionsRef.current.onTeamChange(team),
+      onSalvoChange: (n) => actionsRef.current.onSalvoChange(n),
+      onBendChange: (b) => actionsRef.current.onBendChange(b),
+      onPathToggle: (v) => actionsRef.current.onPathToggle(v),
+      onTrailToggle: (v) => actionsRef.current.onTrailToggle(v),
+      onTargetToggle: (v) => actionsRef.current.onTargetToggle(v),
+      onAutoFireToggle: (v) => actionsRef.current.onAutoFireToggle(v),
+      onFireRandom: () => actionsRef.current.onFireRandom(),
+      onClear: () => actionsRef.current.onClear(),
+      onReset: () => actionsRef.current.onReset(),
+    });
+    guiRef.current = gui;
+
+    if (getWeaponSpec(stateRef.current.weapon).kind === "cannon") {
+      previewTurretRef.current = createPreviewTurret(thisScene, stateRef.current.turret, stateRef.current.team, viewport);
+    } else {
+      launcherRef.current = createLauncherMesh(thisScene, stateRef.current.weapon, viewport);
     }
+    const targetShip = createDebugTargetShip(thisScene, viewport, stateRef.current.team);
+    targetShip.setEnabled(stateRef.current.showTarget);
+    targetShipRef.current = targetShip;
+
     const markerPool = createMarkerPool(thisScene);
     const aimMesh = createAimMesh(thisScene);
+
+    // 复用主游戏的粒子表现系统（炮口焰 / 水花 / 命中爆炸 / 尾流 / 黑烟）
+    const particleFx = createParticleFx(thisScene, 1, { worldWidth: viewport.width, worldHeight: viewport.height });
+    particleFxRef.current = particleFx;
 
     const weaponRender = createWeaponRender({
       scene: thisScene,
@@ -749,24 +556,48 @@ export default function TestWeapons() {
       last = now;
       timeRef.current += dt;
 
+      const currentTarget = targetShipRef.current;
+      currentTarget?.update(dt, viewport);
+
+      // 自动连射模式：按当前武器真实冷却时间自动向靶船或准星开火
+      if (stateRef.current.autoFire) {
+        autoFireTimerRef.current -= dt;
+        if (autoFireTimerRef.current <= 0) {
+          const spec = getWeaponSpec(stateRef.current.weapon);
+          const turretSpec = spec.kind === "cannon" ? getTurretSpec(turretVariantRef.current) : null;
+          const cdMin = turretSpec ? turretSpec.cooldownMin : spec.cooldownMin;
+          const cdMax = turretSpec ? turretSpec.cooldownMax : spec.cooldownMax;
+          autoFireTimerRef.current = cdMin + Math.random() * (cdMax - cdMin);
+          const aim =
+            stateRef.current.showTarget && currentTarget
+              ? { x: currentTarget.x, y: currentTarget.y }
+              : (lastCursorRef.current ?? { x: viewport.width * 0.72, y: viewport.height * 0.5 });
+          fireAt(aim, 0.08);
+        }
+      } else {
+        autoFireTimerRef.current = 0;
+      }
+
+      const activeTargets = stateRef.current.showTarget && currentTarget ? [currentTarget] : [];
       updateProjectiles(dt, {
         projectiles: projectilesRef.current,
-        targets: [],
+        targets: activeTargets,
         worldWidth: viewport.width,
         worldHeight: viewport.height,
+        onHit: (projectile, target, x, y) => {
+          const spec = getWeaponSpec(projectile.type);
+          target.takeDamage(projectile.dmg);
+          emitBurst(x, y, projectile.type === "torp" ? 18 : 10, spec.muzzleColor);
+          onHit();
+        },
         onLanded: (_projectile, x, y) => {
-          // 落海：记录水花位置（收进画面内）
+          // 落海：触发与主游戏共用的粒子水花与同心波纹
           const splash = clampToBounds({ x, y }, worldBounds(viewport));
-          markersRef.current.unshift({
-            x: splash.x,
-            y: splash.y,
-            born: timeRef.current,
-            kind: "splash",
-          });
-          if (markersRef.current.length > MARKER_COUNT) markersRef.current.length = MARKER_COUNT;
+          emitSplash(splash.x, splash.y);
         },
       });
       weaponRender.sync(projectilesRef.current);
+      particleFx.sync(dt);
       updateMarkers(markerPool, markersRef.current, timeRef.current, viewport);
 
       // 预览窗炮塔跟随鼠标平滑转向（不穿过后方 30% 盲区），开火仅炮管后坐
@@ -775,18 +606,18 @@ export default function TestWeapons() {
         const turnScale = turretVariantRef.current === "light" ? 1.8 : turretVariantRef.current === "twin" ? 0.9 : 1;
         const clampedTarget = clamp(targetAimRef.current, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
         turretAngleRef.current = approachValue(turretAngleRef.current, clampedTarget, P.turretTurnRate * turnScale * dt);
-        previewTurret.pivot.rotation.z = -turretAngleRef.current;
+        previewTurret.setAimAngle(turretAngleRef.current);
 
         recoilRef.current = Math.max(0, recoilRef.current - dt * 4.5);
-        previewTurret.barrelMesh.position.x = -recoilRef.current * 4.5;
+        previewTurret.setRecoil(recoilRef.current, 9 / getTurretSpec(turretVariantRef.current).scale);
       }
 
       thisScene.render();
 
       frames += 1;
-      // 帧率统计限流，避免每帧触发 React 重渲染
+      // 弹药统计限流，避免每帧触发 React 重渲染
       if (frames % 15 === 0) {
-        onStats(Math.round(babylon.engine.getFps()), projectilesRef.current.length);
+        onLiveChange(projectilesRef.current.length);
       }
     });
 
@@ -800,13 +631,19 @@ export default function TestWeapons() {
     };
 
     const handleClick = (event: MouseEvent) => {
+      if (gui.isPointerOver()) return;
       const point = toWorld(event);
       if (point) fireAt(point);
     };
 
     const handleMove = (event: MouseEvent) => {
+      if (gui.isPointerOver()) {
+        aimMesh.setEnabled(false);
+        return;
+      }
       const point = toWorld(event);
       if (!point) return;
+      lastCursorRef.current = point;
       aimMesh.setEnabled(true);
       aimMesh.position.set(point.x - viewport.width / 2, viewport.height / 2 - point.y, 0);
 
@@ -830,6 +667,12 @@ export default function TestWeapons() {
       canvas.removeEventListener("click", handleClick);
       canvas.removeEventListener("mousemove", handleMove);
       canvas.removeEventListener("mouseleave", handleLeave);
+      gui.dispose();
+      guiRef.current = null;
+      targetShipRef.current?.dispose();
+      targetShipRef.current = null;
+      particleFx.dispose();
+      particleFxRef.current = null;
       babylon.dispose();
       weaponRender.dispose();
       previewTurretRef.current?.dispose();
@@ -839,22 +682,36 @@ export default function TestWeapons() {
       sceneRef.current = null;
       renderRef.current = null;
     };
-  }, [fireAt, onStats, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, renderRef, viewport]);
+  }, [fireAt, onHit, onLiveChange, particleFxRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, renderRef, viewport]);
+
+  useEffect(() => {
+    guiRef.current?.sync(state);
+  }, [state]);
 
   useEffect(() => {
     const scene = sceneRef.current;
     const currentViewport = viewportRef.current;
     if (!scene || !currentViewport) return;
+    const isCannon = getWeaponSpec(state.weapon).kind === "cannon";
     launcherRef.current?.dispose();
-    launcherRef.current = createLauncherMesh(scene, state.weapon, currentViewport);
+    launcherRef.current = isCannon ? null : createLauncherMesh(scene, state.weapon, currentViewport);
     previewTurretRef.current?.dispose();
-    previewTurretRef.current = getWeaponSpec(state.weapon).kind === "cannon" ? createPreviewTurret(scene, state.turret, currentViewport) : null;
-  }, [state.weapon, state.turret]);
+    previewTurretRef.current = isCannon ? createPreviewTurret(scene, state.turret, state.team, currentViewport) : null;
+  }, [state.weapon, state.turret, state.team]);
+
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const currentViewport = viewportRef.current;
+    if (!scene || !currentViewport) return;
+    targetShipRef.current?.dispose();
+    const nextTarget = createDebugTargetShip(scene, currentViewport, state.team);
+    nextTarget.setEnabled(state.showTarget);
+    targetShipRef.current = nextTarget;
+  }, [state.team, state.showTarget]);
 
   return (
     <div className="playground">
       <div className="playground-body">
-        <WeaponsControls state={state} actions={actions} />
         <section className="playground-preview" ref={previewRef}>
           <canvas ref={canvasRef} className="playground-canvas" />
         </section>

@@ -11,7 +11,7 @@ const BARREL_LIGHT = "#aeb7bf";
 const BARREL_HI = "#c8d0d7";
 const BORE = "#1c2126";
 
-/** 炮塔型号：heavy=单管重炮塔，twin=双联装重炮塔，light=轻型敞开防盾炮座 */
+/** 炮塔型号：heavy=102mm炮，twin=双联装114mm炮，light=76mm炮 */
 export type TurretVariant = "heavy" | "twin" | "light";
 
 // 一门炮管的几何参数（炮塔局部坐标，x 朝炮口方向）

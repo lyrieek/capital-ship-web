@@ -3,6 +3,7 @@ import { Control, Rectangle, TextBlock } from "@babylonjs/gui";
 import i18n from "i18next";
 import "../i18n";
 import { acquireGuiLayer } from "../babylon/gui";
+import type { ActionDisplayState } from "./action/ActionMode";
 import type { Ship } from "./ship";
 
 const HUD_WIDTH = 104;
@@ -11,10 +12,36 @@ const BAR_WIDTH = 84;
 const BAR_HEIGHT = 5;
 const FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 
-const STATE_KEYS = {
+type ShipDisplayState = "dodge" | ActionDisplayState;
+
+const STATE_KEYS: Record<ShipDisplayState, string> = {
   dodge: "shipHud.state.dodge",
-  recover: "shipHud.state.recover",
-} as const;
+  retreat: "shipHud.state.retreat",
+  wait: "shipHud.state.wait",
+  hold: "shipHud.state.hold",
+  engage: "shipHud.state.engage",
+  approach: "shipHud.state.approach",
+  loop: "shipHud.state.loop",
+  search: "shipHud.state.search",
+};
+
+const STATE_COLORS: Record<ShipDisplayState, string> = {
+  dodge: "#fbbf24",
+  retreat: "#fb7185",
+  wait: "#94a3b8",
+  hold: "#5eead4",
+  engage: "#38bdf8",
+  approach: "#7dd3fc",
+  loop: "#a5b4fc",
+  search: "#e2e8f0",
+};
+
+function resolveDisplayState(ship: Ship): ShipDisplayState | null {
+  // 手动航行指令不显示状态气泡
+  if (ship.order !== null) return null;
+  if (ship.state === "dodge") return "dodge";
+  return ship.actionMode.getDisplayState();
+}
 
 const STATE_DISPLAY_SECONDS = 3;
 const STATE_FADE_SECONDS = 0.6;
@@ -26,7 +53,7 @@ const BUBBLE_ALPHA = 0.9;
 
 export interface ShipHud {
   setVisible(visible: boolean): void;
-  sync(ship: Ship): void;
+  sync(ship: Ship, pinStateBubble?: boolean): void;
   dispose(): void;
 }
 
@@ -129,7 +156,7 @@ function createBar(ship: Ship): { bar: Rectangle; ghost: Rectangle; fill: Rectan
 
 function createStateBubble(ship: Ship): { bubble: Rectangle; text: TextBlock; tail: Rectangle } {
   const bubble = new Rectangle(`shipStateBubble_${ship.name}`);
-  // 宽度交给子文字测量（adaptWidthToChildren），气泡只包住「规避 / 回正」四个字，
+  // 宽度交给子文字测量（adaptWidthToChildren），气泡只包住状态文字，
   // 不再固定 100px 把气泡拉得和血条面板一样宽。
   bubble.width = "1px";
   bubble.height = "20px";
@@ -232,17 +259,19 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
       return label && label !== key ? label : ship.name;
     };
 
+    let lastState: ShipDisplayState | null = resolveDisplayState(ship);
+
     const refreshLabels = () => {
       nameLabel.text = displayName();
-      const state = ship.state;
-      if (state === "normal") {
+      const state = lastState;
+      if (state === null) {
         stateText.text = "";
         stateBubble.isVisible = false;
         stateTail.isVisible = false;
         return;
       }
       stateText.text = i18n.t(STATE_KEYS[state]);
-      stateText.color = state === "dodge" ? "#fbbf24" : "#7dd3fc";
+      stateText.color = STATE_COLORS[state];
       stateBubble.isVisible = true;
       stateTail.isVisible = true;
     };
@@ -262,18 +291,19 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
     let lastPulse = 1;
     let lastFrame = performance.now();
     let lastHp = ship.hp;
-    let lastState = ship.state;
 
     applyRatio(ratio);
     refreshLabels();
 
     const setVisible = (visible: boolean) => {
       panel.isVisible = visible;
-      stateBubble.isVisible = visible;
-      stateTail.isVisible = visible;
+      if (!visible) {
+        stateBubble.isVisible = false;
+        stateTail.isVisible = false;
+      }
     };
 
-    const sync = (current: Ship) => {
+    const sync = (current: Ship, pinStateBubble = false) => {
       const now = performance.now();
       const dt = Math.min((now - lastFrame) / 1000, 0.05);
       lastFrame = now;
@@ -285,22 +315,30 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
         applyRatio(ratio);
       }
 
-      if (current.state !== lastState) {
-        lastState = current.state;
+      const nextState = resolveDisplayState(current);
+      if (nextState !== lastState) {
+        lastState = nextState;
         refreshLabels();
-
-        if (current.state === "normal") {
-          stateBubble.alpha = 0;
-          stateText.alpha = 0;
-          stateTail.alpha = 0;
-        } else {
-          stateBubble.alpha = BUBBLE_ALPHA;
-          stateText.alpha = BUBBLE_ALPHA;
-          stateTail.alpha = BUBBLE_ALPHA;
-        }
         stateShowTimer = 0;
         stateFading = false;
-      } else if (current.state === "dodge" || current.state === "recover") {
+      }
+
+      if (nextState === null) {
+        stateBubble.isVisible = false;
+        stateTail.isVisible = false;
+        stateBubble.alpha = 0;
+        stateText.alpha = 0;
+        stateTail.alpha = 0;
+      } else if (pinStateBubble) {
+        // 单选或悬停时持续显示；取消选中/离开悬停后再开始 3 秒计时并淡出
+        stateShowTimer = 0;
+        stateFading = false;
+        stateBubble.isVisible = true;
+        stateTail.isVisible = true;
+        stateBubble.alpha = BUBBLE_ALPHA;
+        stateText.alpha = BUBBLE_ALPHA;
+        stateTail.alpha = BUBBLE_ALPHA;
+      } else {
         stateShowTimer += dt;
 
         if (!stateFading && stateShowTimer >= STATE_DISPLAY_SECONDS) {
@@ -316,7 +354,6 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
 
           if (newAlpha <= 0) {
             stateBubble.isVisible = false;
-            stateText.text = "";
             stateTail.isVisible = false;
           }
         } else {

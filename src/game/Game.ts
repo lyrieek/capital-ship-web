@@ -14,9 +14,11 @@ import {
   clampToBounds,
   fireWeapon,
   fireWeaponShot,
+  getTurretSpec,
   getWeaponSpec,
   predictAim,
   SHELL_ARC_CLEARANCE,
+  type TurretVariant,
   updateProjectiles as updateWeaponProjectiles,
 } from "../weapons";
 // 地物（岛屿 / 礁石 / 建筑）的数据与查询已抽离到 src/terrain
@@ -152,11 +154,14 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       this.record.reset(this.ships, this.time);
     },
 
-    fireShell(ship: Ship, target: Ship, from?: { x: number; y: number }) {
+    fireShell(ship: Ship, target: Ship, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
       const spec = getWeaponSpec("shell");
+      const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
       const aim = predictAim(origin, target, spec.speed);
       const projectiles = fireWeapon("shell", ship, origin, aim, {
+        damage: turret?.damage,
+        range: turret?.range,
         bounds: { width: W, height: H, margin: 20 },
         onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
       });
@@ -179,8 +184,9 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
     },
 
     // 向世界坐标点开火主炮（不预测目标，直取给定点）
-    fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }) {
+    fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
       const spec = getWeaponSpec("shell");
+      const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
       const projectiles = fireWeapon(
         "shell",
@@ -188,6 +194,8 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         origin,
         { x, y },
         {
+          damage: turret?.damage,
+          range: turret?.range,
           bounds: { width: W, height: H, margin: 20 },
           onMuzzle: (point) => {
             emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor);

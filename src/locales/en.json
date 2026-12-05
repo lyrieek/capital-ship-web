@@ -228,7 +228,13 @@
     },
     "state": {
       "dodge": "Dodge",
-      "recover": "Recover"
+      "retreat": "Retreat",
+      "wait": "Reload",
+      "hold": "Hold",
+      "engage": "Broadside",
+      "approach": "Approach",
+      "loop": "Loop",
+      "search": "Search"
     }
   },
   "ships": {

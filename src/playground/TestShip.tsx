@@ -243,7 +243,9 @@ function useShipScene(
       for (const ship of shipsRef.current) {
         stepShip(ship, dt);
         const visual = visualsRef.current.get(ship);
-        if (visual) syncShipVisual(ship, visual, selection.has(ship), scene);
+        const selected = selection.has(ship);
+        const pinStateBubble = (selected && selection.count === 1) || selection.isHovered(ship);
+        if (visual) syncShipVisual(ship, visual, selected, scene, pinStateBubble);
       }
 
       scene.render();

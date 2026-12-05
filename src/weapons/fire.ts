@@ -18,6 +18,10 @@ export interface WorldBounds {
 export interface FireParams {
   /** 齐射数量；缺省时按武器预设随机 */
   salvo?: number;
+  /** 单发伤害值；缺省时用武器预设 */
+  damage?: number;
+  /** 最大射程（像素）；缺省时用武器预设 */
+  range?: number;
   /** 瞄准散布半径（像素）；缺省时用武器预设 */
   scatter?: number;
   /** 曲射弯曲度；缺省时用武器预设 */
@@ -81,6 +85,14 @@ export function clampToBounds(point: Point, bounds?: WorldBounds): Point {
   };
 }
 
+/** 散布基准距离（像素）：在此距离处散布半径等于 spec.scatter，距离越远散布线性增大 */
+export const SCATTER_REF_DISTANCE = 550;
+
+/** 按射击距离缩放散布半径（距离越远散布越大，保留最低 20% 基础散布） */
+export function scaleScatterByDistance(baseScatter: number, distance: number): number {
+  return baseScatter * Math.max(0.2, distance / SCATTER_REF_DISTANCE);
+}
+
 /** 在目标点周围随机散布一个落点（不会散布到世界边界外） */
 function scatterPoint(target: Point, radius: number, random: () => number, bounds?: WorldBounds): Point {
   if (radius <= 0) return clampToBounds(target, bounds);
@@ -90,7 +102,16 @@ function scatterPoint(target: Point, radius: number, random: () => number, bound
 }
 
 /** 构造单发弹药 */
-function createProjectile(spec: WeaponSpec, owner: ProjectileOwner, from: Point, aim: Point, bend: number, random: () => number): Projectile {
+function createProjectile(
+  spec: WeaponSpec,
+  owner: ProjectileOwner,
+  from: Point,
+  aim: Point,
+  bend: number,
+  random: () => number,
+  damage = spec.damage,
+  range = spec.range,
+): Projectile {
   const side: 1 | -1 = random() < 0.5 ? 1 : -1;
   const curve = buildCurve(from, aim, bend, side);
   // 用曲线实际长度换算飞行时长，弹速才能大致恒定
@@ -107,9 +128,9 @@ function createProjectile(spec: WeaponSpec, owner: ProjectileOwner, from: Point,
     vx: tangent.x / duration,
     vy: tangent.y / duration,
     r: spec.radius,
-    dmg: spec.damage,
+    dmg: damage,
     // 寿命由射程决定：弹药最多飞到射程边缘，不会一路飞到地图边界
-    life: spec.range / spec.speed,
+    life: range / spec.speed,
     trail: [],
     arc: { curve, t: 0, duration },
   };
@@ -134,18 +155,22 @@ export interface FireShotParams extends FireParams {
 export function fireWeaponShot(id: WeaponId, owner: ProjectileOwner, from: Point, aim: Point, params: FireShotParams = {}): Projectile {
   const spec = getWeaponSpec(id);
   const random = params.random ?? Math.random;
+  const range = params.range ?? spec.range;
+  const damage = params.damage ?? spec.damage;
   const scatter = params.scatter ?? spec.scatter;
   const bend = params.bend ?? spec.bend;
   const shotIndex = params.shotIndex ?? 0;
-  // 目标点先限制在画面内，再收进最大射程，最后叠加这一发的随机散布；
+  // 目标点先限制在画面内，再收进最大射程，最后按射击距离放大散布并夹紧；
   // 散布后的落点也再夹一次，保证任何一发都不会瞄到射程之外。
-  const target = clampToRange(from, clampToBounds(aim, params.bounds), spec.range);
-  const scattered = shotIndex < spec.accurateCount ? target : scatterPoint(target, scatter, random, params.bounds);
-  const aimPoint = clampToRange(from, scattered, spec.range);
+  const target = clampToRange(from, clampToBounds(aim, params.bounds), range);
+  const distance = Math.hypot(target.x - from.x, target.y - from.y);
+  const effectiveScatter = scaleScatterByDistance(scatter, distance);
+  const scattered = shotIndex < spec.accurateCount ? target : scatterPoint(target, effectiveScatter, random, params.bounds);
+  const aimPoint = clampToRange(from, scattered, range);
   const angle = Math.atan2(aimPoint.y - from.y, aimPoint.x - from.x);
   const muzzle = muzzlePoint(from, angle, spec.muzzleOffset);
   params.onMuzzle?.(muzzle);
-  return createProjectile(spec, owner, muzzle, aimPoint, bend, random);
+  return createProjectile(spec, owner, muzzle, aimPoint, bend, random, damage, range);
 }
 
 /**

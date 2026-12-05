@@ -7,7 +7,7 @@
 import type { Ship } from "../ship";
 import { getGameInstance } from "../../game/Game";
 import { SmallShipAction } from "./SmallShipAction";
-import type { ActionIntent } from "./ActionMode";
+import type { ActionDisplayState, ActionIntent } from "./ActionMode";
 
 // 与最近友舰的理想间距
 const ALLY_MIN = 250;
@@ -40,6 +40,10 @@ export class FrigateAction extends SmallShipAction {
   private holdT = 0;
   /** 护卫舰保持更远的炮战距离；用实例字段满足覆写方法的 this 使用约定 */
   private readonly engageOrbitRadius = ENGAGE_ORBIT_RADIUS;
+
+  override getDisplayState(): ActionDisplayState {
+    return this.holdT > 0 ? "hold" : super.getDisplayState();
+  }
 
   reset(): void {
     super.reset();

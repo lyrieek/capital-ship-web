@@ -5,12 +5,16 @@ import { updateSailOrder } from "../game/movement";
 import { getGameInstance } from "../game/Game";
 // 武器参数集中在 src/weapons
 import {
+  getTurretSpec,
   getWeaponSpec,
   isFriendlyFireRisk,
   planTorpedoVolley,
   predictAim,
+  scaleScatterByDistance,
   SHELL_ARC_CLEARANCE,
   TORPEDO_NEAR_FRIENDLY_DISTANCE,
+  type TurretSpec,
+  type TurretVariant,
   withinRange,
 } from "../weapons";
 // 舰种参数：尺寸 / 血量 / 炮塔布局 / 鱼雷齐射数量
@@ -49,24 +53,6 @@ const SINK_FLAME_RATIO = 0.8;
 const SINK_SMOKE_INTERVAL = 0.1;
 // 鱼雷逐发补射前的友舰安全余量（像素）
 const TORPEDO_SAFETY_MARGIN = 24;
-
-// 回正时沿基准航向前视的距离；偏离基准线时将横向误差合成为舵向。
-const RECOVER_LOOK_AHEAD = 240;
-
-// 进行中的多炮塔齐射队列：舰船逐门开火，炮塔各自后坐
-interface GunVolley {
-  /** 下一门要开火的炮塔下标 */
-  next: number;
-  /** 还没打出去的炮塔数量 */
-  remaining: number;
-  /** 距下一门炮开火的剩余时间（秒） */
-  timer: number;
-  /** 齐射开始时锁定的瞄准点（目标中途死亡时继续朝这里打） */
-  aimX: number;
-  aimY: number;
-  /** 自动交战目标；null 表示手动指定点 */
-  target: Ship | null;
-}
 
 export class ShipImpl implements ShipMotionTarget {
   private positionX: number;
@@ -125,7 +111,7 @@ export class ShipImpl implements ShipMotionTarget {
     return this.velocityY;
   }
 
-  state: "normal" | "dodge" | "recover";
+  state: "normal" | "dodge";
   stateT: number;
   evasionT: number;
   evasionSide: 1 | -1;
@@ -135,8 +121,8 @@ export class ShipImpl implements ShipMotionTarget {
   torpVolley: TorpedoVolley | null;
   turretRecoil: number[];
   turretAngles: number[];
-  // 进行中的多炮塔齐射；舰船沉没后 update 不再执行，队列自然作废
-  private gunVolley: GunVolley | null;
+  // 各门炮塔的独立装填冷却（秒）
+  private turretCDs: number[];
   hitFlash: number;
   smokeTimer: number;
   private sinkTime = 0;
@@ -199,13 +185,16 @@ export class ShipImpl implements ShipMotionTarget {
     this.velocityX = 0;
     this.velocityY = 0;
 
-    this.gunCD = rand(CANNON.initialCooldownMin, CANNON.initialCooldownMax) * this.gunCooldownFactor;
+    this.turretCDs = Array.from(
+      { length: this.gunCount },
+      (_, i) => rand(CANNON.initialCooldownMin, CANNON.initialCooldownMax) * this.gunCooldownFactor + i * GUN_SALVO_INTERVAL,
+    );
+    this.gunCD = this.turretCDs.length > 0 ? Math.min(...this.turretCDs) : 0;
     this.gunMode = "all";
     this.torpCD = rand(TORPEDO.initialCooldownMin, TORPEDO.initialCooldownMax);
     this.torpVolley = null;
     this.turretRecoil = Array.from({ length: this.gunCount }, () => 0);
     this.turretAngles = getShipClassSpec(this.shipClass).turrets.map((mount) => turretRestAngle(mount));
-    this.gunVolley = null;
     this.hitFlash = 0;
     this.smokeTimer = 0;
     this.recoil = 0;
@@ -357,8 +346,6 @@ export class ShipImpl implements ShipMotionTarget {
     this.state = "dodge";
     this.evasionT = 0;
     this.stateT = 0;
-    // 规避优先：立刻中止还没打完的炮塔齐射，集中精力躲雷（已出膛的炮弹不受影响）
-    this.gunVolley = null;
   }
 
   update(dt: number) {
@@ -411,8 +398,6 @@ export class ShipImpl implements ShipMotionTarget {
 
     // 鱼雷齐射队列：分时发射由舰船自己计时；船沉后 update 不再执行，队列自然作废
     this.updateTorpedoVolley(dt);
-    // 多炮塔齐射队列：逐门开火
-    this.updateGunVolley(dt);
 
     // 控制优先级：手动航行指令 > 鱼雷规避 > 行动模式 > 默认巡航
     const ordered = updateSailOrder(this, dt);
@@ -433,7 +418,7 @@ export class ShipImpl implements ShipMotionTarget {
         this.baseY = this.y;
         this.baseAngle = this.angle;
       }
-    } else if (this.state === "dodge") {
+    } else {
       // 规避状态只生成舵向意图；实际位移仍由统一运动层完成。
       const bounds = shipBounds(this);
       const targetY = clamp(this.baseY + this.evasionSide * this.evasionAmplitude, bounds.minY, bounds.maxY);
@@ -444,29 +429,10 @@ export class ShipImpl implements ShipMotionTarget {
       steerToHeading(this, heading, this.evasionSpeedFactor, dt, { bounce: true });
 
       this.evasionT += dt;
-      // 规避时间到但鱼雷仍在来袭，继续规避，避免过早回正撞上雷
+      // 规避时间到且已无鱼雷威胁，直接回到 normal，交由行动模式自然接管航向
       if (this.evasionT >= this.evasionDuration && !this.findThreat()) {
-        this.state = "recover";
+        this.state = "normal";
         this.stateT = 0;
-      }
-    } else {
-      // 回正只表达「沿基准航向继续走，同时收敛回基准线」，不直接改坐标。
-      const laneError = clamp(this.baseY - this.y, -RECOVER_LOOK_AHEAD, RECOVER_LOOK_AHEAD);
-      const forwardX = Math.cos(this.baseAngle) * RECOVER_LOOK_AHEAD;
-      const forwardY = Math.sin(this.baseAngle) * RECOVER_LOOK_AHEAD + laneError;
-      const desiredHeading = Math.atan2(forwardY, forwardX);
-      steerToHeading(this, desiredHeading, 1, dt, { bounce: true });
-
-      // 回正途中若又有鱼雷来袭，重新规避，避免回到基准航线时正好撞上雷
-      const threat = this.findThreat();
-      if (threat) {
-        this.startEvasion(threat);
-      } else {
-        const angDone = Math.abs(angleDiff(this.angle, this.baseAngle)) < 0.02;
-        const posDone = Math.abs(this.y - this.baseY) < 0.5;
-        if (angDone && posDone && this.stateT > 0.35) {
-          this.state = "normal";
-        }
       }
     }
 
@@ -537,6 +503,7 @@ export class ShipImpl implements ShipMotionTarget {
   private isShellPathClear(from: { x: number; y: number }, aim: { x: number; y: number }): boolean {
     const game = getGameInstance();
     if (!game) return false;
+    const distance = Math.hypot(aim.x - from.x, aim.y - from.y);
     return !isFriendlyFireRisk({
       shooter: this,
       ships: game.ships,
@@ -545,7 +512,7 @@ export class ShipImpl implements ShipMotionTarget {
       speed: CANNON.speed,
       projectileRadius: CANNON.radius,
       safetyMargin: SHELL_SAFETY_MARGIN,
-      spread: CANNON.scatter,
+      spread: scaleScatterByDistance(CANNON.scatter, distance),
       bend: CANNON.bend,
       // 曲射越过近处友舰：远距离射击时不再因为贴近自己的友舰而不敢开炮
       arcClearance: SHELL_ARC_CLEARANCE,
@@ -573,30 +540,39 @@ export class ShipImpl implements ShipMotionTarget {
       speed: TORPEDO.speed,
       projectileRadius: TORPEDO.radius,
       safetyMargin: TORPEDO_SAFETY_MARGIN,
-      spread: TORPEDO.scatter,
+      spread: scaleScatterByDistance(TORPEDO.scatter, distance),
       spreadDistance: distance,
       // 只对近处航线负责：更远的友舰会收到鱼雷预警自行规避
       ignoreBeyondPath: true,
     });
   }
 
-  /** 按本舰主炮射速掷一次冷却：护卫舰 ×1，鱼雷艇 ×2（射速 50%） */
-  private rollGunCooldown(): number {
-    return rand(CANNON.cooldownMin, CANNON.cooldownMax) * this.gunCooldownFactor;
+  /** 取指定炮塔的公共火炮规格 */
+  private getTurretSpec(index: number): TurretSpec {
+    const mount = getShipClassSpec(this.shipClass).turrets[index];
+    const variant: TurretVariant = mount ? (mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light")) : "heavy";
+    return getTurretSpec(variant);
   }
 
-  // 手动指定点：所有炮都对准后才开火；冷却中则保持瞄准继续等待
+  /** 按炮塔射速掷一次冷却：护卫舰 ×1，鱼雷艇 ×2（射速 50%） */
+  private rollTurretCooldown(spec: TurretSpec): number {
+    return rand(spec.cooldownMin, spec.cooldownMax) * this.gunCooldownFactor;
+  }
+
+  // 手动指定点：所有已装填且对准目标的炮塔各自开火；冷却中则保持瞄准继续等待
   private fireManualVolley(point: SailOrder): void {
-    if (this.gunCD > 0 && this.torpCD > 0) return;
+    const hasReadyGun = this.turretCDs.some((cd) => cd <= 0);
+    if (!hasReadyGun && this.torpCD > 0) return;
 
     if (!getGameInstance()) return;
 
     let fired = false;
-    if (this.gunCD <= 0) {
-      this.gunCD = this.rollGunCooldown();
-      // 多炮塔逐门开火：先打第一门，其余由齐射队列按间隔依次打出
-      this.startGunVolley(null, point.x, point.y);
-      fired = true;
+    for (let i = 0; i < this.gunCount; i++) {
+      if (this.turretCDs[i] > 0) continue;
+      if (this.fireGun(i, null, point.x, point.y)) {
+        this.turretCDs[i] = this.rollTurretCooldown(this.getTurretSpec(i));
+        fired = true;
+      }
     }
     if (this.torpCD <= 0) {
       this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
@@ -609,22 +585,31 @@ export class ShipImpl implements ShipMotionTarget {
     }
   }
 
-  // 自动交战：炮管先慢慢转向最近目标，对准并且在射程内才开火
+  // 自动交战：各门炮独立判断装填、射程与射界，各自按对应 TurretSpec 射程/伤害/射速开火
   private fireAtTarget(target: Ship, aim: number): void {
     if (!this.isAimedAt(aim)) return;
 
     const game = getGameInstance();
     if (!game) return;
 
-    if (this.gunCD <= 0 && withinRange(this, target, CANNON.range)) {
+    for (let i = 0; i < this.gunCount; i++) {
+      if (this.turretCDs[i] > 0) continue;
+      if (!this.isTurretPermitted(i)) continue;
+      const turretSpec = this.getTurretSpec(i);
+      const from = this.turretPosition(i);
+      if (!withinRange(from, target, turretSpec.range)) continue;
+
+      const aimPoint = predictAim(from, target, CANNON.speed);
+      const shotAngle = Math.atan2(aimPoint.y - from.y, aimPoint.x - from.x);
+      if (!this.isTurretAimedAt(i, shotAngle)) continue;
+
       // 发射前先做友军火力检查：友舰挡在炮线上时短暂等待，避免把炮弹打到队友身上
-      const aimPoint = predictAim(this, target, CANNON.speed);
-      if (this.isShellPathClear(this, aimPoint)) {
-        this.gunCD = this.rollGunCooldown();
-        // 多炮塔逐门开火：第一门立即开火，后续炮塔按间隔依次跟上
-        this.startGunVolley(target, target.x, target.y);
+      if (this.isShellPathClear(from, aimPoint)) {
+        game.fireShell(this, target, from, turretSpec.id);
+        if (i < this.turretRecoil.length) this.turretRecoil[i] = 1;
+        this.turretCDs[i] = this.rollTurretCooldown(turretSpec);
       } else {
-        this.gunCD = GUN_RETRY_DELAY;
+        this.turretCDs[i] = GUN_RETRY_DELAY;
       }
     }
     if (this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
@@ -664,65 +649,29 @@ export class ShipImpl implements ShipMotionTarget {
     };
   }
 
-  /**
-   * 开始一轮多炮塔齐射：第一门立即开火，其余炮塔按 GUN_SALVO_INTERVAL 逐门发射。
-   * target 为 null 时朝锁定坐标点射击（手动指令）。
-   */
-  private startGunVolley(target: Ship | null, x: number, y: number): void {
-    if (this.gunCount <= 0) return;
-    this.fireGun(0, target, x, y);
-    const remaining = this.gunCount - 1;
-    this.gunVolley = remaining > 0 ? { next: 1, remaining, timer: GUN_SALVO_INTERVAL, aimX: x, aimY: y, target } : null;
-  }
-
-  // 推进多炮塔齐射队列：每门炮单独开火，并只让对应的炮塔后坐
-  private updateGunVolley(dt: number): void {
-    const volley = this.gunVolley;
-    if (!volley) return;
-
-    volley.timer -= dt;
-    if (volley.timer > 0) return;
-
-    if (!getGameInstance()) {
-      this.gunVolley = null;
-      return;
-    }
-
-    // 目标仍存活时每门炮都按最新目标位置开火；目标已沉没则继续打最后锁定的海面点
-    const target = volley.target?.alive ? volley.target : null;
-    if (target) {
-      volley.aimX = target.x;
-      volley.aimY = target.y;
-    }
-
-    this.fireGun(volley.next, target, volley.aimX, volley.aimY);
-    volley.next += 1;
-    volley.remaining -= 1;
-    volley.timer += GUN_SALVO_INTERVAL;
-    if (volley.remaining <= 0) this.gunVolley = null;
-  }
-
   // 打出一门炮
-  private fireGun(index: number, target: Ship | null, x: number, y: number): void {
+  private fireGun(index: number, target: Ship | null, x: number, y: number): boolean {
     const game = getGameInstance();
-    if (!game) return;
+    if (!game) return false;
 
     // 后撤时只允许舰尾炮还击：舰首 / 中部炮不得开火
-    if (!this.isTurretPermitted(index)) return;
+    if (!this.isTurretPermitted(index)) return false;
 
     const from = this.turretPosition(index);
+    const turretSpec = this.getTurretSpec(index);
     // 与 Game.fireShell 使用同一套提前量；手动射击则直取锁定点
     const aim = target ? predictAim(from, target, CANNON.speed) : { x, y };
     const shotAngle = Math.atan2(aim.y - from.y, aim.x - from.x);
     // 处于本炮盲区或尚未转到位时不开火，避免穿模射击
-    if (!this.isTurretAimedAt(index, shotAngle)) return;
+    if (!this.isTurretAimedAt(index, shotAngle)) return false;
     // 逐炮检查：齐射期间目标 / 友舰都在移动，后面几门炮可能已经不具备安全射界
-    if (!this.isShellPathClear(from, aim)) return;
+    if (!this.isShellPathClear(from, aim)) return false;
 
-    if (target) game.fireShell(this, target, from);
-    else game.fireShellAt(this, x, y, from);
+    if (target) game.fireShell(this, target, from, turretSpec.id);
+    else game.fireShellAt(this, x, y, from, turretSpec.id);
 
     if (index < this.turretRecoil.length) this.turretRecoil[index] = 1;
+    return true;
   }
 
   /**
@@ -771,7 +720,10 @@ export class ShipImpl implements ShipMotionTarget {
 
   private updateWeapons(dt: number): void {
     const rate = this.state === "normal" ? 1 : P.firePenalty;
-    this.gunCD -= dt * rate;
+    for (let i = 0; i < this.turretCDs.length; i++) {
+      this.turretCDs[i] -= dt * rate;
+    }
+    this.gunCD = this.turretCDs.length > 0 ? Math.min(...this.turretCDs) : 0;
     this.torpCD -= dt * rate;
 
     // 规避机动期间暂停开火：先集中精力躲雷，机动结束（recover）立刻恢复交战，
@@ -810,9 +762,8 @@ export class ShipImpl implements ShipMotionTarget {
     this.hp = Math.max(0, this.hp - dmg);
     this.hitFlash = 1;
     if (this.hp <= 0) {
-      // 沉船时立刻作废还没打出去的鱼雷 / 炮弹齐射，清除移动与瞄准指令，开始 5 秒下沉
+      // 沉船时立刻作废还没打出去的鱼雷齐射，清除移动与瞄准指令，开始 5 秒下沉
       this.torpVolley = null;
-      this.gunVolley = null;
       this.aimOrder = null;
       this.order = null;
       this.stopMotion();

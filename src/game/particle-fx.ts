@@ -1,11 +1,25 @@
 // 粒子表现层：用一个 SolidParticleSystem 承载全部爆炸 / 烟雾 / 水花。
 // 所有粒子共享一份材质和一个 Mesh，只更新顶点数据，不再给每个粒子建 Plane + Material。
-import { Color4, MeshBuilder, ShaderMaterial, SolidParticleSystem, type Mesh, type Scene, type SolidParticle } from "@babylonjs/core";
+import {
+  Color3,
+  Color4,
+  DynamicTexture,
+  Matrix,
+  MeshBuilder,
+  Quaternion,
+  ShaderMaterial,
+  SolidParticleSystem,
+  StandardMaterial,
+  Vector3,
+  type Mesh,
+  type Scene,
+  type SolidParticle,
+} from "@babylonjs/core";
 import { drainFxEvents, type FxEvent } from "./fx";
 import { H, W } from "./utils";
 
-// 粒子池容量：一局最多同时存在的粒子数，超出后新事件会被丢弃
-const CAPACITY = 768;
+// 粒子池容量：混战时多船齐射/冒烟/落水并发，2048 可避免水花被挤掉
+const CAPACITY = 2048;
 // 与旧版手写粒子一致的阻尼系数
 const DRAG = 2.5;
 const TAU = Math.PI * 2;
@@ -71,6 +85,13 @@ void main(void) {
   gl_FragColor = vec4(vColor.rgb, alpha * vColor.a);
 }
 `;
+
+export interface ParticleFxOptions {
+  /** 自定义战场宽度（默认使用主游戏 W） */
+  worldWidth?: number;
+  /** 自定义战场高度（默认使用主游戏 H） */
+  worldHeight?: number;
+}
 
 export interface ParticleFx {
   /** 推进一帧：先把本帧事件转成粒子，再让 SPS 更新几何 */
@@ -149,8 +170,8 @@ function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         event.y + Math.random() * 3 - 1.5,
         Math.random() * 24 - 12,
         -(240 + Math.random() * 160),
-        Math.random() * 0.35 + 0.55,
-        Math.random() * 2.2 + 3.2,
+        Math.random() * 0.4 + 0.6,
+        Math.random() * 2.5 + 4.0,
         tintOf(event.color),
         { gravity: 520, drag: 0.6 },
       );
@@ -161,16 +182,16 @@ function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
       const particle = acquire();
       if (!particle) return;
       const angle = Math.random() * TAU;
-      const outward = 35 + Math.random() * 95;
+      const outward = 42 + Math.random() * 105;
       const color = SPLASH_COLORS[Math.floor(Math.random() * SPLASH_COLORS.length)];
       activate(
         particle,
         event.x + Math.cos(angle) * 3,
         event.y + Math.sin(angle) * 2,
         Math.cos(angle) * outward,
-        -(60 + Math.random() * 140),
-        Math.random() * 0.45 + 0.4,
-        Math.random() * 1.8 + 1.2,
+        -(70 + Math.random() * 150),
+        Math.random() * 0.48 + 0.45,
+        Math.random() * 2.2 + 1.8,
         tintOf(color),
         { gravity: 480, drag: 0.9 },
       );
@@ -215,7 +236,7 @@ interface WakeFx {
 // 压在海面之上、排在舰体之前，船不被尾流遮挡；共用主粒子 ShaderMaterial，
 // needAlphaBlending=true、disableDepthWrite=true、backFaceCulling=false，
 // 与海面融合、不写深度、不遮挡其他物体。
-function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: number, getDt: () => number): WakeFx {
+function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: number, getDt: () => number, halfW: number, halfH: number): WakeFx {
   // 粒子池容量：独立于爆炸/水花。按新发射频率（14 船满编约 400 余颗）512 足够，
   // 顺带减少每帧整块顶点缓冲的上传量。
   const WAKE_CAPACITY = 512;
@@ -272,8 +293,8 @@ function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: 
     color.g = 1;
     color.b = 1;
     color.a = alpha;
-    p.position.x = x - W / 2;
-    p.position.y = H / 2 - y;
+    p.position.x = x - halfW;
+    p.position.y = halfH - y;
     p.position.z = 0;
     p.scaling.setAll(size * 2);
     p.isVisible = true;
@@ -330,8 +351,8 @@ function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: 
       return particle;
     }
     const ratio = Math.max(0, props.life / props.maxLife);
-    particle.position.x = props.x - W / 2;
-    particle.position.y = H / 2 - props.y;
+    particle.position.x = props.x - halfW;
+    particle.position.y = halfH - props.y;
     particle.position.z = 0;
     particle.scaling.setAll(props.size * 2 * ratio);
     ensureColor(particle).a = props.alpha * ratio;
@@ -363,12 +384,132 @@ function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: 
   };
 }
 
+interface RippleItem {
+  x: number;
+  y: number;
+  life: number;
+}
+
+interface RippleFx {
+  spawn(x: number, y: number): void;
+  sync(dt: number): void;
+  clear(): void;
+  dispose(): void;
+}
+
+/** 落水同心扩散波纹（thin instances 合批，主游戏与武器调试页共用） */
+function createRippleFx(scene: Scene, renderingGroupId: number, halfW: number, halfH: number): RippleFx {
+  const RIPPLE_CAPACITY = 96;
+  const RIPPLE_LIFE = 1.4;
+  const RIPPLE_BASE_SIZE = 28;
+
+  const texture = new DynamicTexture("splashRippleTex", { width: 64, height: 64 }, scene, true);
+  const ctx = texture.getContext();
+  ctx.clearRect(0, 0, 64, 64);
+  ctx.save();
+  ctx.translate(32, 32);
+  ctx.scale(1, 0.62);
+  for (const [radius, alpha, lineWidth] of [
+    [0.16, 0.95, 3],
+    [0.3, 0.6, 2],
+    [0.42, 0.3, 1.4],
+  ] as const) {
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    ctx.arc(0, 0, 64 * radius, 0, TAU);
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  texture.hasAlpha = true;
+  texture.update();
+
+  const material = new StandardMaterial("splashRippleMat", scene);
+  material.diffuseTexture = texture;
+  material.emissiveTexture = texture;
+  material.diffuseColor = Color3.Black();
+  material.emissiveColor = Color3.White();
+  material.specularColor = Color3.Black();
+  material.useAlphaFromDiffuseTexture = true;
+  material.disableDepthWrite = true;
+  material.backFaceCulling = false;
+
+  const mesh = MeshBuilder.CreatePlane("splashRippleMesh", { size: 1 }, scene);
+  mesh.material = material;
+  mesh.renderingGroupId = renderingGroupId;
+  mesh.alphaIndex = 0;
+  mesh.isPickable = false;
+  mesh.alwaysSelectAsActiveMesh = true;
+
+  const matrixBuf = new Float32Array(RIPPLE_CAPACITY * 16);
+  const colorBuf = new Float32Array(RIPPLE_CAPACITY * 4);
+  mesh.thinInstanceSetBuffer("matrix", matrixBuf, 16, false);
+  mesh.thinInstanceSetBuffer("color", colorBuf, 4, false);
+  mesh.thinInstanceCount = 0;
+
+  const items: RippleItem[] = [];
+  const tmpPos = new Vector3();
+  const tmpScale = new Vector3();
+  const tmpRot = Quaternion.Identity();
+  const tmpMat = new Matrix();
+
+  return {
+    spawn(x: number, y: number) {
+      if (items.length >= RIPPLE_CAPACITY) items.shift();
+      items.push({ x, y, life: RIPPLE_LIFE });
+    },
+    sync(dt: number) {
+      let writeIdx = 0;
+      for (const item of items) {
+        item.life -= dt;
+        if (item.life <= 0) continue;
+        items[writeIdx] = item;
+
+        const ageRatio = 1 - item.life / RIPPLE_LIFE;
+        const size = RIPPLE_BASE_SIZE * (0.6 + ageRatio * 1.8);
+        const alpha = 0.78 * (item.life / RIPPLE_LIFE);
+
+        tmpPos.set(item.x - halfW, halfH - item.y, 0);
+        tmpScale.set(size, size, 1);
+        Matrix.ComposeToRef(tmpScale, tmpRot, tmpPos, tmpMat);
+        tmpMat.copyToArray(matrixBuf, writeIdx * 16);
+
+        const cOff = writeIdx * 4;
+        colorBuf[cOff] = 1;
+        colorBuf[cOff + 1] = 1;
+        colorBuf[cOff + 2] = 1;
+        colorBuf[cOff + 3] = alpha;
+        writeIdx += 1;
+      }
+      items.length = writeIdx;
+      mesh.thinInstanceCount = writeIdx;
+      if (writeIdx > 0) {
+        mesh.thinInstanceBufferUpdated("matrix");
+        mesh.thinInstanceBufferUpdated("color");
+      }
+    },
+    clear() {
+      items.length = 0;
+      mesh.thinInstanceCount = 0;
+    },
+    dispose() {
+      mesh.dispose();
+      material.dispose();
+      texture.dispose();
+    },
+  };
+}
+
 /**
  * 创建粒子系统
  * @param scene Babylon 场景
  * @param renderingGroupId 渲染分组（与弹药同组，压在海面和舰船之上）
  */
-export function createParticleFx(scene: Scene, renderingGroupId: number): ParticleFx {
+export function createParticleFx(scene: Scene, renderingGroupId: number, options?: ParticleFxOptions): ParticleFx {
+  const halfW = (options?.worldWidth ?? W) / 2;
+  const halfH = (options?.worldHeight ?? H) / 2;
   const material = createFxMaterial(scene);
 
   const model = MeshBuilder.CreatePlane("particleModel", { size: 1 }, scene);
@@ -382,7 +523,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
 
   // updateParticle 只收 particle，dt 通过闭包由 sync() 写入（与 gameSpeed 同一份时间）
   let dt = 0;
-  const wake = createWakeFx(scene, material, renderingGroupId, () => dt);
+  const wake = createWakeFx(scene, material, renderingGroupId, () => dt, halfW, halfH);
+  const ripples = createRippleFx(scene, renderingGroupId, halfW, halfH);
   let cursor = 0;
   const colorCache = new Map<string, Color4>();
 
@@ -510,8 +652,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
     }
 
     const ratio = Math.max(0, props.life / props.maxLife);
-    particle.position.x = props.x - W / 2;
-    particle.position.y = H / 2 - props.y;
+    particle.position.x = props.x - halfW;
+    particle.position.y = halfH - props.y;
     particle.position.z = 0;
     particle.scaling.setAll(props.size * 2 * ratio);
     ensureColor(particle).a = props.alpha * ratio;
@@ -539,14 +681,17 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
       dt = frameDt;
       for (const event of drainFxEvents()) {
         if (event.kind === "burst") spawnBurst(event);
-        else if (event.kind === "splash") spawnSplash(event);
-        else if (event.kind === "wake") wake.spawnWake(event);
+        else if (event.kind === "splash") {
+          spawnSplash(event);
+          ripples.spawn(event.x, event.y);
+        } else if (event.kind === "wake") wake.spawnWake(event);
         else if (event.kind === "darkSmoke") spawnDarkSmoke(event);
         else if (event.kind === "flame") spawnFlame(event);
         else spawnSmoke(event);
       }
       sps.setParticles();
       wake.setParticles();
+      ripples.sync(frameDt);
     },
     clear() {
       drainFxEvents();
@@ -556,11 +701,13 @@ export function createParticleFx(scene: Scene, renderingGroupId: number): Partic
         particle.scaling.setAll(0);
       }
       wake.clear();
+      ripples.clear();
       sps.setParticles();
     },
     dispose() {
       mesh.dispose();
       wake.dispose();
+      ripples.dispose();
       material.dispose();
       colorCache.clear();
     },

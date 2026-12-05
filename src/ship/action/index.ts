@@ -6,7 +6,7 @@ import { FrigateAction } from "./FrigateAction";
 import { TorpedoBoatAction } from "./TorpedoBoatAction";
 
 export { ActionMode } from "./ActionMode";
-export type { ActionIntent } from "./ActionMode";
+export type { ActionDisplayState, ActionIntent } from "./ActionMode";
 export { FrigateAction } from "./FrigateAction";
 export { SmallShipAction } from "./SmallShipAction";
 export { TorpedoBoatAction } from "./TorpedoBoatAction";

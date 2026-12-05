@@ -228,7 +228,13 @@
     },
     "state": {
       "dodge": "规避",
-      "recover": "回正"
+      "retreat": "脱离",
+      "wait": "装填",
+      "hold": "观望",
+      "engage": "侧击",
+      "approach": "接敌",
+      "loop": "绕回",
+      "search": "索敌"
     }
   },
   "ships": {

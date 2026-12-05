@@ -153,9 +153,9 @@ export interface Ship extends ShipConfig {
   readonly angle: number;
   /**
    * 舰船状态
-   * normal-正常，dodge-规避（沿用旧命名以兼容 HUD/i18n），recover-回正
+   * normal-正常，dodge-规避（沿用旧命名以兼容 HUD/i18n）
    */
-  state: "normal" | "dodge" | "recover";
+  state: "normal" | "dodge";
   // 状态计时器
   stateT: number;
   // 规避计时器

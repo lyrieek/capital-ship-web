@@ -12,7 +12,7 @@
 // 真正发射仍由 fireWeapon 统一处理，保证弹道和散布参数只有一份。
 import { angleDiff } from "../game/utils";
 import type { TerrainField } from "../terrain";
-import { muzzlePoint, predictAim, rollSalvo } from "./fire";
+import { muzzlePoint, predictAim, rollSalvo, scaleScatterByDistance } from "./fire";
 import { isFriendlyFireRisk, TORPEDO_NEAR_FRIENDLY_DISTANCE } from "./friendly-fire";
 import { getWeaponSpec, type WeaponSpec } from "./spec";
 
@@ -123,7 +123,7 @@ export function planTorpedoVolley(params: TorpedoVolleyParams): TorpedoVolleyPla
     speed: spec.speed,
     projectileRadius: spec.radius,
     safetyMargin: FRIENDLY_SAFETY_MARGIN,
-    spread: spec.scatter,
+    spread: scaleScatterByDistance(spec.scatter, distance),
     spreadDistance: distance,
     // 只对近处航线负责：更远的友舰会收到鱼雷预警自行规避
     ignoreBeyondPath: true,

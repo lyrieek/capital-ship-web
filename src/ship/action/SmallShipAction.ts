@@ -12,7 +12,7 @@ import { angleDiff, clamp } from "../../game/utils";
 import { getTerrainField } from "../../terrain";
 import { getWeaponSpec } from "../../weapons";
 import { isHeadingOutOfBounds } from "../locomotion";
-import { ActionMode, type ActionIntent } from "./ActionMode";
+import { ActionMode, type ActionDisplayState, type ActionIntent } from "./ActionMode";
 
 const SHELL_RANGE = getWeaponSpec("shell").range;
 
@@ -56,6 +56,10 @@ export class SmallShipAction extends ActionMode {
   protected loopT = 0;
   /** 环绕半径相对舰长的比例；子类可据此调整绕行圈大小 */
   protected orbitRadiusPerLen = ORBIT_RADIUS_PER_LEN;
+
+  override getDisplayState(): ActionDisplayState {
+    return this.phase;
+  }
 
   reset(): void {
     super.reset();

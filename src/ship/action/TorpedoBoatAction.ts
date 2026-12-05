@@ -10,7 +10,7 @@ import { getGameInstance } from "../../game/Game";
 import { getWeaponSpec } from "../../weapons";
 import { isHeadingOutOfBounds } from "../locomotion";
 import { SmallShipAction } from "./SmallShipAction";
-import type { ActionIntent } from "./ActionMode";
+import type { ActionDisplayState, ActionIntent } from "./ActionMode";
 
 const SHELL_RANGE = getWeaponSpec("shell").range;
 // 距离最近敌舰超过这个值就算撤出敌主炮射程（留 100px 余量）
@@ -33,6 +33,12 @@ export class TorpedoBoatAction extends SmallShipAction {
 
   private mode: TorpedoBoatPhase = "normal";
   private retreatT = 0;
+
+  override getDisplayState(): ActionDisplayState {
+    if (this.mode === "retreat") return "retreat";
+    if (this.mode === "wait") return "wait";
+    return super.getDisplayState();
+  }
 
   reset(): void {
     super.reset();

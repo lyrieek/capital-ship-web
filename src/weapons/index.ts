@@ -8,6 +8,7 @@ export * from "./torpedo-volley";
 export * from "./update";
 export * from "./texture";
 export * from "./launcher";
+export * from "./turret-3d";
 export * from "./cannon";
 export * from "./torpedo";
 export * from "./render";

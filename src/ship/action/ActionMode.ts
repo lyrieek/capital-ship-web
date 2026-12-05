@@ -5,6 +5,8 @@
 //   玩家手动航行指令 > 鱼雷规避 > ActionMode > 默认巡航
 import type { Ship } from "../ship";
 
+export type ActionDisplayState = "search" | "approach" | "engage" | "loop" | "hold" | "retreat" | "wait";
+
 export interface ActionIntent {
   /** 期望航向（弧度） */
   heading: number;
@@ -28,6 +30,12 @@ export abstract class ActionMode {
   // oxlint-disable-next-line class-methods-use-this
   onTorpedoLaunched(_ship: Ship): void {
     // 默认不响应
+  }
+
+  /** 当前用于 HUD 气泡展示的战术状态；null 表示不展示 */
+  // oxlint-disable-next-line class-methods-use-this
+  getDisplayState(): ActionDisplayState | null {
+    return null;
   }
 
   /** 玩家手动指令 / 重生时清空内部状态 */

@@ -138,7 +138,8 @@ function syncShips(game: GameState) {
 
     // 单船视觉同步（位置/朝向/选中圈/导航线/闪白/炮塔/HUD）统一由 render-visual 提供
     const selected = shipSelection?.has(ship) ?? false;
-    syncShipVisual(ship, visual, selected, scene!);
+    const pinStateBubble = (selected && shipSelection?.count === 1) || (shipSelection?.isHovered(ship) ?? false);
+    syncShipVisual(ship, visual, selected, scene!, pinStateBubble);
   }
 
   for (const [ship, visual] of shipVisuals) {

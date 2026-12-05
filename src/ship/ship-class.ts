@@ -9,7 +9,7 @@ export type ShipClassId = "torpedoBoat" | "frigate";
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
 
-/** 炮塔样式：heavy=单管重炮，twin=双联装重炮，light=轻型敞开副炮 */
+/** 炮塔样式：heavy=102mm炮，twin=双联装114mm炮，light=76mm炮 */
 export type ShipTurretVariant = "heavy" | "twin" | "light";
 
 /** 单个炮塔在舰体上的安装位置 */
@@ -66,14 +66,14 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     id: "torpedoBoat",
     nameKey: "ship.class.torpedoBoat",
     len: 100,
-    wid: 30,
+    wid: 26,
     maxHp: 150,
     cruiseFactor: P.normalFactor,
     // 鱼雷艇靠雷击爆发，主炮射速只有标准的一半
     gunCooldownFactor: 2,
     turrets: [
       { offsetRatio: 0.186, scale: 1, variant: "heavy", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1 },
-      { offsetRatio: -0.1945, scale: 0.72, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
+      { offsetRatio: -0.27, scale: 0.72, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
@@ -84,7 +84,7 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     id: "frigate",
     nameKey: "ship.class.frigate",
     len: 150,
-    wid: 42,
+    wid: 36,
     maxHp: 360,
     // 原 0.9，再降低 20% → 0.72；重甲炮台舰更慢
     cruiseFactor: P.normalFactor * 0.9 * 0.8,
@@ -93,7 +93,7 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     turrets: [
       { offsetRatio: 0.3, scale: 1, variant: "twin", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.9 },
       { offsetRatio: 0.02, scale: 0.9, variant: "twin", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.9 },
-      { offsetRatio: -0.3, scale: 0.85, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
+      { offsetRatio: -0.37, scale: 0.85, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
