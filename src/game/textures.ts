@@ -1,4 +1,5 @@
 // DynamicTexture 的矢量绘制：沿用原有 Canvas 2D 画法，只是绘制到贴图上下文上
+import { getShipClassSpec } from "../ship/ship-class";
 import type { Ship } from "../ship/ship";
 
 // 海水（海浪）的绘制已抽离到 src/expanse/ocean.ts
@@ -55,6 +56,30 @@ export function paintHull(ctx: CanvasRenderingContext2D, ship: Ship, scale: numb
   ctx.fillRect(-4 * scale, -width / 2 + 6 * scale, 18 * scale, width - 12 * scale);
   ctx.fillStyle = "#1b2733";
   ctx.fillRect(-24 * scale, -width / 2 + 2 * scale, 6 * scale, width - 4 * scale);
+
+  // 甲板炮圈底座（Barbette）：固定在舰体上，承接可转动的炮塔
+  for (const mount of getShipClassSpec(ship.shipClass).turrets) {
+    const bx = mount.offsetRatio * length;
+    const br = MAIN_TURRET_RADIUS * mount.scale * 1.12 * scale;
+    ctx.beginPath();
+    ctx.arc(bx, 0, br * 1.06, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,.35)";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(bx, 0, br, 0, Math.PI * 2);
+    ctx.fillStyle = "#363e45";
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 1.1 * scale);
+    ctx.strokeStyle = "rgba(12,16,20,.65)";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(bx, 0, br * 0.84, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(200,210,220,.18)";
+    ctx.lineWidth = Math.max(0.6, 0.7 * scale);
+    ctx.stroke();
+  }
 
   ctx.restore();
 }

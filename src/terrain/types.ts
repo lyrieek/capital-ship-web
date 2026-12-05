@@ -34,6 +34,8 @@ export interface TerrainItem {
   rotation?: number;
   /** 形状种子：决定海岸线 / 岩体分布；缺省由 id 派生 */
   seed?: number;
+  /** 阵营归属（船厂用于旗帜配色，缺省按位置左右推导） */
+  team?: "red" | "blue";
 }
 
 /** 矩形范围（世界坐标），RestrictArea 与地物查询共用 */

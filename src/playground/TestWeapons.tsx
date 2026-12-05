@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { Color3, DynamicTexture, type Scene, type Mesh, type StandardMaterial } from "@babylonjs/core";
+import {
+  Color3,
+  DynamicTexture,
+  MeshBuilder,
+  TransformNode,
+  Vector3,
+  type LinesMesh,
+  type Scene,
+  type Mesh,
+  type StandardMaterial,
+} from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
 import {
   clampToBounds,
@@ -8,14 +18,20 @@ import {
   getWeaponKindSpec,
   getWeaponSpec,
   isWeaponKindImplemented,
+  paintCannonTurret,
   paintLauncherPlatform,
+  paintTurretBarrel,
+  paintTurretHouse,
   updateProjectiles,
   WEAPON_IDS,
   WEAPON_KIND_IDS,
   type Projectile,
+  type TurretVariant,
   type WeaponId,
   type WeaponRender,
 } from "../weapons";
+import { approachValue, clamp, P } from "../game/utils";
+import { DEFAULT_TURRET_HALF_ARC } from "../ship/ship-class";
 import { createBabylonScene, createPlane, createSpriteMaterial, toCanvas2D } from "../babylon";
 import { playgroundToScene, usePlaygroundViewport, type PlaygroundViewport } from "./viewport";
 import "./playground.css";
@@ -35,8 +51,21 @@ const SALVO_MAX = 50;
 // 只占位、尚未实现的武器大类：在调试页里以禁用项展示，方便后续补齐
 const PLANNED_WEAPON_KINDS = WEAPON_KIND_IDS.filter((kind) => !isWeaponKindImplemented(kind));
 
+// 炮塔样式预览列表：直接复用实际游戏中的 paintCannonTurret 绘制
+const TURRET_SHOWCASE: readonly { variant: TurretVariant; label: string; scale: number }[] = [
+  { variant: "heavy", label: "单管重炮", scale: 1 },
+  { variant: "twin", label: "双联主炮", scale: 1 },
+  { variant: "light", label: "轻型副炮", scale: 0.85 },
+];
+
 function launcherPoint(viewport: PlaygroundViewport): { x: number; y: number } {
   return { x: viewport.width * LAUNCHER_X_RATIO, y: viewport.height * LAUNCHER_Y_RATIO };
+}
+
+// 炮塔在发射平台中心右偏 +8 世界单位（对应 paintLauncherPlatform 的 width * 0.58）
+function turretMountPoint(viewport: PlaygroundViewport): { x: number; y: number } {
+  const base = launcherPoint(viewport);
+  return { x: base.x + 8, y: base.y };
 }
 
 // 落点允许的范围：随机目标与散布都不会跑出画面
@@ -59,6 +88,8 @@ interface ShotMarker {
 interface WeaponsState {
   /** 当前选择的武器 */
   weapon: WeaponId;
+  /** 当前选择的炮塔样式 */
+  turret: TurretVariant;
   /** 单次齐射的弹药数量 */
   salvo: number;
   /** 曲射弯曲度（相对弦长） */
@@ -79,6 +110,8 @@ interface WeaponsState {
 interface WeaponsActions {
   /** 切换武器 */
   onWeaponChange: (weapon: WeaponId) => void;
+  /** 切换炮塔样式 */
+  onTurretChange: (turret: TurretVariant) => void;
   /** 修改齐射数量 */
   onSalvoChange: (salvo: number) => void;
   /** 修改曲射弯曲度 */
@@ -96,7 +129,7 @@ interface WeaponsActions {
 }
 // 绘制调试用的发射平台
 function paintLauncher(ctx: CanvasRenderingContext2D, width: number, height: number, weapon: WeaponId): void {
-  paintLauncherPlatform(ctx, width, height, weapon);
+  paintLauncherPlatform(ctx, width, height, weapon, getWeaponSpec(weapon).kind === "cannon");
 }
 
 // 落点标记颜色（贴图本身画成白色，用材质自发光染色）
@@ -152,6 +185,92 @@ function paintAim(ctx: CanvasRenderingContext2D, width: number, height: number):
   ctx.stroke();
 }
 
+// 预览窗内可旋转的炮塔（固定炮座 + 独立后坐炮管 + 252° 射界边界线）
+interface PreviewTurret {
+  pivot: TransformNode;
+  houseMesh: PlaneMesh;
+  barrelMesh: PlaneMesh;
+  arcEdge: LinesMesh;
+  dispose(): void;
+}
+
+function createPreviewTurret(scene: Scene, variant: TurretVariant, viewport: PlaygroundViewport): PreviewTurret {
+  const size = 96;
+  const texSize = 192;
+  const radius = 16;
+  const barrelLen = 38;
+  const pxPerWorld = texSize / size;
+
+  const houseTex = new DynamicTexture(`previewTurretHouseTex_${variant}`, { width: texSize, height: texSize }, scene, true);
+  paintTurretHouse(toCanvas2D(houseTex), texSize / 2, texSize / 2, 0, radius * pxPerWorld, "#7cc4ff", "#1d5c9e", variant);
+  houseTex.update();
+
+  const barrelTex = new DynamicTexture(`previewTurretBarrelTex_${variant}`, { width: texSize, height: texSize }, scene, true);
+  paintTurretBarrel(toCanvas2D(barrelTex), texSize / 2, texSize / 2, 0, radius * pxPerWorld, barrelLen * pxPerWorld, 0, variant);
+  barrelTex.update();
+
+  const mount = turretMountPoint(viewport);
+  const pivot = new TransformNode("previewTurretPivot", scene);
+  pivot.position.copyFrom(playgroundToScene(mount.x, mount.y, viewport));
+
+  const houseMat = createSpriteMaterial(`previewTurretHouseMat_${variant}`, houseTex, scene);
+  const barrelMat = createSpriteMaterial(`previewTurretBarrelMat_${variant}`, barrelTex, scene);
+
+  const houseMesh = createPlane("previewTurretHouse", size, size, scene);
+  houseMesh.material = houseMat;
+  houseMesh.parent = pivot;
+  houseMesh.isPickable = false;
+
+  const barrelMesh = createPlane("previewTurretBarrel", size, size, scene);
+  barrelMesh.material = barrelMat;
+  barrelMesh.parent = pivot;
+  barrelMesh.isPickable = false;
+
+  if (variant === "light") {
+    houseMesh.alphaIndex = 2;
+    barrelMesh.alphaIndex = 3;
+  } else {
+    barrelMesh.alphaIndex = 2;
+    houseMesh.alphaIndex = 3;
+  }
+
+  // 252° 有效射界边界线（后方 30% 为盲区）
+  const arcR = 120;
+  const arcPts: Vector3[] = [];
+  for (let i = 0; i <= 36; i++) {
+    const a = -DEFAULT_TURRET_HALF_ARC + (DEFAULT_TURRET_HALF_ARC * 2 * i) / 36;
+    arcPts.push(new Vector3(Math.cos(a) * arcR, Math.sin(a) * arcR, 0));
+  }
+  const arcEdge = MeshBuilder.CreateLineSystem(
+    "previewTurretArc",
+    {
+      lines: [arcPts, [Vector3.Zero(), arcPts[0]], [Vector3.Zero(), arcPts.at(-1)!]],
+    },
+    scene,
+  );
+  arcEdge.position.copyFrom(pivot.position);
+  arcEdge.color = Color3.FromHexString("#ff6b6b");
+  arcEdge.alpha = 0.35;
+  arcEdge.isPickable = false;
+
+  return {
+    pivot,
+    houseMesh,
+    barrelMesh,
+    arcEdge,
+    dispose() {
+      houseMesh.dispose();
+      barrelMesh.dispose();
+      houseMat.dispose();
+      barrelMat.dispose();
+      houseTex.dispose();
+      barrelTex.dispose();
+      pivot.dispose();
+      arcEdge.dispose();
+    },
+  };
+}
+
 // 发射平台
 function createLauncherMesh(scene: Scene, weapon: WeaponId, viewport: PlaygroundViewport): ReturnType<typeof createPlane> {
   const texture = new DynamicTexture("launcherTexture", { width: 200, height: 100 }, scene, true);
@@ -159,6 +278,7 @@ function createLauncherMesh(scene: Scene, weapon: WeaponId, viewport: Playground
   texture.update();
   const mesh = createPlane("launcher", 100, 50, scene);
   mesh.material = createSpriteMaterial("launcherMaterial", texture, scene);
+  mesh.alphaIndex = 1;
   const point = launcherPoint(viewport);
   mesh.position.copyFrom(playgroundToScene(point.x, point.y, viewport));
   mesh.isPickable = false;
@@ -256,6 +376,10 @@ interface WeaponsDebug {
   markersRef: RefObject<ShotMarker[]>;
   /** 调试场景的累计时间（秒） */
   timeRef: RefObject<number>;
+  /** 当前炮管后坐量（0~1） */
+  recoilRef: RefObject<number>;
+  /** 鼠标期望瞄准角（相对炮塔正前方） */
+  targetAimRef: RefObject<number>;
   /** 向指定目标点开火（距离随机抖动） */
   fireAt: (target: { x: number; y: number }, distanceJitter?: number) => void;
 }
@@ -265,14 +389,18 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const projectilesRef = useRef<Projectile[]>([]);
   const markersRef = useRef<ShotMarker[]>([]);
   const timeRef = useRef(0);
+  const recoilRef = useRef(0);
+  const targetAimRef = useRef(0);
   // 渲染循环里的可变参数走 ref，避免每次改动都重建 Babylon 场景
   const weaponRef = useRef<WeaponId>("shell");
+  const turretRef = useRef<TurretVariant>("heavy");
   const salvoRef = useRef(3);
   const bendRef = useRef(0.12);
   const viewportRef = useRef<PlaygroundViewport | null>(viewport);
   viewportRef.current = viewport;
 
   const [weapon, setWeapon] = useState<WeaponId>("shell");
+  const [turret, setTurret] = useState<TurretVariant>("heavy");
   const [salvo, setSalvo] = useState(3);
   const [bend, setBend] = useState(0.12);
   const [showPath, setShowPath] = useState(true);
@@ -285,17 +413,25 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const fireAt = useCallback((target: { x: number; y: number }, distanceJitter = 0.18) => {
     const world = viewportRef.current;
     if (!world) return;
-    const from = launcherPoint(world);
-    const bounds = worldBounds(world);
+    const id = weaponRef.current;
+    const isCannon = getWeaponSpec(id).kind === "cannon";
+    const from = isCannon ? turretMountPoint(world) : launcherPoint(world);
     const dx = target.x - from.x;
     const dy = target.y - from.y;
+    const rawAngle = Math.atan2(dy, dx);
+    // 主炮在预览页同样遵守后方 30% 盲区限制（超出 ±126° 不开火）
+    if (isCannon && Math.abs(rawAngle) > DEFAULT_TURRET_HALF_ARC) return;
+    if (isCannon) {
+      targetAimRef.current = clamp(rawAngle, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
+      recoilRef.current = 1;
+    }
+    const bounds = worldBounds(world);
     const scale = 1 + (Math.random() * 2 - 1) * distanceJitter;
     // 抖动后可能超出画面，目标点限制在边界内
     const aim = clampToBounds({ x: from.x + dx * scale, y: from.y + dy * scale }, bounds);
-    const id = weaponRef.current;
     const projectiles = fireWeapon(id, { ...from, vx: 0, vy: 0 }, from, aim, {
       salvo: salvoRef.current,
-      bend: getWeaponSpec(id).kind === "cannon" ? bendRef.current : 0,
+      bend: isCannon ? bendRef.current : 0,
       bounds,
     });
     for (const projectile of projectiles) projectilesRef.current.push(projectile);
@@ -312,6 +448,11 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const changeWeapon = (next: WeaponId) => {
     weaponRef.current = next;
     setWeapon(next);
+  };
+
+  const changeTurret = (next: TurretVariant) => {
+    turretRef.current = next;
+    setTurret(next);
   };
 
   const changeSalvo = (value: number) => {
@@ -375,6 +516,7 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
 
   const state: WeaponsState = {
     weapon,
+    turret,
     salvo,
     bend,
     showPath,
@@ -385,6 +527,7 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   };
   const actions: WeaponsActions = {
     onWeaponChange: changeWeapon,
+    onTurretChange: changeTurret,
     onSalvoChange: changeSalvo,
     onBendChange: changeBend,
     onPathToggle: togglePath,
@@ -402,8 +545,45 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
     projectilesRef,
     markersRef,
     timeRef,
+    recoilRef,
+    targetAimRef,
     fireAt,
   };
+}
+
+// 单座炮塔预览卡片：使用实际游戏炮塔绘制函数渲染，支持点击切换预览
+function TurretPreviewCard({
+  variant,
+  label,
+  scale,
+  active,
+  onSelect,
+}: {
+  variant: TurretVariant;
+  label: string;
+  scale: number;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    paintCannonTurret(ctx, w * 0.34, h * 0.58, -0.35, 16 * scale, 38 * scale, "#7cc4ff", "#1d5c9e", 0, variant);
+  }, [variant, scale]);
+
+  return (
+    <button type="button" className={active ? "weapons-turret-card is-active" : "weapons-turret-card"} onClick={onSelect}>
+      <canvas ref={canvasRef} width={112} height={92} className="weapons-turret-canvas" />
+      <span className="weapons-turret-name">{label}</span>
+    </button>
+  );
 }
 
 // 左侧 HTML 控件面板：选武器、设定齐射数量与弯曲度、开关弹道/尾迹
@@ -425,6 +605,21 @@ function WeaponsControls({ state, actions }: { state: WeaponsState; actions: Wea
             </label>
           );
         })}
+      </fieldset>
+      <fieldset>
+        <legend>炮塔样式</legend>
+        <div className="weapons-turret-grid">
+          {TURRET_SHOWCASE.map((item) => (
+            <TurretPreviewCard
+              key={item.variant}
+              variant={item.variant}
+              label={item.label}
+              scale={item.scale}
+              active={state.turret === item.variant}
+              onSelect={() => actions.onTurretChange(item.variant)}
+            />
+          ))}
+        </div>
       </fieldset>
       <fieldset>
         <legend>{t("weapons.planned")}</legend>
@@ -505,8 +700,14 @@ export default function TestWeapons() {
   const viewport = usePlaygroundViewport(previewRef);
   const viewportRef = useRef<PlaygroundViewport | null>(viewport);
   viewportRef.current = viewport;
-  const { state, actions, onStats, renderRef, projectilesRef, markersRef, timeRef, fireAt } = useWeaponsDebug(viewport);
+  const { state, actions, onStats, renderRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, fireAt } = useWeaponsDebug(viewport);
   const launcherRef = useRef<PlaneMesh | null>(null);
+  const previewTurretRef = useRef<PreviewTurret | null>(null);
+  const turretAngleRef = useRef(0);
+  const turretVariantRef = useRef<TurretVariant>(state.turret);
+  turretVariantRef.current = state.turret;
+  const weaponKindRef = useRef(getWeaponSpec(state.weapon).kind);
+  weaponKindRef.current = getWeaponSpec(state.weapon).kind;
   const sceneRef = useRef<Scene | null>(null);
 
   useEffect(() => {
@@ -524,6 +725,9 @@ export default function TestWeapons() {
     sceneRef.current = thisScene;
 
     launcherRef.current = createLauncherMesh(thisScene, state.weapon, viewport);
+    if (getWeaponSpec(state.weapon).kind === "cannon") {
+      previewTurretRef.current = createPreviewTurret(thisScene, state.turret, viewport);
+    }
     const markerPool = createMarkerPool(thisScene);
     const aimMesh = createAimMesh(thisScene);
 
@@ -564,6 +768,19 @@ export default function TestWeapons() {
       });
       weaponRender.sync(projectilesRef.current);
       updateMarkers(markerPool, markersRef.current, timeRef.current, viewport);
+
+      // 预览窗炮塔跟随鼠标平滑转向（不穿过后方 30% 盲区），开火仅炮管后坐
+      const previewTurret = previewTurretRef.current;
+      if (previewTurret) {
+        const turnScale = turretVariantRef.current === "light" ? 1.8 : turretVariantRef.current === "twin" ? 0.9 : 1;
+        const clampedTarget = clamp(targetAimRef.current, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
+        turretAngleRef.current = approachValue(turretAngleRef.current, clampedTarget, P.turretTurnRate * turnScale * dt);
+        previewTurret.pivot.rotation.z = -turretAngleRef.current;
+
+        recoilRef.current = Math.max(0, recoilRef.current - dt * 4.5);
+        previewTurret.barrelMesh.position.x = -recoilRef.current * 4.5;
+      }
+
       thisScene.render();
 
       frames += 1;
@@ -592,6 +809,15 @@ export default function TestWeapons() {
       if (!point) return;
       aimMesh.setEnabled(true);
       aimMesh.position.set(point.x - viewport.width / 2, viewport.height / 2 - point.y, 0);
+
+      if (weaponKindRef.current === "cannon") {
+        const mount = turretMountPoint(viewport);
+        const angle = Math.atan2(point.y - mount.y, point.x - mount.x);
+        const inBlindZone = Math.abs(angle) > DEFAULT_TURRET_HALF_ARC;
+        targetAimRef.current = clamp(angle, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
+        const mat = aimMesh.material as StandardMaterial;
+        mat.emissiveColor = Color3.FromHexString(inBlindZone ? "#ff6b6b" : "#7cc4ff");
+      }
     };
 
     const handleLeave = () => aimMesh.setEnabled(false);
@@ -606,12 +832,14 @@ export default function TestWeapons() {
       canvas.removeEventListener("mouseleave", handleLeave);
       babylon.dispose();
       weaponRender.dispose();
+      previewTurretRef.current?.dispose();
+      previewTurretRef.current = null;
       launcherRef.current?.dispose();
       launcherRef.current = null;
       sceneRef.current = null;
       renderRef.current = null;
     };
-  }, [fireAt, onStats, projectilesRef, markersRef, timeRef, renderRef, viewport]);
+  }, [fireAt, onStats, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, renderRef, viewport]);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -619,7 +847,9 @@ export default function TestWeapons() {
     if (!scene || !currentViewport) return;
     launcherRef.current?.dispose();
     launcherRef.current = createLauncherMesh(scene, state.weapon, currentViewport);
-  }, [state.weapon]);
+    previewTurretRef.current?.dispose();
+    previewTurretRef.current = getWeaponSpec(state.weapon).kind === "cannon" ? createPreviewTurret(scene, state.turret, currentViewport) : null;
+  }, [state.weapon, state.turret]);
 
   return (
     <div className="playground">

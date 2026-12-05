@@ -11,6 +11,9 @@ const BARREL_LIGHT = "#aeb7bf";
 const BARREL_HI = "#c8d0d7";
 const BORE = "#1c2126";
 
+/** 炮塔型号：heavy=单管重炮塔，twin=双联装重炮塔，light=轻型敞开防盾炮座 */
+export type TurretVariant = "heavy" | "twin" | "light";
+
 // 一门炮管的几何参数（炮塔局部坐标，x 朝炮口方向）
 interface BarrelGeometry {
   start: number;
@@ -21,71 +24,173 @@ interface BarrelGeometry {
   line: number;
 }
 
-// 炮塔底座的投影、炮钢座圈、阵营涂装炮室与铆钉
-function paintTurretBase(ctx: CanvasRenderingContext2D, radius: number, light: string, dark: string): void {
+// 描绘重型装甲炮塔多边形轮廓（前斜甲 + 宽侧甲 + 尾舱配重）
+function traceHeavyHouse(ctx: CanvasRenderingContext2D, r: number, twin: boolean): void {
+  const w = twin ? 1.12 : 1;
+  ctx.beginPath();
+  ctx.moveTo(r * 0.88, -r * 0.46 * w);
+  ctx.lineTo(r * 0.36, -r * 0.8 * w);
+  ctx.lineTo(-r * 0.72, -r * 0.76 * w);
+  ctx.lineTo(-r * 0.94, -r * 0.48 * w);
+  ctx.lineTo(-r * 0.94, r * 0.48 * w);
+  ctx.lineTo(-r * 0.72, r * 0.76 * w);
+  ctx.lineTo(r * 0.36, r * 0.8 * w);
+  ctx.lineTo(r * 0.88, r * 0.46 * w);
+  ctx.closePath();
+}
+
+// 大炮底座：炮钢座圈 + 装甲多边形炮塔 + 边缘阵营识别线 + 测距仪/舱盖细节
+function paintHeavyTurretBase(ctx: CanvasRenderingContext2D, radius: number, light: string, dark: string, twin: boolean): void {
+  const w = twin ? 1.12 : 1;
   // 投影
   ctx.beginPath();
-  ctx.ellipse(radius * 0.12, radius * 0.18, radius, radius * 0.96, 0, 0, TAU);
-  ctx.fillStyle = "rgba(0,0,0,.4)";
+  ctx.ellipse(radius * 0.12, radius * 0.16, radius * 1.04, radius * 0.98 * w, 0, 0, TAU);
+  ctx.fillStyle = "rgba(0,0,0,.42)";
   ctx.fill();
 
-  // 固定炮钢座圈（不跟随阵营颜色）
-  const ringGrad = ctx.createLinearGradient(-radius * 0.4, -radius, radius * 0.5, radius);
-  ringGrad.addColorStop(0, BARREL_HI);
-  ringGrad.addColorStop(0.35, BARREL_MID);
+  // 底座炮圈（Barbette）
+  const ringGrad = ctx.createLinearGradient(-radius, -radius, radius, radius);
+  ringGrad.addColorStop(0, BARREL_MID);
+  ringGrad.addColorStop(0.5, BARREL_SHADE);
   ringGrad.addColorStop(1, BARREL_EDGE);
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, TAU);
   ctx.fillStyle = ringGrad;
   ctx.fill();
-  ctx.strokeStyle = "rgba(10,14,18,.7)";
-  ctx.lineWidth = Math.max(1, radius * 0.07);
+  ctx.strokeStyle = "rgba(10,14,18,.75)";
+  ctx.lineWidth = Math.max(1, radius * 0.065);
   ctx.stroke();
 
-  // 炮室：阵营涂装，偏心高光形成穹顶感
-  const domeGrad = ctx.createRadialGradient(-radius * 0.34, -radius * 0.44, radius * 0.1, 0, 0, radius * 0.88);
-  domeGrad.addColorStop(0, light);
-  domeGrad.addColorStop(0.62, light);
-  domeGrad.addColorStop(1, dark);
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.84, 0, TAU);
-  ctx.fillStyle = domeGrad;
+  // 两侧测距仪凸耳
+  const earW = radius * 0.28;
+  const earH = radius * 0.2;
+  for (const dir of [-1, 1]) {
+    ctx.fillStyle = BARREL_SHADE;
+    ctx.fillRect(-radius * 0.16, dir * radius * 0.76 * w - (dir > 0 ? 0 : earH), earW, earH);
+    ctx.strokeStyle = "rgba(10,14,18,.65)";
+    ctx.lineWidth = Math.max(0.5, radius * 0.04);
+    ctx.strokeRect(-radius * 0.16, dir * radius * 0.76 * w - (dir > 0 ? 0 : earH), earW, earH);
+  }
+
+  // 装甲炮塔本体（炮钢质感，与炮管统一）
+  const houseGrad = ctx.createLinearGradient(-radius * 0.4, -radius * 0.8 * w, radius * 0.5, radius * 0.8 * w);
+  houseGrad.addColorStop(0, BARREL_HI);
+  houseGrad.addColorStop(0.28, BARREL_LIGHT);
+  houseGrad.addColorStop(0.62, BARREL_MID);
+  houseGrad.addColorStop(1, BARREL_EDGE);
+
+  traceHeavyHouse(ctx, radius, twin);
+  ctx.fillStyle = houseGrad;
   ctx.fill();
 
-  // 金属灰罩色，压住阵营色避免过艳
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.84, 0, TAU);
-  ctx.fillStyle = "rgba(148,160,170,.2)";
-  ctx.fill();
+  // 装甲外缘：保留一圈阵营识别色边线，再压一道细暗描边
+  const trimGrad = ctx.createLinearGradient(-radius, -radius, radius, radius);
+  trimGrad.addColorStop(0, light);
+  trimGrad.addColorStop(1, dark);
+  ctx.strokeStyle = trimGrad;
+  ctx.lineWidth = Math.max(1.2, radius * 0.11);
+  ctx.stroke();
 
-  // 顶部边缘高光
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.94, Math.PI * 0.86, Math.PI * 1.34);
-  ctx.strokeStyle = "rgba(255,255,255,.2)";
+  traceHeavyHouse(ctx, radius, twin);
+  ctx.strokeStyle = "rgba(10,14,18,.75)";
   ctx.lineWidth = Math.max(0.6, radius * 0.05);
   ctx.stroke();
 
-  // 炮塔环缝
+  // 顶面装甲接缝线
   ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.84, 0, TAU);
-  ctx.strokeStyle = "rgba(0,0,0,.32)";
-  ctx.lineWidth = Math.max(0.6, radius * 0.035);
+  ctx.moveTo(-radius * 0.46, -radius * 0.7 * w);
+  ctx.lineTo(-radius * 0.46, radius * 0.7 * w);
+  ctx.moveTo(radius * 0.3, -radius * 0.74 * w);
+  ctx.lineTo(radius * 0.3, radius * 0.74 * w);
+  if (twin) {
+    ctx.moveTo(-radius * 0.88, 0);
+    ctx.lineTo(radius * 0.82, 0);
+  }
+  ctx.strokeStyle = "rgba(18,22,26,.35)";
+  ctx.lineWidth = Math.max(0.5, radius * 0.035);
   ctx.stroke();
 
-  // 座圈铆钉
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * TAU + 0.2;
-    const rx = Math.cos(a) * radius * 0.92;
-    const ry = Math.sin(a) * radius * 0.92;
-    ctx.beginPath();
-    ctx.arc(rx, ry, Math.max(0.6, radius * 0.04), 0, TAU);
-    ctx.fillStyle = "rgba(24,28,33,.55)";
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(rx - radius * 0.012, ry - radius * 0.012, Math.max(0.3, radius * 0.018), 0, TAU);
-    ctx.fillStyle = "rgba(232,238,243,.4)";
-    ctx.fill();
+  // 顶部指挥/观瞄舱盖
+  ctx.beginPath();
+  ctx.arc(-radius * 0.22, twin ? -radius * 0.32 : -radius * 0.24, radius * 0.2, 0, TAU);
+  ctx.fillStyle = BARREL_MID;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(12,16,20,.6)";
+  ctx.lineWidth = Math.max(0.5, radius * 0.04);
+  ctx.stroke();
+
+  // 炮盾开口暗槽（炮管从槽中伸出）
+  ctx.fillStyle = BORE;
+  if (twin) {
+    const slotH = radius * 0.44;
+    ctx.fillRect(radius * 0.54, -radius * 0.3 - slotH * 0.5, radius * 0.36, slotH);
+    ctx.fillRect(radius * 0.54, radius * 0.3 - slotH * 0.5, radius * 0.36, slotH);
+  } else {
+    ctx.fillRect(radius * 0.56, -radius * 0.34, radius * 0.34, radius * 0.68);
   }
+}
+
+// 小炮底座：紧凑圆盘 + 敞开式弧形防盾（后部露出炮尾）+ 防盾外缘阵营色边线
+function paintLightTurretBase(ctx: CanvasRenderingContext2D, radius: number, light: string, dark: string): void {
+  const baseR = radius * 0.88;
+
+  // 投影
+  ctx.beginPath();
+  ctx.ellipse(radius * 0.1, radius * 0.14, baseR, baseR * 0.94, 0, 0, TAU);
+  ctx.fillStyle = "rgba(0,0,0,.38)";
+  ctx.fill();
+
+  // 旋转底盘
+  const ringGrad = ctx.createRadialGradient(-baseR * 0.25, -baseR * 0.25, baseR * 0.1, 0, 0, baseR);
+  ringGrad.addColorStop(0, BARREL_MID);
+  ringGrad.addColorStop(0.7, BARREL_SHADE);
+  ringGrad.addColorStop(1, BARREL_EDGE);
+  ctx.beginPath();
+  ctx.arc(0, 0, baseR, 0, TAU);
+  ctx.fillStyle = ringGrad;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(10,14,18,.75)";
+  ctx.lineWidth = Math.max(0.8, radius * 0.06);
+  ctx.stroke();
+
+  // 敞开式耳轴支架与炮尾块（后半部可见）
+  ctx.fillStyle = BORE;
+  ctx.fillRect(-baseR * 0.58, -baseR * 0.34, baseR * 0.65, baseR * 0.68);
+  ctx.fillStyle = BARREL_SHADE;
+  ctx.fillRect(-baseR * 0.52, -baseR * 0.22, baseR * 0.55, baseR * 0.44);
+
+  // 前方弧形防盾（-110° ~ +110°）
+  const shieldR = radius * 0.92;
+  const shieldStart = -Math.PI * 0.62;
+  const shieldEnd = Math.PI * 0.62;
+  const shieldGrad = ctx.createLinearGradient(0, -shieldR, shieldR, shieldR);
+  shieldGrad.addColorStop(0, BARREL_HI);
+  shieldGrad.addColorStop(0.45, BARREL_LIGHT);
+  shieldGrad.addColorStop(1, BARREL_SHADE);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR, shieldStart, shieldEnd);
+  ctx.lineTo(Math.cos(shieldEnd) * baseR * 0.32, Math.sin(shieldEnd) * baseR * 0.32);
+  ctx.arc(0, 0, baseR * 0.32, shieldEnd, shieldStart, true);
+  ctx.closePath();
+  ctx.fillStyle = shieldGrad;
+  ctx.fill();
+
+  // 仅在防盾外弧保留阵营色识别边线
+  const trimGrad = ctx.createLinearGradient(0, -shieldR, 0, shieldR);
+  trimGrad.addColorStop(0, light);
+  trimGrad.addColorStop(1, dark);
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR, shieldStart, shieldEnd);
+  ctx.strokeStyle = trimGrad;
+  ctx.lineWidth = Math.max(1.1, radius * 0.11);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, shieldR + radius * 0.03, shieldStart, shieldEnd);
+  ctx.strokeStyle = "rgba(10,14,18,.7)";
+  ctx.lineWidth = Math.max(0.5, radius * 0.045);
+  ctx.stroke();
 }
 
 // 锥形炮管轮廓（供填充与裁剪共用）
@@ -249,6 +354,71 @@ function paintMuzzleFlash(ctx: CanvasRenderingContext2D, geo: BarrelGeometry, ra
   ctx.fill();
 }
 
+function makeBarrelGeometry(radius: number, barrelLen: number, recoil: number, variant: TurretVariant): BarrelGeometry {
+  const isLight = variant === "light";
+  const isTwin = variant === "twin";
+  const kick = -recoil * Math.max(2, radius * 0.35);
+  return {
+    start: isLight ? kick - radius * 0.22 : kick + radius * 0.32,
+    tip: isLight ? kick + barrelLen * 0.88 : kick + barrelLen,
+    breechHalf: isLight ? Math.max(1.8, radius * 0.25) : isTwin ? Math.max(2.0, radius * 0.25) : Math.max(2.4, radius * 0.35),
+    barrelHalf: isLight ? Math.max(1.4, radius * 0.18) : isTwin ? Math.max(1.5, radius * 0.18) : Math.max(1.9, radius * 0.25),
+    muzzleLen: isLight ? Math.max(1.8, radius * 0.38) : Math.max(2.5, Math.min(barrelLen * 0.17, radius * 0.72)),
+    line: Math.max(0.6, radius * 0.06),
+  };
+}
+
+/** 仅绘制旋转炮座（不含炮管），供炮座与后坐炮管分层渲染使用 */
+export function paintTurretHouse(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  radius: number,
+  light: string,
+  dark: string,
+  variant: TurretVariant = "heavy",
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  if (variant === "light") {
+    paintLightTurretBase(ctx, radius, light, dark);
+  } else {
+    paintHeavyTurretBase(ctx, radius, light, dark, variant === "twin");
+  }
+  ctx.restore();
+}
+
+/** 仅绘制炮管（单管或双联装），供独立后坐子网格使用 */
+export function paintTurretBarrel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  angle: number,
+  radius: number,
+  barrelLen: number,
+  recoil: number,
+  variant: TurretVariant = "heavy",
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+
+  const geo = makeBarrelGeometry(radius, barrelLen, recoil, variant);
+  const offsets = variant === "twin" ? [-radius * 0.3, radius * 0.3] : [0];
+  for (const oy of offsets) {
+    ctx.save();
+    ctx.translate(0, oy);
+    paintBarrel(ctx, geo, radius);
+    paintMuzzle(ctx, geo);
+    paintMuzzleFlash(ctx, geo, radius, recoil);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 export function paintCannonTurret(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -259,27 +429,10 @@ export function paintCannonTurret(
   light: string,
   dark: string,
   recoil: number,
+  variant: TurretVariant = "heavy",
 ): void {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-
-  const kick = -recoil * Math.max(2, radius * 0.35);
-  const geo: BarrelGeometry = {
-    start: kick - radius * 0.12,
-    tip: kick + barrelLen,
-    breechHalf: Math.max(2.2, radius * 0.34),
-    barrelHalf: Math.max(1.8, radius * 0.24),
-    muzzleLen: Math.max(2.5, Math.min(barrelLen * 0.17, radius * 0.72)),
-    line: Math.max(0.6, radius * 0.06),
-  };
-
-  paintTurretBase(ctx, radius, light, dark);
-  paintBarrel(ctx, geo, radius);
-  paintMuzzle(ctx, geo);
-  paintMuzzleFlash(ctx, geo, radius, recoil);
-
-  ctx.restore();
+  paintTurretHouse(ctx, x, y, angle, radius, light, dark, variant);
+  paintTurretBarrel(ctx, x, y, angle, radius, barrelLen, recoil, variant);
 }
 
 function drawTorpedoLauncher(ctx: CanvasRenderingContext2D, width: number, height: number): void {
@@ -342,7 +495,13 @@ function drawCannonLauncher(ctx: CanvasRenderingContext2D, width: number, height
   ctx.stroke();
 }
 
-export function paintLauncherPlatform(ctx: CanvasRenderingContext2D, width: number, height: number, weapon: WeaponId): void {
+export function paintLauncherPlatform(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  weapon: WeaponId,
+  skipCannonTurret = false,
+): void {
   ctx.clearRect(0, 0, width, height);
   // 船体
   ctx.fillStyle = "#3d5a73";
@@ -361,10 +520,10 @@ export function paintLauncherPlatform(ctx: CanvasRenderingContext2D, width: numb
   ctx.fillStyle = "rgba(255,255,255,.16)";
   ctx.fillRect(width * 0.12, height * 0.42, width * 0.28, height * 0.16);
 
-  // 按武器大类选择发射平台造型，具体型号共用同一套外观
+  // 按武器大类选择发射平台造型：鱼雷画发射管，主炮由外部预览炮塔自带炮座渲染
   if (getWeaponSpec(weapon).kind === "torpedo") {
     drawTorpedoLauncher(ctx, width, height);
-  } else {
+  } else if (!skipCannonTurret) {
     drawCannonLauncher(ctx, width, height);
   }
 }

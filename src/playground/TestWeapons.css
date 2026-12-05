@@ -30,3 +30,52 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* 炮塔样式展示：3 列固定高度网格 */
+.weapons-turret-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.45rem;
+}
+
+.weapons-turret-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 78px;
+  padding: 0.35rem 0.25rem;
+  border: 1px solid #1d5c9e;
+  border-radius: 4px;
+  background: rgba(12, 29, 44, 0.72);
+  box-sizing: border-box;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.weapons-turret-card:hover {
+  border-color: #4f9ee3;
+  background: rgba(20, 48, 72, 0.85);
+}
+
+.weapons-turret-card.is-active {
+  border-color: #7cc4ff;
+  background: rgba(29, 92, 158, 0.45);
+  box-shadow: inset 0 0 0 1px rgba(124, 196, 255, 0.35);
+}
+
+.weapons-turret-canvas {
+  width: 56px;
+  height: 46px;
+  display: block;
+}
+
+.weapons-turret-name {
+  font-size: 0.72rem;
+  color: #cfe6f7;
+  line-height: 1.1;
+  white-space: nowrap;
+}

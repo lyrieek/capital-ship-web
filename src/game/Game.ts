@@ -189,7 +189,10 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         { x, y },
         {
           bounds: { width: W, height: H, margin: 20 },
-          onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
+          onMuzzle: (point) => {
+            emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor);
+            emitSmoke(point.x, point.y);
+          },
         },
       );
       for (const projectile of projectiles) this.projectiles.push(projectile);

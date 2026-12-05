@@ -18,8 +18,8 @@ import { createSelectionRing, type SelectionRing } from "../game/selection";
 import { P } from "../game/utils";
 import { createPlane, createSpriteMaterial, toCanvas2D, worldToScene } from "../babylon";
 import { getWeaponSpec } from "../weapons/spec";
-import { paintCannonTurret } from "../weapons";
-import { getShipClassSpec } from "./ship-class";
+import { paintTurretBarrel, paintTurretHouse, type TurretVariant } from "../weapons";
+import { getShipClassSpec, turretRestAngle } from "./ship-class";
 import type { ShipHud, ShipHudLayer } from "./hud";
 import type { Ship } from "./ship";
 
@@ -86,24 +86,30 @@ function getSharedHullTexture(scene: Scene, ship: Ship, scale: number): DynamicT
   return texture;
 }
 
-function getSharedTurretTexture(scene: Scene, ship: Ship, shipSize: number, turretTexSize: number, pxPerWorld: number): DynamicTexture {
+function getSharedTurretPartTexture(
+  scene: Scene,
+  ship: Ship,
+  shipSize: number,
+  turretTexSize: number,
+  pxPerWorld: number,
+  variant: TurretVariant,
+  part: "house" | "barrel",
+): DynamicTexture {
   const cache = getSceneCache(scene);
-  const key = `${ship.light}:${ship.dark}:${shipSize}:${turretTexSize}`;
+  const key =
+    part === "barrel" ? `barrel:${shipSize}:${turretTexSize}:${variant}` : `house:${ship.light}:${ship.dark}:${shipSize}:${turretTexSize}:${variant}`;
   const existing = cache.turretTextures.get(key);
   if (existing) return existing;
 
-  const texture = new DynamicTexture(`shipTurretTexture_${ship.team}_${turretTexSize}`, { width: turretTexSize, height: turretTexSize }, scene, true);
-  paintCannonTurret(
-    toCanvas2D(texture),
-    turretTexSize / 2,
-    turretTexSize / 2,
-    0,
-    MAIN_TURRET_RADIUS * shipSize * pxPerWorld,
-    MAIN_TURRET_BARREL * shipSize * pxPerWorld,
-    ship.light,
-    ship.dark,
-    0,
-  );
+  const texture = new DynamicTexture(`shipTurret_${part}_${variant}_${turretTexSize}`, { width: turretTexSize, height: turretTexSize }, scene, true);
+  const ctx = toCanvas2D(texture);
+  const radius = MAIN_TURRET_RADIUS * shipSize * pxPerWorld;
+  const barrelLen = MAIN_TURRET_BARREL * shipSize * pxPerWorld;
+  if (part === "barrel") {
+    paintTurretBarrel(ctx, turretTexSize / 2, turretTexSize / 2, 0, radius, barrelLen, 0, variant);
+  } else {
+    paintTurretHouse(ctx, turretTexSize / 2, turretTexSize / 2, 0, radius, ship.light, ship.dark, variant);
+  }
   texture.update();
   cache.turretTextures.set(key, texture);
   return texture;
@@ -121,10 +127,11 @@ function getRangeArcFillMaterial(scene: Scene): StandardMaterial {
   return fillMat;
 }
 
-// 单个炮塔：pivot 负责转向，mesh 负责显示与后坐位移
+// 单个炮塔：pivot 负责转向，houseMesh 固定炮座不动，barrelMesh 仅负责炮管后坐
 export interface TurretVisual {
   pivot: TransformNode;
-  mesh: Mesh;
+  houseMesh: Mesh;
+  barrelMesh: Mesh;
   /** 相对主炮塔的缩放，后坐位移也按它换算 */
   scale: number;
   /** 非交战状态下炮管相对舰体的停靠角度 */
@@ -141,14 +148,13 @@ export interface ShipVisual {
   line: LinesMesh | null;
   linePositions: Float32Array | null;
   turrets: TurretVisual[];
-  turretMaterial: StandardMaterial;
-  turretTexture: DynamicTexture;
+  turretMaterials: StandardMaterial[];
   shipSize: number;
   /** 每门炮的射程扇形（选中时显示，1秒可转角度）：fill 是填充区域，edge 是合并后的边缘线 */
   rangeArcs: { fill: Mesh; edge: LinesMesh }[];
 }
 
-// 创建一门炮塔：pivot 挂在舰体上负责转向，plane 挂在 pivot 上负责显示
+// 创建一门炮塔：pivot 挂在舰体上负责转向，炮座与炮管分别作为子平面
 function createTurret(
   name: string,
   hull: Mesh,
@@ -156,21 +162,36 @@ function createTurret(
   x: number,
   scale: number,
   size: number,
-  material: StandardMaterial,
+  houseMaterial: StandardMaterial,
+  barrelMaterial: StandardMaterial,
+  variant: TurretVariant,
   restAngle = 0,
 ): TurretVisual {
-  const plane = createPlane(`turret_${name}`, size, size, scene, RG_SHIP);
-  plane.material = material;
-  plane.alphaIndex = TURRET_ALPHA_INDEX;
-
   const pivot = new TransformNode(`turretPivot_${name}`, scene);
   pivot.parent = hull;
   pivot.position.x = x;
   pivot.rotation.z = restAngle;
-  plane.parent = pivot;
-  plane.scaling.setAll(scale);
 
-  return { pivot, mesh: plane, scale, restAngle };
+  const houseMesh = createPlane(`turretHouse_${name}`, size, size, scene, RG_SHIP);
+  houseMesh.material = houseMaterial;
+  houseMesh.parent = pivot;
+  houseMesh.scaling.setAll(scale);
+
+  const barrelMesh = createPlane(`turretBarrel_${name}`, size, size, scene, RG_SHIP);
+  barrelMesh.material = barrelMaterial;
+  barrelMesh.parent = pivot;
+  barrelMesh.scaling.setAll(scale);
+
+  // 重炮/双联炮管从装甲炮盾槽内伸出，后坐时缩回炮室下层；轻炮敞开防盾炮尾置于上层
+  if (variant === "light") {
+    houseMesh.alphaIndex = TURRET_ALPHA_INDEX;
+    barrelMesh.alphaIndex = TURRET_ALPHA_INDEX + 1;
+  } else {
+    barrelMesh.alphaIndex = TURRET_ALPHA_INDEX;
+    houseMesh.alphaIndex = TURRET_ALPHA_INDEX + 1;
+  }
+
+  return { pivot, houseMesh, barrelMesh, scale, restAngle };
 }
 
 // 创建单门炮的射程扇形：以 (0,0) 为中心、局部 +X 为基准方向，从 -turnRate 到 +turnRate 的扇形区域。
@@ -187,7 +208,7 @@ function createRangeArc(
 } {
   const inner = 6;
   const outer = range;
-  const segments = 24;
+  const segments = 36;
   const innerArc: Vector3[] = [];
   const outerArc: Vector3[] = [];
   for (let i = 0; i <= segments; i++) {
@@ -266,18 +287,25 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   const ring = createSelectionRing(scene, ship, RG_SHIP);
   ring.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
 
-  // ===== 炮塔：单独贴图 + 子 Mesh，转动时只改变换，不重绘舰体 =====
-  // 主炮贴图里炮管朝本地 +X；尾部炮复用同一张并整体缩放。
+  // ===== 炮塔：按样式缓存炮座与炮管贴图，转动时只改变换，后坐时只动炮管不动炮座 =====
   const turretWorldSize = (MAIN_TURRET_BARREL + TURRET_PAD) * 2 * shipSize;
   const turretTexSize = Math.max(1, Math.round(turretWorldSize * SHIP_TEX_SCALE));
   const pxPerWorld = turretTexSize / turretWorldSize;
-  const turretTexture = getSharedTurretTexture(scene, ship, shipSize, turretTexSize, pxPerWorld);
+  const turretMaterialByKey = new Map<string, StandardMaterial>();
 
-  // createSpriteMaterial 已统一禁用深度写入，炮塔与舰体同层时靠 alphaIndex 排序即可
-  const turretMaterial = createSpriteMaterial(`shipTurretMaterial_${ship.name}`, turretTexture, scene);
+  const getTurretPartMaterial = (variant: TurretVariant, part: "house" | "barrel"): StandardMaterial => {
+    const key = `${variant}:${part}`;
+    const existing = turretMaterialByKey.get(key);
+    if (existing) return existing;
+    const tex = getSharedTurretPartTexture(scene, ship, shipSize, turretTexSize, pxPerWorld, variant, part);
+    const mat = createSpriteMaterial(`shipTurretMaterial_${ship.name}_${variant}_${part}`, tex, scene);
+    turretMaterialByKey.set(key, mat);
+    return mat;
+  };
 
   const turrets = getShipClassSpec(ship.shipClass).turrets.map((mount, index) => {
     const restAngle = mount.facing === "aft" ? Math.PI : 0;
+    const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
     return createTurret(
       `${ship.name}_${index}`,
       mesh,
@@ -285,15 +313,17 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
       mount.offsetRatio * ship.len * shipSize,
       mount.scale,
       turretWorldSize,
-      turretMaterial,
+      getTurretPartMaterial(variant, "house"),
+      getTurretPartMaterial(variant, "barrel"),
+      variant,
       restAngle,
     );
   });
 
-  // 射程扇形：选中时显示每门炮 1 秒内可转到的扇形区域
+  // 射程扇形：选中时显示每门炮 1 秒内可转到的扇形区域，跟随各炮当前朝向旋转
   const cannonRange = getWeaponSpec("shell").range;
-  const rangeArcs = getShipClassSpec(ship.shipClass).turrets.map((_mount, index) =>
-    createRangeArc(`${ship.name}_arc_${index}`, scene, cannonRange, P.turretTurnRate),
+  const rangeArcs = getShipClassSpec(ship.shipClass).turrets.map((mount, index) =>
+    createRangeArc(`${ship.name}_arc_${index}`, scene, cannonRange, P.turretTurnRate * (mount.turnRateScale ?? 1)),
   );
 
   return {
@@ -305,28 +335,27 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     line: null,
     linePositions: null,
     turrets,
-    turretMaterial,
-    turretTexture,
+    turretMaterials: [...turretMaterialByKey.values()],
     shipSize,
     rangeArcs,
   };
 }
 
-// 每帧同步炮塔：交战时所有炮塔跟随瞄准角，非交战时回到各自的停靠朝向；开火时沿炮管方向后坐
+// 每帧同步炮塔：各炮塔独立跟随 ship.turretAngles[i]，开火时仅炮管后坐
 export function syncShipTurrets(visual: ShipVisual, ship: Ship): void {
-  const aiming = ship.aimOrder !== null || ship.target?.alive === true;
-  const aimRotation = -(ship.aimAngle - ship.angle);
   for (let i = 0; i < visual.turrets.length; i++) {
     const turret = visual.turrets[i];
-    turret.pivot.rotation.z = aiming ? aimRotation : turret.restAngle;
-    // 逐门开火时只有当前炮塔后坐；整船 recoil 仍用于鱼雷 / 手动演示
+    const localAngle = ship.turretAngles[i] ?? turret.restAngle;
+    turret.pivot.rotation.z = -localAngle;
+    // 逐门开火时只有当前炮塔的炮管后坐，炮座保持固定
     const kick = Math.max(ship.recoil, ship.turretRecoil[i] ?? 0);
-    turret.mesh.position.x = -kick * TURRET_KICK * turret.scale * visual.shipSize;
+    turret.barrelMesh.position.x = -kick * TURRET_KICK * turret.scale * visual.shipSize;
   }
 }
 
-// 同步射程弧：仅选中时显示，每帧把弧移到炮塔世界坐标并朝向当前 aimAngle。
+// 同步射程弧：仅选中时显示，每帧把弧移到炮塔世界坐标并跟随各炮当前炮管朝向。
 function syncRangeArcs(visual: ShipVisual, ship: Ship, selected: boolean): void {
+  const mounts = getShipClassSpec(ship.shipClass).turrets;
   for (let i = 0; i < visual.rangeArcs.length; i++) {
     const arc = visual.rangeArcs[i];
     if (!selected) {
@@ -340,9 +369,11 @@ function syncRangeArcs(visual: ShipVisual, ship: Ship, selected: boolean): void 
     arc.fill.position.copyFrom(center);
     arc.edge.position.copyFrom(center);
 
-    // 游戏坐标 Y 向下，Babylon 坐标 Y 向上，aimAngle 需要取反才是场景里的朝向
-    arc.fill.rotation.z = -ship.aimAngle;
-    arc.edge.rotation.z = -ship.aimAngle;
+    // 游戏坐标 Y 向下，Babylon 坐标 Y 向上，世界炮管角需要取反才是场景里的朝向
+    const rest = mounts[i] ? turretRestAngle(mounts[i]) : 0;
+    const worldTurretAngle = -(ship.angle + (ship.turretAngles[i] ?? rest));
+    arc.fill.rotation.z = worldTurretAngle;
+    arc.edge.rotation.z = worldTurretAngle;
 
     arc.fill.setEnabled(true);
     arc.edge.setEnabled(true);
@@ -362,7 +393,8 @@ export function disposeShipRangeArcs(visual: ShipVisual): void {
 export function disposeShipTurrets(visual: ShipVisual): void {
   for (const turret of visual.turrets) turret.pivot.dispose();
   visual.turrets.length = 0;
-  visual.turretMaterial.dispose();
+  for (const mat of visual.turretMaterials) mat.dispose();
+  visual.turretMaterials.length = 0;
   disposeShipRangeArcs(visual);
 }
 
@@ -466,7 +498,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
 
   const flash = 1 + ship.hitFlash * 0.9;
   visual.material.emissiveColor.set(flash, flash, flash);
-  visual.turretMaterial.emissiveColor.set(flash, flash, flash);
+  for (const mat of visual.turretMaterials) mat.emissiveColor.set(flash, flash, flash);
 
   // 炮塔转向 / 后坐只改变换，舰体贴图创建后不再重绘
   syncShipTurrets(visual, ship);

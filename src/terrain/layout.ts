@@ -16,6 +16,8 @@ export interface TerrainPlacement {
   seed?: number;
   /** 绕 Z 轴旋转（弧度）。船厂靠它决定哪边朝陆、哪边朝海 */
   rotation?: number;
+  /** 阵营归属（船厂旗帜配色，缺省按 u < 0.5 归红方、否则蓝方） */
+  team?: "red" | "blue";
 }
 
 // 船厂的本地 +X 指向水面（船坞），-X 指向陆地（码头）。
@@ -116,6 +118,7 @@ function toTerrainItem(placement: TerrainPlacement, index: number, worldWidth: n
     scale: placement.scale ?? 1,
     seed: placement.seed ?? index * 97 + 13,
     rotation: placement.rotation ?? 0,
+    team: placement.team ?? (placement.kind === "shipyard" ? (placement.u < 0.5 ? "red" : "blue") : undefined),
   };
 }
 

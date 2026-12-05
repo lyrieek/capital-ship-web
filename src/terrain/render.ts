@@ -1,11 +1,11 @@
 // 地物渲染：把 TerrainItem 列表同步成 Babylon 网格。
 // 地物是静态的，正常只在初始化时 sync 一次；保留 sync 是为了以后支持「战斗中被击毁 / 动态生成」。
 // 同一类型的地物被静态合批为一个 Mesh（顶点已烘入世界变换），把 N 个地物的 N 次绘制降为每类 1 次。
-import { Mesh, type Scene, type StandardMaterial } from "@babylonjs/core";
+import { Color3, Mesh, type Observer, type Scene, StandardMaterial } from "@babylonjs/core";
 import { worldToScene } from "../babylon";
-import { createIslandMaterial, createIslandMesh, islandSurfaceZ } from "./island";
-import { createReefMaterial, createReefMesh } from "./reef";
-import { createShipyardMaterial, createShipyardMesh } from "./shipyard";
+import { createIslandMaterial, createIslandMesh, createIslandShoalMesh, islandSurfaceZ } from "./island";
+import { createReefMaterial, createReefMesh, createReefShoalMesh } from "./reef";
+import { createShipyardCraneMesh, createShipyardFlagMesh, createShipyardMaterial, createShipyardMesh } from "./shipyard";
 import { createPalmForest, placePalms, type PalmInstance } from "./palm";
 import { getTerrainSpec, type TerrainSpec } from "./spec";
 import { TERRAIN_KINDS, type TerrainItem, type TerrainKind } from "./types";
@@ -46,6 +46,56 @@ export interface TerrainRender {
   dispose(): void;
 }
 
+interface AnimatedShipyardPart {
+  mesh: Mesh;
+  baseRot: number;
+  speed: number;
+  amp: number;
+  phase: number;
+}
+
+function createAnimatedShipyardParts(
+  scene: Scene,
+  items: readonly TerrainItem[],
+  shipyardMat: StandardMaterial,
+  renderingGroupId: number,
+  z: number,
+): AnimatedShipyardPart[] {
+  const result: AnimatedShipyardPart[] = [];
+  let idx = 0;
+
+  for (const item of items) {
+    if (item.kind !== "shipyard") continue;
+    const spec = getTerrainSpec("shipyard");
+    const scale = item.scale ?? 1;
+    const rotZ = -(item.rotation ?? 0);
+    const cos = Math.cos(rotZ);
+    const sin = Math.sin(rotZ);
+    const base = worldToScene(item.x, item.y, z);
+    const phase = (item.seed ?? idx * 17) * 0.7;
+
+    const placePart = (mesh: Mesh, localX: number, localY: number, localZ: number, baseRot: number, speed: number, amp: number, p: number) => {
+      mesh.material = shipyardMat;
+      mesh.renderingGroupId = renderingGroupId;
+      mesh.isPickable = false;
+      mesh.position.set(base.x + (localX * cos - localY * sin) * scale, base.y + (localX * sin + localY * cos) * scale, base.z + localZ * scale);
+      mesh.rotation.z = baseRot;
+      mesh.scaling.set(scale, scale, scale);
+      result.push({ mesh, baseRot, speed, amp, phase: p });
+    };
+
+    const crane = createShipyardCraneMesh(`shipyardCrane_${item.id}`, scene, spec);
+    placePart(crane.mesh, crane.localX, crane.localY, crane.localZ, rotZ, 0.65, 0.34, phase);
+
+    const flag = createShipyardFlagMesh(`shipyardFlag_${item.id}`, scene, spec, item);
+    placePart(flag.mesh, flag.localX, flag.localY, flag.localZ, rotZ, 2.6, 0.16, phase + 1.1);
+
+    idx += 1;
+  }
+
+  return result;
+}
+
 /** 创建地物渲染器 */
 export function createTerrainRender(options: TerrainRenderOptions): TerrainRender {
   const { scene } = options;
@@ -57,8 +107,14 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
   const materials = new Map<TerrainKind, StandardMaterial>();
   // 静态合批后的网格：每类地物一个 Mesh
   const batches = new Map<TerrainKind, Mesh>();
+  // 浅滩 / 碎浪裙边：所有岛屿与礁石共享同一份半透明合批（1 次绘制）
+  let shoalBatch: Mesh | null = null;
+  let shoalMaterial: StandardMaterial | null = null;
   // 棕榈林：所有大岛的棕榈共享同一份 thin instance 网格（二次渲染）
   let palmForest: Mesh | null = null;
+  // 船厂长期动画部件（龙门吊臂左右晃动 + 阵营旗帜飘动）
+  let animatedParts: AnimatedShipyardPart[] = [];
+  let animObserver: Observer<Scene> | null = null;
 
   function getMaterial(kind: TerrainKind): StandardMaterial {
     const existing = materials.get(kind);
@@ -115,6 +171,49 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     return batch;
   }
 
+  function getShoalMaterial(): StandardMaterial {
+    if (shoalMaterial) return shoalMaterial;
+    const material = new StandardMaterial("terrainMaterial_shoal", scene);
+    material.diffuseColor = Color3.White();
+    material.specularColor = Color3.Black();
+    material.emissiveColor = Color3.FromHexString("#164652");
+    material.disableDepthWrite = true;
+    material.backFaceCulling = false;
+    material.freeze();
+    shoalMaterial = material;
+    return material;
+  }
+
+  function buildShoalBatch(items: readonly TerrainItem[]): void {
+    shoalBatch?.dispose();
+    shoalBatch = null;
+
+    const meshes: Mesh[] = [];
+    for (const item of items) {
+      if (item.kind !== "island" && item.kind !== "reef") continue;
+      const spec = getTerrainSpec(item.kind);
+      const mesh =
+        item.kind === "island"
+          ? createIslandShoalMesh(`shoal_${item.id}`, scene, spec, item)
+          : createReefShoalMesh(`shoal_${item.id}`, scene, spec, item);
+      mesh.renderingGroupId = renderingGroupId;
+      mesh.isPickable = false;
+      applyTransform(mesh, item);
+      meshes.push(mesh);
+    }
+    if (meshes.length === 0) return;
+
+    const batch = Mesh.MergeMeshes(meshes, true, true);
+    if (!batch) throw new Error("[terrain] 浅滩裙边网格合并失败");
+    batch.name = "terrainBatch_shoal";
+    batch.material = getShoalMaterial();
+    batch.renderingGroupId = renderingGroupId;
+    batch.isPickable = false;
+    batch.hasVertexAlpha = true;
+    batch.freezeWorldMatrix();
+    shoalBatch = batch;
+  }
+
   function buildPalmForest(items: readonly TerrainItem[]): void {
     // 释放旧棕榈林及其材质
     palmForest?.material?.dispose();
@@ -123,11 +222,12 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
 
     // 收集所有大岛上的棕榈（岛屿局部坐标 -> 场景坐标，注意世界 Y 向下、场景 Y 向上，需翻转偏移）
     // 树干底部贴岛面：按棕榈所在位置反查岛屿高度剖面，避免漂浮在海面或陷进岛里
+    const shipyards = items.filter((it) => it.kind === "shipyard");
     const instances: PalmInstance[] = [];
     for (const item of items) {
       if (item.kind !== "island") continue;
       const spec = getTerrainSpec(item.kind);
-      const locals = placePalms(item, spec.radius);
+      const locals = placePalms(item, spec.radius, shipyards);
       const base = worldToScene(item.x, item.y, 0);
       const scale = item.scale ?? 1;
       const seed = item.seed ?? 0;
@@ -148,6 +248,28 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     palmForest = createPalmForest("palmForest", scene, renderingGroupId, instances);
   }
 
+  function disposeAnimatedShipyardParts(): void {
+    if (animObserver) {
+      scene.onBeforeRenderObservable.remove(animObserver);
+      animObserver = null;
+    }
+    for (const part of animatedParts) part.mesh.dispose();
+    animatedParts.length = 0;
+  }
+
+  function buildAnimatedShipyardParts(items: readonly TerrainItem[]): void {
+    disposeAnimatedShipyardParts();
+    animatedParts = createAnimatedShipyardParts(scene, items, getMaterial("shipyard"), renderingGroupId, z);
+    if (animatedParts.length > 0) {
+      animObserver = scene.onBeforeRenderObservable.add(() => {
+        const t = performance.now() * 0.001;
+        for (const part of animatedParts) {
+          part.mesh.rotation.z = part.baseRot + Math.sin(t * part.speed + part.phase) * part.amp;
+        }
+      });
+    }
+  }
+
   function sync(items: readonly TerrainItem[]): void {
     // 释放旧合批
     for (const batch of batches.values()) batch.dispose();
@@ -158,12 +280,19 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
       if (batch) batches.set(kind, batch);
     }
 
+    buildShoalBatch(items);
     buildPalmForest(items);
+    buildAnimatedShipyardParts(items);
   }
 
   function dispose(): void {
+    disposeAnimatedShipyardParts();
     for (const batch of batches.values()) batch.dispose();
     batches.clear();
+    shoalBatch?.dispose();
+    shoalBatch = null;
+    shoalMaterial?.dispose();
+    shoalMaterial = null;
     palmForest?.material?.dispose();
     palmForest?.dispose();
     palmForest = null;

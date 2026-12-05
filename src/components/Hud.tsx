@@ -80,6 +80,24 @@ export default function Hud({ scene, allow2x }: HudProps) {
     root.addControl(weapon);
     weaponRef.current = weapon;
 
+    // 右上角帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
+    const fpsBlock = makeTextBlock("hudFps", "#8ce0b0", "500", 12, "right", "top", -22, 12, "120px", 18);
+    const engine = scene.getEngine();
+    let lastFps = -1;
+    let lastTick = 0;
+    fpsBlock.text = `${Math.round(engine.getFps())} FPS`;
+    root.addControl(fpsBlock);
+    const fpsObserver = scene.onAfterRenderObservable.add(() => {
+      const now = performance.now();
+      if (now - lastTick < 300) return;
+      lastTick = now;
+      const fps = Math.round(engine.getFps());
+      if (fps !== lastFps) {
+        lastFps = fps;
+        fpsBlock.text = `${fps} FPS`;
+      }
+    });
+
     const selectionHint = makeTextBlock("hudSelectionHint", "rgba(180,215,245,0.7)", "400", 13, "left", "bottom", 22, -18, "70%", 18);
     root.addControl(selectionHint);
     selectionHintRef.current = selectionHint;
@@ -117,6 +135,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
     speedBtnRef.current = speedBtn;
 
     return () => {
+      scene.onAfterRenderObservable.remove(fpsObserver);
       layer.dispose();
       titleRef.current = null;
       weaponRef.current = null;

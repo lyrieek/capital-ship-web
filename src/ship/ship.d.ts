@@ -186,6 +186,8 @@ export interface Ship extends ShipConfig {
   recoil: number;
   // 每门炮自己的后坐力（0~1），逐门开火时只让开火的那门炮后坐
   turretRecoil: number[];
+  // 每门炮在舰体本地坐标系下的当前朝向（弧度，受各自射界限制）
+  turretAngles: number[];
   // 主炮当前瞄准角度（朝向目标，平滑转向）
   aimAngle: number;
   // 手动指定的射击点：炮管先转向该点，对准后才开火；null 表示没有手动指令

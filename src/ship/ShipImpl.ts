@@ -1,6 +1,6 @@
 import type { Ship, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolley, Bounds, ShipMotionStep, ShipMotionTarget } from "./ship";
 import { shipBounds } from "./bounds";
-import { P, rand, clamp, angleDiff, approachAngle, shipCapsuleClearance } from "../game/utils";
+import { P, rand, clamp, angleDiff, approachAngle, approachValue, shipCapsuleClearance } from "../game/utils";
 import { updateSailOrder } from "../game/movement";
 import { getGameInstance } from "../game/Game";
 // 武器参数集中在 src/weapons
@@ -14,7 +14,7 @@ import {
   withinRange,
 } from "../weapons";
 // 舰种参数：尺寸 / 血量 / 炮塔布局 / 鱼雷齐射数量
-import { getShipClassSpec } from "./ship-class";
+import { DEFAULT_TURRET_HALF_ARC, getShipClassSpec, turretRestAngle } from "./ship-class";
 // 地形场：鱼雷发射前检查航线是否被岛礁挡住
 import { getTerrainField } from "../terrain";
 // 规避行为抽象：不同舰船可替换不同的规避逻辑
@@ -36,8 +36,8 @@ const AIM_TOLERANCE = 0.06;
 // 避免每帧都做一次航线采样，也不会像正常冷却那样等十几秒
 const TORPEDO_RETRY_DELAY = 0.5;
 
-// 多炮塔齐射时相邻两门炮的开火间隔（秒）：让每门炮依次开火，而不是同一帧全部打出
-const GUN_SALVO_INTERVAL = 0.12;
+// 多炮塔齐射时相邻两门炮的开火间隔（秒）：微错峰齐射，兼顾齐射爆发感与后坐层次
+const GUN_SALVO_INTERVAL = 0.07;
 
 // 友舰挡在炮弹航线上时，主炮短暂等待而不是把整轮冷却耗掉；等待后重新评估
 const GUN_RETRY_DELAY = 0.4;
@@ -130,6 +130,7 @@ export class ShipImpl implements ShipMotionTarget {
   torpCD: number;
   torpVolley: TorpedoVolley | null;
   turretRecoil: number[];
+  turretAngles: number[];
   // 进行中的多炮塔齐射；舰船沉没后 update 不再执行，队列自然作废
   private gunVolley: GunVolley | null;
   hitFlash: number;
@@ -196,6 +197,7 @@ export class ShipImpl implements ShipMotionTarget {
     this.torpCD = rand(TORPEDO.initialCooldownMin, TORPEDO.initialCooldownMax);
     this.torpVolley = null;
     this.turretRecoil = Array.from({ length: this.gunCount }, () => 0);
+    this.turretAngles = getShipClassSpec(this.shipClass).turrets.map((mount) => turretRestAngle(mount));
     this.gunVolley = null;
     this.hitFlash = 0;
     this.smokeTimer = 0;
@@ -425,14 +427,63 @@ export class ShipImpl implements ShipMotionTarget {
     this.updateWeapons(dt);
   }
 
-  // 炮管对准指定角度才算瞄准完成
-  private isAimedAt(aim: number): boolean {
-    return Math.abs(angleDiff(this.aimAngle, aim)) <= AIM_TOLERANCE;
+  // 某门炮是否受限于当前火力模式（例如后撤时仅尾炮允许开火）
+  private isTurretPermitted(index: number): boolean {
+    if (this.gunMode !== "aftOnly") return true;
+    return getShipClassSpec(this.shipClass).turrets[index]?.facing === "aft";
   }
 
-  // 炮管以固定转速转向目标，不会瞬间跳转
+  // 目标世界角是否落在该炮塔的有效射界内（排除前/后 30% 盲区）
+  private isInTurretArc(index: number, worldAim: number): boolean {
+    const mount = getShipClassSpec(this.shipClass).turrets[index];
+    if (!mount) return false;
+    const rest = turretRestAngle(mount);
+    const halfArc = mount.halfArc ?? DEFAULT_TURRET_HALF_ARC;
+    return Math.abs(angleDiff(this.angle + rest, worldAim)) <= halfArc + 0.01;
+  }
+
+  // 单门炮是否已对准目标且目标处于其有效射界内
+  private isTurretAimedAt(index: number, worldAim: number): boolean {
+    if (!this.isInTurretArc(index, worldAim)) return false;
+    const worldTurretAngle = this.angle + (this.turretAngles[index] ?? 0);
+    return Math.abs(angleDiff(worldTurretAngle, worldAim)) <= AIM_TOLERANCE;
+  }
+
+  // 至少有一门允许开火的炮塔已对准目标，即可发起齐射
+  private isAimedAt(aim: number): boolean {
+    for (let i = 0; i < this.turretAngles.length; i++) {
+      if (!this.isTurretPermitted(i)) continue;
+      if (this.isTurretAimedAt(i, aim)) return true;
+    }
+    return false;
+  }
+
+  // 每门炮独立向目标转向并被夹紧在各自射界内，绝不穿过盲区抄近道
   private turnTurretToward(aim: number, dt: number, rateScale = 1): void {
     this.aimAngle = approachAngle(this.aimAngle, aim, P.turretTurnRate * dt * rateScale);
+    const mounts = getShipClassSpec(this.shipClass).turrets;
+    for (let i = 0; i < mounts.length; i++) {
+      const mount = mounts[i];
+      const rest = turretRestAngle(mount);
+      const halfArc = mount.halfArc ?? DEFAULT_TURRET_HALF_ARC;
+      const localCurrent = angleDiff(rest, this.turretAngles[i] ?? rest);
+      const localTarget = clamp(angleDiff(this.angle + rest, aim), -halfArc, halfArc);
+      const step = P.turretTurnRate * dt * rateScale * (mount.turnRateScale ?? 1);
+      this.turretAngles[i] = rest + approachValue(localCurrent, localTarget, step);
+    }
+  }
+
+  // 无目标时每门炮各自平稳转回停靠朝向（舰首炮朝前，舰尾炮朝后）
+  private returnTurretsToRest(dt: number, rateScale = 0.5): void {
+    this.aimAngle = approachAngle(this.aimAngle, this.baseAngle, P.turretTurnRate * dt * rateScale);
+    const mounts = getShipClassSpec(this.shipClass).turrets;
+    for (let i = 0; i < mounts.length; i++) {
+      const mount = mounts[i];
+      const rest = turretRestAngle(mount);
+      const localCurrent = angleDiff(rest, this.turretAngles[i] ?? rest);
+      const step = P.turretTurnRate * dt * rateScale * (mount.turnRateScale ?? 1);
+      this.turretAngles[i] = rest + approachValue(localCurrent, 0, step);
+    }
   }
 
   /** 从 from 到 aim 的主炮弹道是否会扫到友舰（包含散布和曲射偏移） */
@@ -610,11 +661,14 @@ export class ShipImpl implements ShipMotionTarget {
     if (!game) return;
 
     // 后撤时只允许舰尾炮还击：舰首 / 中部炮不得开火
-    if (this.gunMode === "aftOnly" && getShipClassSpec(this.shipClass).turrets[index]?.facing !== "aft") return;
+    if (!this.isTurretPermitted(index)) return;
 
     const from = this.turretPosition(index);
     // 与 Game.fireShell 使用同一套提前量；手动射击则直取锁定点
     const aim = target ? predictAim(from, target, CANNON.speed) : { x, y };
+    const shotAngle = Math.atan2(aim.y - from.y, aim.x - from.x);
+    // 处于本炮盲区或尚未转到位时不开火，避免穿模射击
+    if (!this.isTurretAimedAt(index, shotAngle)) return;
     // 逐炮检查：齐射期间目标 / 友舰都在移动，后面几门炮可能已经不具备安全射界
     if (!this.isShellPathClear(from, aim)) return;
 
@@ -693,8 +747,8 @@ export class ShipImpl implements ShipMotionTarget {
     // 让「横船」真正影响输出；当前仍只按炮口对准 + 射程判定。
     const target = this.target?.alive ? this.target : this.findTarget();
     if (!target) {
-      // 没有目标时炮口慢慢转回航向
-      this.turnTurretToward(this.baseAngle, dt, 0.5);
+      // 没有目标时各炮口慢慢转回各自停靠朝向
+      this.returnTurretsToRest(dt, 0.5);
       return;
     }
 

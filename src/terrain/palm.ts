@@ -21,8 +21,10 @@ const PALM_FROND_COUNT = 6;
 const PALM_PLANT_RATIO = 0.72;
 
 // 颜色（顶点色烘进几何，一份材质即可）
-const TRUNK_COLOR = Color3.FromHexString("#8b6e4c");
-const FROND_COLOR = Color3.FromHexString("#3a7d44");
+const TRUNK_BASE = Color3.FromHexString("#705639");
+const TRUNK_TOP = Color3.FromHexString("#997a54");
+const FROND_INNER = Color3.FromHexString("#2f683a");
+const FROND_TIP = Color3.FromHexString("#4d9654");
 
 /** 单棵椰子树的实例变换（场景坐标，z 为岛表面高度） */
 export interface PalmInstance {
@@ -50,43 +52,55 @@ function paintVertices(mesh: Mesh, color: Color3): void {
   mesh.useVertexColors = true;
 }
 
-/** 建一棵椰子树的原型网格（树干沿 -Z 竖直，叶片在水平面辐射），供 thin instance 复用 */
+/** 建一棵椰子树的原型网格（微弯树干 + 下垂拱形叶片），供 thin instance 复用 */
 function createPalmPrototype(name: string, scene: Scene): Mesh {
   const parts: Mesh[] = [];
   const h = PALM_TRUNK_HEIGHT;
+  const leanX = 2.6;
 
-  // 树干：CreateCylinder 默认高度沿 Y，绕 X 轴 -PI/2 后高度沿 -Z（竖直向上）。
-  // position.z = -h/2 让树干底部在局部 z=0，顶部在局部 z=-h，合并后烘进顶点。
-  const trunk = MeshBuilder.CreateCylinder(
-    `${name}_trunk`,
-    {
-      diameter: PALM_TRUNK_DIAMETER,
-      height: h,
-      tessellation: 8,
-    },
+  // 树干下段（竖直微倾）
+  const lower = MeshBuilder.CreateCylinder(
+    `${name}_trunk0`,
+    { diameterBottom: PALM_TRUNK_DIAMETER * 1.15, diameterTop: PALM_TRUNK_DIAMETER * 0.85, height: h * 0.55, tessellation: 7 },
     scene,
   );
-  trunk.rotation.x = -Math.PI / 2;
-  trunk.position.z = -h / 2;
-  paintVertices(trunk, TRUNK_COLOR);
-  parts.push(trunk);
+  lower.rotation.x = -Math.PI / 2;
+  lower.rotation.y = 0.08;
+  lower.position.set(leanX * 0.25, 0, -h * 0.275);
+  paintVertices(lower, TRUNK_BASE);
+  parts.push(lower);
 
-  // 叶片：CreatePlane 默认在 XY 平面（法线 +Z，水平）。position.z = -h 放在树顶，
-  // rotation.z 按角度辐射分布，避免叶片重叠。合并后烘进顶点。
+  // 树干上段（略微前探）
+  const upper = MeshBuilder.CreateCylinder(
+    `${name}_trunk1`,
+    { diameterBottom: PALM_TRUNK_DIAMETER * 0.85, diameterTop: PALM_TRUNK_DIAMETER * 0.55, height: h * 0.5, tessellation: 7 },
+    scene,
+  );
+  upper.rotation.x = -Math.PI / 2;
+  upper.rotation.y = 0.18;
+  upper.position.set(leanX * 0.78, 0, -h * 0.75);
+  paintVertices(upper, TRUNK_TOP);
+  parts.push(upper);
+
+  // 叶片：6 片辐射状拱形羽叶（内段微扬、外段微垂 + 尖端收窄）
   for (let i = 0; i < PALM_FROND_COUNT; i++) {
     const angle = (i / PALM_FROND_COUNT) * Math.PI * 2;
-    const frond = MeshBuilder.CreatePlane(
-      `${name}_frond${i}`,
-      {
-        width: PALM_FROND_WIDTH,
-        height: PALM_FROND_LENGTH,
-      },
-      scene,
-    );
-    frond.position.z = -h;
-    frond.rotation.z = angle;
-    paintVertices(frond, FROND_COLOR);
-    parts.push(frond);
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+
+    const inner = MeshBuilder.CreatePlane(`${name}_frondIn${i}`, { width: PALM_FROND_WIDTH, height: PALM_FROND_LENGTH * 0.55 }, scene);
+    inner.position.set(leanX + cosA * (PALM_FROND_LENGTH * 0.26), sinA * (PALM_FROND_LENGTH * 0.26), -h - 0.5);
+    inner.rotation.z = angle - Math.PI / 2;
+    inner.rotation.x = -0.14;
+    paintVertices(inner, FROND_INNER);
+    parts.push(inner);
+
+    const outer = MeshBuilder.CreatePlane(`${name}_frondOut${i}`, { width: PALM_FROND_WIDTH * 0.65, height: PALM_FROND_LENGTH * 0.52 }, scene);
+    outer.position.set(leanX + cosA * (PALM_FROND_LENGTH * 0.74), sinA * (PALM_FROND_LENGTH * 0.74), -h + 0.7);
+    outer.rotation.z = angle - Math.PI / 2;
+    outer.rotation.x = 0.26;
+    paintVertices(outer, FROND_TIP);
+    parts.push(outer);
   }
 
   const palm = Mesh.MergeMeshes(parts, true, true);
@@ -96,8 +110,8 @@ function createPalmPrototype(name: string, scene: Scene): Mesh {
   return palm;
 }
 
-/** 在岛上随机放置棕榈（岛屿局部坐标，世界单位；y 向下） */
-export function placePalms(item: TerrainItem, islandRadius: number): PalmInstance[] {
+/** 在岛上随机放置棕榈（岛屿局部坐标，世界单位；y 向下），避开船厂区域 */
+export function placePalms(item: TerrainItem, islandRadius: number, shipyards: readonly TerrainItem[] = []): PalmInstance[] {
   const scale = item.scale ?? 1;
   if (scale < PALM_MIN_SCALE) return [];
 
@@ -107,15 +121,27 @@ export function placePalms(item: TerrainItem, islandRadius: number): PalmInstanc
   const random = mulberry32(seed);
   const plantRadius = islandRadius * scale * PALM_PLANT_RATIO;
   const minSpacing = plantRadius * 0.28;
+  const shipyardClearance = 105;
 
   const instances: PalmInstance[] = [];
-  const tries = count * 6;
+  const tries = count * 8;
 
   for (let attempt = 0; attempt < tries && instances.length < count; attempt++) {
     const r = Math.sqrt(random()) * plantRadius;
     const theta = random() * Math.PI * 2;
     const x = Math.cos(theta) * r;
     const y = Math.sin(theta) * r;
+
+    let blocked = false;
+    for (const yard of shipyards) {
+      const dx = item.x + x - yard.x;
+      const dy = item.y + y - yard.y;
+      if (dx * dx + dy * dy < shipyardClearance * shipyardClearance) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
 
     let tooClose = false;
     for (const existing of instances) {
