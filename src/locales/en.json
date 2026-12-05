@@ -56,8 +56,10 @@
     }
   },
   "hud": {
-    "title": "2D Naval Battle · Auto Battle",
-    "weaponInfo": "Main Gun 10 DMG (arc · range 1100) · Torpedo 30 DMG ×3-5 (range 1600) · Dodge Turn 90°",
+    "speed": "Game Speed",
+    "cameraMode": "Camera Mode",
+    "cameraOrtho": "Ortho",
+    "cameraAutoOverview": "Auto Tilt",
     "selectionHint": "Click to select · Shift multi-select · Right-click to move · F attacks nearest enemy (2.5s cooldown)",
     "winnerRed": "Red Victory",
     "winnerBlue": "Blue Victory",

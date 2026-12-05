@@ -1,13 +1,105 @@
 import { useEffect, useRef } from "react";
 import type { Scene } from "@babylonjs/core";
-import { Button, Control, StackPanel, TextBlock } from "@babylonjs/gui";
+import { Control, Ellipse, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
 import { useTranslation } from "react-i18next";
+import { getCameraViewMode, setCameraViewMode, subscribeCameraViewMode, type CameraViewMode } from "../babylon";
 import { getGameSpeed, setGameSpeed } from "../game/Game";
 import { acquireGuiLayer } from "../babylon/gui";
 
 export interface HudProps {
   scene: Scene | null;
   allow2x?: boolean;
+}
+
+type SpeedValue = "1" | "1.5" | "2";
+
+const SPEED_OPTIONS: readonly { value: SpeedValue; label: string }[] = [
+  { value: "1", label: "1x" },
+  { value: "1.5", label: "1.5x" },
+  { value: "2", label: "2x" },
+];
+
+const ICON_COLOR = "#bedcf0";
+
+function makeIconPart(name: string, width: number, height: number, left = 0, top = 0): Rectangle {
+  const part = new Rectangle(name);
+  part.width = `${width}px`;
+  part.height = `${height}px`;
+  part.left = `${left}px`;
+  part.top = `${top}px`;
+  part.thickness = 0;
+  part.background = ICON_COLOR;
+  part.isHitTestVisible = false;
+  part.isPointerBlocker = false;
+  return part;
+}
+
+function buildCameraIcon(name: string): Rectangle {
+  const box = new Rectangle(`${name}_iconBox`);
+  box.width = "16px";
+  box.height = "14px";
+  box.thickness = 0;
+  box.background = "transparent";
+  box.isHitTestVisible = false;
+  box.isPointerBlocker = false;
+
+  const body = new Rectangle(`${name}_camBody`);
+  body.width = "9px";
+  body.height = "8px";
+  body.cornerRadius = 1.5;
+  body.thickness = 1.5;
+  body.color = ICON_COLOR;
+  body.background = "transparent";
+  body.left = "-2px";
+  body.isHitTestVisible = false;
+  body.isPointerBlocker = false;
+  box.addControl(body);
+
+  const lens = new Rectangle(`${name}_camLens`);
+  lens.width = "4px";
+  lens.height = "5px";
+  lens.cornerRadius = 0.5;
+  lens.thickness = 1.5;
+  lens.color = ICON_COLOR;
+  lens.background = "transparent";
+  lens.left = "4.5px";
+  lens.isHitTestVisible = false;
+  lens.isPointerBlocker = false;
+  box.addControl(lens);
+
+  box.addControl(makeIconPart(`${name}_camTop`, 3.5, 1.5, -2, -4.5));
+  return box;
+}
+
+function buildClockIcon(name: string): Rectangle {
+  const box = new Rectangle(`${name}_iconBox`);
+  box.width = "16px";
+  box.height = "14px";
+  box.thickness = 0;
+  box.background = "transparent";
+  box.isHitTestVisible = false;
+  box.isPointerBlocker = false;
+
+  const ring = new Ellipse(`${name}_clockRing`);
+  ring.width = "12px";
+  ring.height = "12px";
+  ring.thickness = 1.5;
+  ring.color = ICON_COLOR;
+  ring.background = "transparent";
+  ring.isHitTestVisible = false;
+  ring.isPointerBlocker = false;
+  box.addControl(ring);
+
+  // 分针与时针
+  box.addControl(makeIconPart(`${name}_clockMin`, 1.5, 4, 0, -1.5));
+  box.addControl(makeIconPart(`${name}_clockHour`, 3.5, 1.5, 1.2, 0.5));
+  return box;
+}
+
+function normalizeSpeed(speed: number): SpeedValue {
+  if (speed === 1) return "1";
+  if (speed === 1.5) return "1.5";
+  return "2";
 }
 
 // 工厂函数：统一创建带对齐样式的 TextBlock
@@ -42,16 +134,16 @@ function makeTextBlock(
         : TextBlock.VERTICAL_ALIGNMENT_CENTER;
   tb.horizontalAlignment =
     align === "left"
-      ? TextBlock.HORIZONTAL_ALIGNMENT_LEFT
+      ? Control.HORIZONTAL_ALIGNMENT_LEFT
       : align === "right"
-        ? TextBlock.HORIZONTAL_ALIGNMENT_RIGHT
-        : TextBlock.HORIZONTAL_ALIGNMENT_CENTER;
+        ? Control.HORIZONTAL_ALIGNMENT_RIGHT
+        : Control.HORIZONTAL_ALIGNMENT_CENTER;
   tb.verticalAlignment =
     vertical === "top"
-      ? TextBlock.VERTICAL_ALIGNMENT_TOP
+      ? Control.VERTICAL_ALIGNMENT_TOP
       : vertical === "bottom"
-        ? TextBlock.VERTICAL_ALIGNMENT_BOTTOM
-        : TextBlock.VERTICAL_ALIGNMENT_CENTER;
+        ? Control.VERTICAL_ALIGNMENT_BOTTOM
+        : Control.VERTICAL_ALIGNMENT_CENTER;
   tb.left = typeof left === "number" ? `${left}px` : left;
   tb.top = typeof top === "number" ? `${top}px` : top;
   tb.width = width;
@@ -59,26 +151,175 @@ function makeTextBlock(
   return tb;
 }
 
-// 全屏 HUD：用 Babylon GUI（AdvancedDynamicTexture + TextBlock）替代原 Canvas 贴图
+interface SegmentedSliderHandle<T extends string = string> {
+  root: Rectangle;
+  setValue: (value: T) => void;
+  setLabels: (labels: readonly string[]) => void;
+  stepAnimation: (dt: number) => void;
+}
+
+// 在 Babylon GUI 中创建带前置不可选中图标的分段滑块
+function createSegmentedSlider<T extends string>(options: {
+  name: string;
+  buildIcon: (name: string) => Rectangle;
+  items: readonly { value: T; label: string }[];
+  itemWidth: number;
+  initialValue: T;
+  onChange: (value: T) => void;
+}): SegmentedSliderHandle<T> {
+  const { name, buildIcon, items, itemWidth, initialValue, onChange } = options;
+  const height = 28;
+  const pad = 3;
+  const iconBoxWidth = 22;
+  const innerHeight = height - pad * 2;
+  const trackWidth = items.length * itemWidth;
+  const pillWidth = pad * 2 + iconBoxWidth + trackWidth;
+
+  const pill = new Rectangle(`${name}_pill`);
+  pill.width = `${pillWidth}px`;
+  pill.height = `${height}px`;
+  pill.cornerRadius = 14;
+  pill.thickness = 1;
+  pill.color = "rgba(125, 180, 220, 0.35)";
+  pill.background = "rgba(6, 23, 36, 0.82)";
+  pill.isPointerBlocker = true;
+
+  const icon = buildIcon(name);
+  icon.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  icon.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  icon.left = `${pad + 3}px`;
+  pill.addControl(icon);
+
+  const track = new Rectangle(`${name}_track`);
+  track.width = `${trackWidth}px`;
+  track.height = `${innerHeight}px`;
+  track.thickness = 0;
+  track.background = "transparent";
+  track.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  track.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  track.left = `${pad + iconBoxWidth}px`;
+  pill.addControl(track);
+
+  let currentValue = initialValue;
+  const initialIndex = Math.max(
+    0,
+    items.findIndex((item) => item.value === initialValue),
+  );
+  let targetLeft = initialIndex * itemWidth;
+  let currentLeft = targetLeft;
+
+  const thumb = new Rectangle(`${name}_thumb`);
+  thumb.width = `${itemWidth}px`;
+  thumb.height = `${innerHeight}px`;
+  thumb.cornerRadius = 11;
+  thumb.thickness = 1;
+  thumb.color = "rgba(140, 205, 255, 0.55)";
+  thumb.background = "rgba(48, 120, 190, 0.95)";
+  thumb.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  thumb.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  thumb.left = `${currentLeft}px`;
+  thumb.isHitTestVisible = false;
+  thumb.isPointerBlocker = false;
+  track.addControl(thumb);
+
+  const labels: TextBlock[] = [];
+  const buttons: Rectangle[] = [];
+
+  const syncVisuals = () => {
+    for (let i = 0; i < items.length; i++) {
+      const selected = items[i].value === currentValue;
+      labels[i].color = selected ? "#f2f8ff" : "rgba(190, 220, 240, 0.72)";
+      buttons[i].background = "transparent";
+    }
+  };
+
+  items.forEach((item, i) => {
+    const btn = new Rectangle(`${name}_opt_${i}`);
+    btn.width = `${itemWidth}px`;
+    btn.height = `${innerHeight}px`;
+    btn.cornerRadius = 11;
+    btn.thickness = 0;
+    btn.background = "transparent";
+    btn.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+    btn.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+    btn.left = `${i * itemWidth}px`;
+    btn.hoverCursor = "pointer";
+    btn.isPointerBlocker = true;
+
+    const lbl = new TextBlock(`${name}_lbl_${i}`, item.label);
+    lbl.fontFamily = "system-ui, sans-serif";
+    lbl.fontSize = 11.5;
+    lbl.fontWeight = "600";
+    lbl.color = item.value === currentValue ? "#f2f8ff" : "rgba(190, 220, 240, 0.72)";
+    lbl.isHitTestVisible = false;
+    btn.addControl(lbl);
+
+    btn.onPointerEnterObservable.add(() => {
+      if (item.value !== currentValue) {
+        lbl.color = "#d6ecfc";
+        btn.background = "rgba(66, 146, 220, 0.22)";
+      }
+    });
+    btn.onPointerOutObservable.add(() => {
+      if (item.value !== currentValue) {
+        lbl.color = "rgba(190, 220, 240, 0.72)";
+        btn.background = "transparent";
+      }
+    });
+    btn.onPointerUpObservable.add(() => {
+      if (item.value === currentValue) return;
+      currentValue = item.value;
+      targetLeft = i * itemWidth;
+      syncVisuals();
+      onChange(item.value);
+    });
+
+    labels.push(lbl);
+    buttons.push(btn);
+    track.addControl(btn);
+  });
+
+  return {
+    root: pill,
+    setValue(nextValue: T) {
+      if (nextValue === currentValue) return;
+      const idx = items.findIndex((item) => item.value === nextValue);
+      if (idx === -1) return;
+      currentValue = nextValue;
+      targetLeft = idx * itemWidth;
+      syncVisuals();
+    },
+    setLabels(nextLabels: readonly string[]) {
+      for (let i = 0; i < labels.length && i < nextLabels.length; i++) {
+        labels[i].text = nextLabels[i];
+      }
+    },
+    stepAnimation(dt: number) {
+      if (Math.abs(targetLeft - currentLeft) < 0.25) {
+        if (currentLeft !== targetLeft) {
+          currentLeft = targetLeft;
+          thumb.left = `${currentLeft}px`;
+        }
+        return;
+      }
+      const k = 1 - Math.exp(-16 * Math.max(0, dt));
+      currentLeft += (targetLeft - currentLeft) * k;
+      thumb.left = `${currentLeft}px`;
+    },
+  };
+}
+
+// 全屏 HUD：纯 Babylon GUI（AdvancedDynamicTexture + 控件）
 export default function Hud({ scene, allow2x }: HudProps) {
   const { t } = useTranslation();
-  const titleRef = useRef<TextBlock | null>(null);
-  const weaponRef = useRef<TextBlock | null>(null);
   const selectionHintRef = useRef<TextBlock | null>(null);
-  const speedBtnRef = useRef<Button | null>(null);
+  const cameraSliderRef = useRef<SegmentedSliderHandle<CameraViewMode> | null>(null);
+  const speedPillRef = useRef<Rectangle | null>(null);
 
   useEffect(() => {
     if (!scene) return;
     const layer = acquireGuiLayer(scene, "hud");
     const root = layer.container;
-
-    const title = makeTextBlock("hudTitle", "#b4d7f5", "600", 15, "left", "top", 22, 32, "20%", 20);
-    root.addControl(title);
-    titleRef.current = title;
-
-    const weapon = makeTextBlock("hudWeapon", "#8cb4cd", "400", 13, "right", "top", -22, 32, "55%", 20);
-    root.addControl(weapon);
-    weaponRef.current = weapon;
 
     // 右上角帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
     const fpsBlock = makeTextBlock("hudFps", "#8ce0b0", "500", 12, "right", "top", -22, 12, "120px", 18);
@@ -87,8 +328,58 @@ export default function Hud({ scene, allow2x }: HudProps) {
     let lastTick = 0;
     fpsBlock.text = `${Math.round(engine.getFps())} FPS`;
     root.addControl(fpsBlock);
-    const fpsObserver = scene.onAfterRenderObservable.add(() => {
+
+    const selectionHint = makeTextBlock("hudSelectionHint", "rgba(180,215,245,0.7)", "400", 13, "left", "bottom", 22, -18, "70%", 18);
+    root.addControl(selectionHint);
+    selectionHintRef.current = selectionHint;
+
+    // 右上角 FPS 下方的双滑块组：镜头模式 + 游戏速率
+    const controlsStack = new StackPanel("hudControls");
+    controlsStack.isVertical = false;
+    controlsStack.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+    controlsStack.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+    controlsStack.left = "-22px";
+    controlsStack.top = "36px";
+    controlsStack.height = "30px";
+    controlsStack.spacing = 8;
+    controlsStack.adaptWidthToChildren = true;
+    root.addControl(controlsStack);
+
+    const cameraSlider = createSegmentedSlider<CameraViewMode>({
+      name: "hudCamera",
+      buildIcon: buildCameraIcon,
+      items: [
+        { value: "ortho", label: t("hud.cameraOrtho") },
+        { value: "autoOverview", label: t("hud.cameraAutoOverview") },
+      ],
+      itemWidth: 68,
+      initialValue: getCameraViewMode(),
+      onChange: (mode) => setCameraViewMode(mode),
+    });
+    controlsStack.addControl(cameraSlider.root);
+    cameraSliderRef.current = cameraSlider;
+
+    const speedSlider = createSegmentedSlider<SpeedValue>({
+      name: "hudSpeed",
+      buildIcon: buildClockIcon,
+      items: SPEED_OPTIONS,
+      itemWidth: 42,
+      initialValue: normalizeSpeed(getGameSpeed()),
+      onChange: (next) => setGameSpeed(Number(next)),
+    });
+    speedSlider.root.isVisible = allow2x === true;
+    controlsStack.addControl(speedSlider.root);
+    speedPillRef.current = speedSlider.root;
+
+    let lastAnimTime = performance.now();
+    const renderObserver = scene.onAfterRenderObservable.add(() => {
       const now = performance.now();
+      const animDt = Math.min(0.05, (now - lastAnimTime) / 1000);
+      lastAnimTime = now;
+
+      cameraSlider.stepAnimation(animDt);
+      speedSlider.stepAnimation(animDt);
+
       if (now - lastTick < 300) return;
       lastTick = now;
       const fps = Math.round(engine.getFps());
@@ -98,65 +389,33 @@ export default function Hud({ scene, allow2x }: HudProps) {
       }
     });
 
-    const selectionHint = makeTextBlock("hudSelectionHint", "rgba(180,215,245,0.7)", "400", 13, "left", "bottom", 22, -18, "70%", 18);
-    root.addControl(selectionHint);
-    selectionHintRef.current = selectionHint;
-
-    // [2x] 小按钮：贴在标题（占40%宽度）后面，仅在 allow2x 为 true 时显示
-    const speedStack = new StackPanel("speedStack");
-    speedStack.isVertical = true;
-    speedStack.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
-    speedStack.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
-    speedStack.left = "16%";
-    speedStack.top = "26px";
-    root.addControl(speedStack);
-
-    const speedBtn = new Button("speedBtn");
-    speedBtn.width = "52px";
-    speedBtn.height = "26px";
-    speedBtn.color = "white";
-    speedBtn.background = "rgba(48,120,190,0.5)";
-    speedBtn.cornerRadius = 4;
-    speedBtn.thickness = 1;
-    speedBtn.isPointerBlocker = true;
-    speedBtn.isVisible = allow2x === true;
-    const speedLabel = new TextBlock("speedBtnLabel", "[2x]");
-    speedLabel.color = "white";
-    speedLabel.fontSize = 14;
-    speedLabel.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_CENTER;
-    speedLabel.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
-    speedBtn.addControl(speedLabel);
-    speedBtn.onPointerUpObservable.add(() => {
-      const next = getGameSpeed() === 1 ? 2 : 1;
-      setGameSpeed(next);
-      speedLabel.text = `[${next}x]`;
+    const unsubscribeViewMode = subscribeCameraViewMode((mode) => {
+      cameraSlider.setValue(mode);
     });
-    speedStack.addControl(speedBtn);
-    speedBtnRef.current = speedBtn;
 
     return () => {
-      scene.onAfterRenderObservable.remove(fpsObserver);
+      unsubscribeViewMode();
+      scene.onAfterRenderObservable.remove(renderObserver);
       layer.dispose();
-      titleRef.current = null;
-      weaponRef.current = null;
       selectionHintRef.current = null;
-      speedBtnRef.current = null;
+      cameraSliderRef.current = null;
+      speedPillRef.current = null;
     };
   }, [scene]);
 
-  // allow2x 变化时只更新按钮可见性，不重建整个 HUD（避免文本消失）
+  // allow2x 变化时只更新速率滑块可见性，不重建整个 HUD
   useEffect(() => {
-    if (speedBtnRef.current) {
-      speedBtnRef.current.isVisible = allow2x === true;
+    if (speedPillRef.current) {
+      speedPillRef.current.isVisible = allow2x === true;
     }
   }, [allow2x]);
 
-  // 根据状态更新文案与可见性（i18n）
+  // 语言切换时更新文案
   useEffect(() => {
-    if (!titleRef.current || !weaponRef.current) return;
-    titleRef.current.text = t("hud.title");
-    weaponRef.current.text = t("hud.weaponInfo");
     if (selectionHintRef.current) selectionHintRef.current.text = t("hud.selectionHint");
+    if (cameraSliderRef.current) {
+      cameraSliderRef.current.setLabels([t("hud.cameraOrtho"), t("hud.cameraAutoOverview")]);
+    }
   }, [t]);
 
   return null;

@@ -55,6 +55,8 @@ export interface ShipClassSpec {
   torpedoSalvoMin: number;
   /** 鱼雷单轮齐射数量上限 */
   torpedoSalvoMax: number;
+  /** 被摧毁后的下沉时长（秒，按游戏时间） */
+  sinkDuration: number;
 }
 
 /** 舰种参数表 */
@@ -75,6 +77,7 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
+    sinkDuration: 5,
   },
   // 护卫舰：舰体更大、更耐打，三门炮（舰首 / 舰体中部 / 舰尾），鱼雷数量与鱼雷艇一致
   frigate: {
@@ -94,6 +97,7 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
+    sinkDuration: 7,
   },
 };
 

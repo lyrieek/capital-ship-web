@@ -185,6 +185,32 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
     projectile.trail.push(projectile.x, projectile.y);
     if (projectile.trail.length > 24) projectile.trail.splice(0, 2);
 
+    // 只有鱼雷类武器会被岛礁挡住：鱼雷在水面航行，撞上陆地就爆炸。
+    // 主炮炮弹是曲射火力，从岛屿上方飞过，不应该被地形拦截。
+    if (projectile.kind === "torpedo" && field && field.isBlockedCircle(projectile.x, projectile.y, projectile.r)) {
+      projectile.dead = true;
+      options.onTerrainHit?.(projectile, projectile.x, projectile.y);
+      continue;
+    }
+
+    const target = findHit(projectile, targets, options.canHit);
+    if (target) {
+      projectile.dead = true;
+      options.onHit?.(projectile, target, projectile.x, projectile.y);
+      continue;
+    }
+
+    // 曲射炮弹飞到弹道终点仍未命中目标：落水溅起水花（落在陆地上则触发地形撞击）
+    if (projectile.kind === "cannon" && projectile.arc.t >= 1) {
+      projectile.dead = true;
+      if (field && field.isBlockedCircle(projectile.x, projectile.y, projectile.r)) {
+        options.onTerrainHit?.(projectile, projectile.x, projectile.y);
+      } else {
+        options.onLanded?.(projectile, projectile.x, projectile.y);
+      }
+      continue;
+    }
+
     // 飞出战场 = 落海；寿命耗尽 = 飞到射程边缘
     const splashed = projectile.x < -60 || projectile.x > worldWidth || projectile.y < -60 || projectile.y > worldHeight;
     if (projectile.life <= 0 || splashed) {
@@ -201,21 +227,6 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
       }
       projectile.dead = true;
       options.onLanded?.(projectile, projectile.x, projectile.y);
-      continue;
-    }
-
-    // 只有鱼雷类武器会被岛礁挡住：鱼雷在水面航行，撞上陆地就爆炸。
-    // 主炮炮弹是曲射火力，从岛屿上方飞过，不应该被地形拦截。
-    if (projectile.kind === "torpedo" && field && field.isBlockedCircle(projectile.x, projectile.y, projectile.r)) {
-      projectile.dead = true;
-      options.onTerrainHit?.(projectile, projectile.x, projectile.y);
-      continue;
-    }
-
-    const target = findHit(projectile, targets, options.canHit);
-    if (target) {
-      projectile.dead = true;
-      options.onHit?.(projectile, target, projectile.x, projectile.y);
       continue;
     }
 

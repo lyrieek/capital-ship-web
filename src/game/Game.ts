@@ -51,7 +51,7 @@ export function getRestrictAreas(): readonly RestrictAreaImpl[] {
   return restrictAreas;
 }
 
-// 当前倍速：1 或 2，由 [2x] 按钮切换（默认游戏已开启 2 倍速）
+// 当前倍速：1 / 1.5 / 2（默认游戏已开启 2 倍速）
 let gameSpeed = 2;
 
 export function getGameSpeed(): number {

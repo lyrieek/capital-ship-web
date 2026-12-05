@@ -1,5 +1,5 @@
 import { Camera, FreeCamera, Vector3, type Scene } from "@babylonjs/core";
-import { MIN_VIEW_H, MIN_VIEW_W } from "../game/world";
+import { MIN_VIEW_H, MIN_VIEW_W, WORLD_H, WORLD_W } from "../game/world";
 
 export interface OrthoCameraOptions {
   width: number;
@@ -44,6 +44,37 @@ export function zoomBy(factor: number): number {
   return setZoom(zoom * factor);
 }
 
+export type CameraViewMode = "ortho" | "autoOverview";
+
+const DEFAULT_OVERVIEW_PITCH_RAD = (32 * Math.PI) / 180;
+const MIN_OVERVIEW_PITCH_RAD = (8 * Math.PI) / 180;
+const MAX_OVERVIEW_PITCH_RAD = (62 * Math.PI) / 180;
+const MAX_OVERVIEW_YAW_RAD = (45 * Math.PI) / 180;
+const AUTO_OVERVIEW_FOV = 0.8;
+
+let cameraViewMode: CameraViewMode = "ortho";
+let overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
+let overviewYaw = 0;
+let lastTargetX = 0;
+let lastTargetY = 0;
+
+type CameraViewModeListener = (mode: CameraViewMode) => void;
+const viewModeListeners = new Set<CameraViewModeListener>();
+
+function clampAngle(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+function applyPerspectivePosition(camera: FreeCamera, sceneX: number, sceneY: number): void {
+  const distance = getViewHeight() / 2 / Math.tan(camera.fov / 2);
+  camera.position.set(
+    sceneX - distance * Math.sin(overviewYaw),
+    sceneY - distance * Math.sin(overviewPitch),
+    -distance * Math.cos(overviewYaw) * Math.cos(overviewPitch),
+  );
+  camera.setTarget(new Vector3(sceneX, sceneY, 0));
+}
+
 export function applyZoomToCamera(camera: FreeCamera): void {
   const w = getViewWidth();
   const h = getViewHeight();
@@ -51,6 +82,9 @@ export function applyZoomToCamera(camera: FreeCamera): void {
   camera.orthoRight = w / 2;
   camera.orthoTop = h / 2;
   camera.orthoBottom = -h / 2;
+  if (camera.mode === Camera.PERSPECTIVE_CAMERA) {
+    applyPerspectivePosition(camera, lastTargetX, lastTargetY);
+  }
 }
 
 /** 相机轻微倾斜与摆动效果（可选项，默认关闭） */
@@ -109,13 +143,73 @@ export function createOrthoCamera(scene: Scene, options: OrthoCameraOptions): Fr
   return camera;
 }
 
-/** 每帧调用：根据时间给相机施加轻微倾斜与摆动；enabled 为 false 时保持正交俯视。 */
+export function getCameraViewMode(): CameraViewMode {
+  return cameraViewMode;
+}
+
+export function setCameraViewMode(mode: CameraViewMode): void {
+  if (cameraViewMode === mode) return;
+  cameraViewMode = mode;
+  for (const listener of viewModeListeners) listener(mode);
+}
+
+export function subscribeCameraViewMode(listener: CameraViewModeListener): () => void {
+  viewModeListeners.add(listener);
+  return () => {
+    viewModeListeners.delete(listener);
+  };
+}
+
+export function adjustCameraTilt(deltaYawRad: number, deltaPitchRad: number): void {
+  overviewYaw = clampAngle(overviewYaw + deltaYawRad, -MAX_OVERVIEW_YAW_RAD, MAX_OVERVIEW_YAW_RAD);
+  overviewPitch = clampAngle(overviewPitch + deltaPitchRad, MIN_OVERVIEW_PITCH_RAD, MAX_OVERVIEW_PITCH_RAD);
+}
+
+export function resetCameraViewState(): void {
+  overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
+  overviewYaw = 0;
+  lastTargetX = 0;
+  lastTargetY = 0;
+}
+
+/** 每帧调用：在正交俯视与透视俯视之间切换，并基于焦点坐标定位相机。 */
+export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, focusY: number): void {
+  if (!camera) return;
+  const sceneX = focusX - WORLD_W / 2;
+  const sceneY = WORLD_H / 2 - focusY;
+  lastTargetX = sceneX;
+  lastTargetY = sceneY;
+
+  if (cameraViewMode === "ortho") {
+    if (camera.mode !== Camera.ORTHOGRAPHIC_CAMERA) {
+      camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
+      applyZoomToCamera(camera);
+    }
+    camera.position.set(sceneX, sceneY, -100);
+    camera.minZ = 1;
+    camera.maxZ = 200;
+    camera.setTarget(new Vector3(sceneX, sceneY, 0));
+    return;
+  }
+
+  if (camera.mode !== Camera.PERSPECTIVE_CAMERA) {
+    camera.mode = Camera.PERSPECTIVE_CAMERA;
+  }
+  camera.fov = AUTO_OVERVIEW_FOV;
+  camera.minZ = 50;
+  camera.maxZ = 6000;
+  applyPerspectivePosition(camera, sceneX, sceneY);
+}
+
+/** 每帧调用：根据时间给相机施加轻微倾斜与摆动；enabled 为 false 时保持当前镜头朝向。 */
 export function updateCameraEffect(camera: FreeCamera | null, time: number): void {
   if (!camera) return;
   const eff = cameraEffect;
   if (!eff.enabled) {
-    camera.rotation.x = 0;
-    camera.rotation.z = 0;
+    if (cameraViewMode === "ortho") {
+      camera.rotation.x = 0;
+      camera.rotation.z = 0;
+    }
     return;
   }
   const tilt = (eff.tiltAngle * Math.PI) / 180;

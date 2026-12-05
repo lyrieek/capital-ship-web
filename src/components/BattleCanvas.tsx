@@ -5,7 +5,7 @@ import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultipli
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
 import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
 import { setTerrainField } from "../terrain";
-import { getZoom, zoomBy, applyZoomToCamera } from "../babylon";
+import { adjustCameraTilt, applyZoomToCamera, getCameraViewMode, getZoom, setCameraViewMode, zoomBy } from "../babylon";
 import { bindAttackKey } from "../game/selection";
 import { W, H } from "../game/utils";
 import { MIN_VIEW_H, MIN_VIEW_W } from "../game/world";
@@ -33,6 +33,52 @@ import Model from "./Model";
 // Keyboard viewport panning: WASD and arrow keys, in world units per second.
 const PAN_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
 const PAN_SPEED = 760;
+
+function preventMiddleMouseDown(event: MouseEvent): void {
+  if (event.button === 1) event.preventDefault();
+}
+
+function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.button !== 1) return;
+    if (event.cancelable) event.preventDefault();
+    if (getCameraViewMode() === "ortho") {
+      setCameraViewMode("autoOverview");
+    }
+    dragging = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (!dragging) return;
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    adjustCameraTilt(dx * 0.005, dy * 0.005);
+  };
+  const onPointerUp = () => {
+    dragging = false;
+  };
+
+  canvas.addEventListener("mousedown", preventMiddleMouseDown);
+  canvas.addEventListener("pointerdown", onPointerDown);
+  globalThis.addEventListener("pointermove", onPointerMove);
+  globalThis.addEventListener("pointerup", onPointerUp);
+  globalThis.addEventListener("blur", onPointerUp);
+
+  return () => {
+    canvas.removeEventListener("mousedown", preventMiddleMouseDown);
+    canvas.removeEventListener("pointerdown", onPointerDown);
+    globalThis.removeEventListener("pointermove", onPointerMove);
+    globalThis.removeEventListener("pointerup", onPointerUp);
+    globalThis.removeEventListener("blur", onPointerUp);
+  };
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -138,6 +184,8 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       });
     }
 
+    const detachMiddleTilt = attachMiddleTiltControls(canvas);
+
     const pointerObserver = scene?.onPointerObservable.add((info) => {
       if (info.type === PointerEventTypes.POINTERMOVE) {
         const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
@@ -237,6 +285,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     });
 
     return () => {
+      detachMiddleTilt();
       globalThis.removeEventListener("keydown", handleKeyDown);
       globalThis.removeEventListener("keyup", handleKeyUp);
       globalThis.removeEventListener("blur", handleBlur);

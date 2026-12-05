@@ -56,8 +56,10 @@
     }
   },
   "hud": {
-    "title": "2D 海战 · 自动对战",
-    "weaponInfo": "主炮 10 伤害（曲射 · 射程 1100） · 鱼雷 30 伤害 ×3~5（射程 1600） · 规避转体 90°",
+    "speed": "游戏速率",
+    "cameraMode": "镜头模式",
+    "cameraOrtho": "正交镜头",
+    "cameraAutoOverview": "自动俯视",
     "selectionHint": "左键选择舰船 · Shift 多选 · 右键移动 · F 攻击最近敌舰（2.5 秒冷却）",
     "winnerRed": "红方胜利",
     "winnerBlue": "蓝方胜利",

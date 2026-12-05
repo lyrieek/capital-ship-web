@@ -13,7 +13,15 @@ import { getCameraFocus, resetCameraFocus, setCameraFocus, updateCameraFocus } f
 import { bindPointerInput, ShipSelection } from "./selection";
 import { issueSelectionSail } from "./movement";
 import type { RestrictAreaImpl } from "./RestrictAreaImpl";
-import { applyZoomToCamera, createBabylonScene, getViewHeight, setCameraBaseSize, updateCameraEffect } from "../babylon";
+import {
+  applyZoomToCamera,
+  createBabylonScene,
+  getViewHeight,
+  resetCameraViewState,
+  setCameraBaseSize,
+  updateCameraEffect,
+  updateCameraViewMode,
+} from "../babylon";
 import { emitWake } from "./fx";
 import { createParticleFx, type ParticleFx } from "./particle-fx";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
@@ -186,6 +194,7 @@ export function initRender(canvas: HTMLCanvasElement, areas: readonly RestrictAr
 
   // 相机视口按当前可用空间等比计算，初始对准地图中心
   resetCameraFocus();
+  resetCameraViewState();
 
   // 场景级指针状态机：选择 / 右键移动 / hover；只绑定一次，不随舰船数量增长
   unbindPointer = bindPointerInput(scene, selection, { onMove: moveSelection });
@@ -231,8 +240,11 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   for (const area of restrictAreas ?? []) area.update(dt);
   // 大地图视口：跟随选中舰队或交战双方质心；minimap 跳转后短暂保持手动视角
   updateCameraFocus(scene, game.ships, shipSelection?.list ?? [], dt);
-  // 相机轻微倾斜与摆动（可选，受 babylon/camera 模块开关控制）；放在焦点更新之后
-  updateCameraEffect(scene.activeCamera as FreeCamera | null, game.time);
+  // 镜头模式（正交 / 自动俯视）与轻微倾斜摆动；放在焦点更新之后
+  const activeCamera = scene.activeCamera as FreeCamera | null;
+  const focus = getCameraFocus();
+  updateCameraViewMode(activeCamera, focus.x, focus.y);
+  updateCameraEffect(activeCamera, game.time);
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
   const kind = getOceanKind();
   if (oceanSurface && oceanSurface.kind !== kind) oceanSurface.setKind(kind);

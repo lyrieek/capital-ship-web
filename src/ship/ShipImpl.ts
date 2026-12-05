@@ -44,9 +44,8 @@ const GUN_RETRY_DELAY = 0.4;
 // 主炮弹道检查的安全余量（像素）
 const SHELL_SAFETY_MARGIN = 18;
 
-// 舰船摧毁后的下沉时长与火焰持续时长（均按游戏时间秒计算）
-const SINK_DURATION = 5;
-const SINK_FLAME_DURATION = 3;
+// 舰船摧毁后的火焰持续比例（下沉总时长的前 80%）与黑烟间隔（按游戏时间秒计算）
+const SINK_FLAME_RATIO = 0.8;
 const SINK_SMOKE_INTERVAL = 0.1;
 // 鱼雷逐发补射前的友舰安全余量（像素）
 const TORPEDO_SAFETY_MARGIN = 24;
@@ -141,6 +140,7 @@ export class ShipImpl implements ShipMotionTarget {
   hitFlash: number;
   smokeTimer: number;
   private sinkTime = 0;
+  private readonly sinkDuration: number;
   recoil: number;
   aimAngle: number;
   aimOrder: SailOrder | null;
@@ -162,6 +162,7 @@ export class ShipImpl implements ShipMotionTarget {
     this.dir = cfg.dir ?? 1;
     this.hp = spec.maxHp;
     this.maxHp = spec.maxHp;
+    this.sinkDuration = spec.sinkDuration;
     this.len = spec.len;
     this.wid = spec.wid;
     this.light = cfg.light ?? "#ffffff";
@@ -278,14 +279,14 @@ export class ShipImpl implements ShipMotionTarget {
   }
 
   get sinking() {
-    // 是否正在下沉中（生命值归零后持续 5 秒游戏时间，直到彻底消失）
-    return this.hp <= 0 && this.sinkTime < SINK_DURATION;
+    // 是否正在下沉中（生命值归零后按舰级持续下沉，直到彻底消失）
+    return this.hp <= 0 && this.sinkTime < this.sinkDuration;
   }
 
   get sinkProgress() {
     // 下沉进度：存活时为 0，下沉期间从 0 线性推进到 1
     if (this.hp > 0) return 0;
-    return Math.min(1, this.sinkTime / SINK_DURATION);
+    return Math.min(1, this.sinkTime / this.sinkDuration);
   }
 
   findTarget() {
@@ -363,8 +364,8 @@ export class ShipImpl implements ShipMotionTarget {
   update(dt: number) {
     // 更新舰船状态（每帧调用，dt 已按游戏倍速缩放）
     if (!this.alive) {
-      if (this.sinkTime >= SINK_DURATION) return;
-      this.sinkTime = Math.min(SINK_DURATION, this.sinkTime + dt);
+      if (this.sinkTime >= this.sinkDuration) return;
+      this.sinkTime = Math.min(this.sinkDuration, this.sinkTime + dt);
       this.stopMotion();
       this.hitFlash = Math.max(0, this.hitFlash - dt * 4);
       this.recoil = Math.max(0, this.recoil - dt * 6);
@@ -372,7 +373,7 @@ export class ShipImpl implements ShipMotionTarget {
         this.turretRecoil[i] = Math.max(0, this.turretRecoil[i] - dt * 6);
       }
 
-      // 下沉过程中持续沿舰体冒更多黑烟；前 3 秒（游戏时间）还带少量橙色火焰
+      // 下沉过程中持续沿舰体冒更多黑烟；前 80% 时间（游戏时间）还带少量橙色火焰
       this.smokeTimer -= dt;
       if (this.smokeTimer <= 0) {
         const game = getGameInstance();
@@ -381,7 +382,7 @@ export class ShipImpl implements ShipMotionTarget {
           const sx = this.x + Math.cos(this.angle) * along;
           const sy = this.y + Math.sin(this.angle) * along;
           game.darkSmoke(sx, sy, 4);
-          if (this.sinkTime <= SINK_FLAME_DURATION) {
+          if (this.sinkTime <= this.sinkDuration * SINK_FLAME_RATIO) {
             const flameAlong = (Math.random() - 0.5) * this.len * 0.5;
             const fx = this.x + Math.cos(this.angle) * flameAlong;
             const fy = this.y + Math.sin(this.angle) * flameAlong;
