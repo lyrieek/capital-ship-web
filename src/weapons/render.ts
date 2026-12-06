@@ -17,7 +17,7 @@ import {
 import { createCannonTexture } from "./cannon";
 import { getWeaponSpec, type WeaponId } from "./spec";
 import { createSpriteMaterial } from "./texture";
-import { createTorpedoTexture } from "./torpedo";
+import { createTorpedoTexture, createTorpedoWakeTexture } from "./torpedo";
 import { sampleCurvePoints } from "./trajectory";
 import type { Projectile, WeaponKind } from "./types";
 
@@ -32,6 +32,15 @@ const PATH_SAMPLES = 24;
 const TRAIL_POINTS = 12;
 // 每种武器至少预留的 thin instance 数量
 const INITIAL_INSTANCE_CAPACITY = 64;
+// 鱼雷水面尾迹最大长度（世界单位）：很长、很淡的泡沫航迹
+const TORPEDO_WAKE_MAX_LENGTH = 460;
+// 鱼雷水面尾迹贴图宽度（世界单位，贴图内已做高斯收边）
+const TORPEDO_WAKE_WIDTH = 16;
+// 尾迹前端相对鱼雷中心的后移比例（贴紧雷尾）
+const TORPEDO_WAKE_TAIL_OFFSET_RATIO = 0.42;
+// 鱼雷命中或撞岸消失后，残留尾迹从尾部向前端缩短消散的总时长（按最大长度计，秒）
+const TORPEDO_WAKE_DISSIPATE_TIME = 2.2;
+const TORPEDO_WAKE_SHRINK_SPEED = TORPEDO_WAKE_MAX_LENGTH / TORPEDO_WAKE_DISSIPATE_TIME;
 
 /** 武器渲染参数 */
 export interface WeaponRenderOptions {
@@ -52,11 +61,13 @@ export interface WeaponRenderOptions {
 /** 武器渲染句柄 */
 export interface WeaponRender {
   /** 同步所有弹药的可视状态 */
-  sync(projectiles: Projectile[]): void;
+  sync(projectiles: Projectile[], dt?: number): void;
   /** 开关弹道预览 */
   setShowPaths(visible: boolean): void;
   /** 开关尾迹 */
   setShowTrails(visible: boolean): void;
+  /** 清空残留的淡出尾迹（重开对局或清空战场时调用） */
+  clear(): void;
   /** 释放资源 */
   dispose(): void;
 }
@@ -78,6 +89,173 @@ interface ThinBatch {
   /** 逐实例 RGBA：未命中淡出时同时压暗颜色和透明度 */
   colorBuffer: Float32Array;
   capacity: number;
+}
+
+/** 鱼雷尾迹快照：记录前端位置与方向，消失时从尾部向前端逐步缩短至 0 */
+interface TorpedoWakeSnapshot {
+  headX: number;
+  headY: number;
+  ux: number;
+  uy: number;
+  length: number;
+  angle: number;
+  alpha: number;
+}
+
+interface TorpedoWakeLayer {
+  sync(projectiles: Projectile[], dt: number): void;
+  clear(): void;
+  dispose(): void;
+}
+
+function resizeThinBatch(batch: ThinBatch, needed: number): void {
+  if (needed <= batch.capacity) return;
+  const capacity = Math.max(needed, batch.capacity * 2);
+  const buffer = new Float32Array(capacity * 16);
+  batch.mesh.thinInstanceSetBuffer("matrix", buffer, 16, false);
+  const colorBuffer = new Float32Array(capacity * 4);
+  colorBuffer.fill(1);
+  batch.mesh.thinInstanceSetBuffer("instanceColor", colorBuffer, 4, false);
+  batch.buffer = buffer;
+  batch.colorBuffer = colorBuffer;
+  batch.capacity = capacity;
+}
+
+/**
+ * 鱼雷专属水面尾迹层（ThinInstance 单批次合批）：
+ * 紧跟每发鱼雷拉出一条很长很淡的白色泡沫航迹；命中或撞岸后留在原位缓慢消散。
+ */
+function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
+  const texture = createTorpedoWakeTexture(context.scene);
+  const material = createSpriteMaterial("torpedoWakeMaterial", texture, context.scene);
+  const mesh = MeshBuilder.CreatePlane("torpedoWakeBatch", { width: 1, height: 1 }, context.scene);
+  mesh.material = material;
+  // 与船尾迹同层：压在海面之上、舰体与鱼雷弹体之下，不遮挡舰船
+  mesh.renderingGroupId = Math.max(0, context.renderingGroupId - 1);
+  mesh.alphaIndex = 0;
+  mesh.isPickable = false;
+  mesh.alwaysSelectAsActiveMesh = true;
+
+  const buffer = new Float32Array(INITIAL_INSTANCE_CAPACITY * 16);
+  mesh.thinInstanceSetBuffer("matrix", buffer, 16, false);
+  const colorBuffer = new Float32Array(INITIAL_INSTANCE_CAPACITY * 4);
+  colorBuffer.fill(1);
+  mesh.thinInstanceSetBuffer("instanceColor", colorBuffer, 4, false);
+  mesh.thinInstanceCount = 0;
+
+  const batch: ThinBatch = { mesh, buffer, colorBuffer, capacity: INITIAL_INSTANCE_CAPACITY };
+  const activeWakes = new Map<Projectile, TorpedoWakeSnapshot>();
+  const fadingWakes: TorpedoWakeSnapshot[] = [];
+
+  const tmpPosition = new Vector3();
+  const tmpScale = new Vector3();
+  const tmpRotation = new Quaternion();
+  const tmpMatrix = new Matrix();
+
+  function writeWake(index: number, wake: TorpedoWakeSnapshot): void {
+    const cx = wake.headX - wake.ux * (wake.length * 0.5);
+    const cy = wake.headY - wake.uy * (wake.length * 0.5);
+    tmpPosition.set(cx - context.worldWidth / 2, context.worldHeight / 2 - cy, 0);
+    tmpScale.set(wake.length, TORPEDO_WAKE_WIDTH, 1);
+    Quaternion.RotationYawPitchRollToRef(0, 0, wake.angle, tmpRotation);
+    Matrix.ComposeToRef(tmpScale, tmpRotation, tmpPosition, tmpMatrix);
+    tmpMatrix.copyToArray(batch.buffer, index * 16);
+
+    // 长度缩到最后极短一段时同步压低透明度，避免最后几像素突然跳没
+    const endFade = Math.min(1, wake.length / 28);
+    const alpha = Math.max(0, Math.min(1, wake.alpha * endFade));
+    const offset = index * 4;
+    batch.colorBuffer[offset] = 1;
+    batch.colorBuffer[offset + 1] = 1;
+    batch.colorBuffer[offset + 2] = 1;
+    batch.colorBuffer[offset + 3] = alpha;
+  }
+
+  function sync(projectiles: Projectile[], dt: number): void {
+    const seen = new Set<Projectile>();
+    const liveWakes: TorpedoWakeSnapshot[] = [];
+
+    for (const projectile of projectiles) {
+      if (projectile.kind !== "torpedo") continue;
+      seen.add(projectile);
+
+      const speed = Math.hypot(projectile.vx, projectile.vy);
+      if (speed <= 1e-4) continue;
+      const traveled = Math.hypot(projectile.x - projectile.arc.curve.x0, projectile.y - projectile.arc.curve.y0);
+      const fade = projectile.fade ?? 1;
+      // 射程耗尽淡出时，尾迹长度随 fade 从尾部向雷尾缩短，而不是整条一起淡没
+      const length = Math.min(TORPEDO_WAKE_MAX_LENGTH, traveled) * fade;
+      if (length <= 1) continue;
+
+      const ux = projectile.vx / speed;
+      const uy = projectile.vy / speed;
+      const tailOffset = getWeaponSpec(projectile.type).spriteWidth * TORPEDO_WAKE_TAIL_OFFSET_RATIO;
+      const snapshot: TorpedoWakeSnapshot = {
+        headX: projectile.x - ux * tailOffset,
+        headY: projectile.y - uy * tailOffset,
+        ux,
+        uy,
+        length,
+        angle: -Math.atan2(projectile.vy, projectile.vx),
+        alpha: Math.min(1, fade * 1.5),
+      };
+      activeWakes.set(projectile, snapshot);
+      liveWakes.push(snapshot);
+    }
+
+    // 本帧刚消失的鱼雷（命中目标 / 撞岸）：把最后一条尾迹转入原地从后往前缩短消散
+    for (const [projectile, snapshot] of activeWakes) {
+      if (seen.has(projectile)) continue;
+      activeWakes.delete(projectile);
+      if (snapshot.alpha > 0.02 && snapshot.length > 2) fadingWakes.push(snapshot);
+    }
+
+    const shrinkStep = dt > 0 ? TORPEDO_WAKE_SHRINK_SPEED * dt : 0;
+    let writeIdx = 0;
+    for (const wake of fadingWakes) {
+      wake.length -= shrinkStep;
+      if (wake.length > 1) {
+        fadingWakes[writeIdx] = wake;
+        writeIdx++;
+      }
+    }
+    fadingWakes.length = writeIdx;
+
+    const total = liveWakes.length + fadingWakes.length;
+    if (total === 0) {
+      batch.mesh.thinInstanceCount = 0;
+      return;
+    }
+
+    resizeThinBatch(batch, total);
+    let idx = 0;
+    for (const wake of liveWakes) {
+      writeWake(idx, wake);
+      idx++;
+    }
+    for (const wake of fadingWakes) {
+      writeWake(idx, wake);
+      idx++;
+    }
+    batch.mesh.thinInstanceCount = total;
+    batch.mesh.thinInstanceBufferUpdated("matrix");
+    batch.mesh.thinInstanceBufferUpdated("instanceColor");
+  }
+
+  function clear(): void {
+    activeWakes.clear();
+    fadingWakes.length = 0;
+    batch.mesh.thinInstanceCount = 0;
+  }
+
+  function dispose(): void {
+    clear();
+    mesh.dispose();
+    material.dispose();
+    texture.dispose();
+  }
+
+  return { sync, clear, dispose };
 }
 
 function createPooledLine(name: string, pointCount: number, colorHex: string, context: RenderContext): PooledLine {
@@ -179,6 +357,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   const batches = new Map<WeaponId, ThinBatch>();
   const pathPool: PooledLine[] = [];
   const trailPool: PooledLine[] = [];
+  const torpedoWakes = createTorpedoWakeLayer(context);
 
   // 合批时复用的临时对象，避免每发弹药分配 Matrix / Vector3
   const tmpPosition = new Vector3();
@@ -257,7 +436,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     batch.colorBuffer[colorOffset + 3] = fade;
   }
 
-  function sync(projectiles: Projectile[]): void {
+  function sync(projectiles: Projectile[], dt = 1 / 60): void {
     // 不写死具体型号：新增型号时这里会自动按 projectile.type 建批次
     const counts = new Map<WeaponId, number>();
     for (const projectile of projectiles) counts.set(projectile.type, (counts.get(projectile.type) ?? 0) + 1);
@@ -287,11 +466,18 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
       }
     }
 
+    torpedoWakes.sync(projectiles, dt);
+
     for (; pathIndex < pathPool.length; pathIndex++) pathPool[pathIndex].mesh.setEnabled(false);
     for (; trailIndex < trailPool.length; trailIndex++) trailPool[trailIndex].mesh.setEnabled(false);
   }
 
+  function clear(): void {
+    torpedoWakes.clear();
+  }
+
   function dispose(): void {
+    torpedoWakes.dispose();
     for (const batch of batches.values()) batch.mesh.dispose();
     batches.clear();
     for (const line of pathPool) line.mesh.dispose();
@@ -312,6 +498,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     setShowTrails(visible: boolean) {
       showTrails = visible;
     },
+    clear,
     dispose,
   };
 }

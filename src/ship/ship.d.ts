@@ -174,6 +174,8 @@ export interface Ship extends ShipConfig {
   readonly vy: number;
   // 主炮冷却时间
   gunCD: number;
+  // 各门炮塔的独立装填冷却（秒）
+  readonly turretCDs: readonly number[];
   // 主炮射界模式：all-全部炮塔；aftOnly-只允许舰尾炮塔开火（鱼雷艇后撤时）
   gunMode: "all" | "aftOnly";
   // 鱼雷冷却时间

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import {
   getCameraViewMode,
   getMsaaEnabled,
+  getShipCameraTarget,
   setCameraViewMode,
   setMsaaEnabled,
   subscribeCameraViewMode,
@@ -13,6 +14,8 @@ import {
 } from "../babylon";
 import { getGameSpeed, setGameSpeed } from "../game/Game";
 import { acquireGuiLayer } from "../babylon/gui";
+import { createShipViewHud, type ShipViewHud } from "../ship/view-hud";
+import type { Ship } from "../ship/ship";
 
 export interface HudProps {
   scene: Scene | null;
@@ -411,6 +414,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
   const selectionHintRef = useRef<TextBlock | null>(null);
   const cameraSliderRef = useRef<SegmentedSliderHandle<CameraViewMode> | null>(null);
   const speedPillRef = useRef<Rectangle | null>(null);
+  const shipViewHudRef = useRef<ShipViewHud | null>(null);
 
   useEffect(() => {
     if (!scene) return;
@@ -428,6 +432,11 @@ export default function Hud({ scene, allow2x }: HudProps) {
     const selectionHint = makeTextBlock("hudSelectionHint", "rgba(180,215,245,0.7)", "400", 13, "left", "bottom", 22, -18, "70%", 18);
     root.addControl(selectionHint);
     selectionHintRef.current = selectionHint;
+
+    // E 模式左下角舰船状态面板（血量 / 状态文本 / 航速 / 主炮冷却）
+    const shipViewHud = createShipViewHud();
+    root.addControl(shipViewHud.root);
+    shipViewHudRef.current = shipViewHud;
 
     // 右上角 FPS 下方的控制栏：MSAA 开关 + 镜头模式 + 游戏速率
     const controlsStack = new StackPanel("hudControls");
@@ -476,6 +485,8 @@ export default function Hud({ scene, allow2x }: HudProps) {
     speedPillRef.current = speedSlider.root;
 
     let lastAnimTime = performance.now();
+    let lastShipHudTick = 0;
+    let lastShipTarget: unknown = null;
     const renderObserver = scene.onAfterRenderObservable.add(() => {
       const now = performance.now();
       const animDt = Math.min(0.05, (now - lastAnimTime) / 1000);
@@ -483,6 +494,13 @@ export default function Hud({ scene, allow2x }: HudProps) {
 
       cameraSlider.stepAnimation(animDt);
       speedSlider.stepAnimation(animDt);
+
+      const shipTarget = getShipCameraTarget();
+      if (shipTarget !== lastShipTarget || (shipTarget !== null && now - lastShipHudTick >= 100)) {
+        lastShipTarget = shipTarget;
+        lastShipHudTick = now;
+        shipViewHud.sync((shipTarget as Ship | null) ?? null);
+      }
 
       if (now - lastTick < 300) return;
       lastTick = now;
@@ -508,6 +526,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
       selectionHintRef.current = null;
       cameraSliderRef.current = null;
       speedPillRef.current = null;
+      shipViewHudRef.current = null;
     };
   }, [scene]);
 
@@ -523,6 +542,10 @@ export default function Hud({ scene, allow2x }: HudProps) {
     if (selectionHintRef.current) selectionHintRef.current.text = t("hud.selectionHint");
     if (cameraSliderRef.current) {
       cameraSliderRef.current.setLabels([t("hud.cameraOrtho"), t("hud.cameraAutoOverview")]);
+    }
+    if (shipViewHudRef.current) {
+      shipViewHudRef.current.refreshLabels();
+      shipViewHudRef.current.sync((getShipCameraTarget() as Ship | null) ?? null);
     }
   }, [t]);
 

@@ -122,7 +122,7 @@ export class ShipImpl implements ShipMotionTarget {
   turretRecoil: number[];
   turretAngles: number[];
   // 各门炮塔的独立装填冷却（秒）
-  private turretCDs: number[];
+  turretCDs: number[];
   hitFlash: number;
   smokeTimer: number;
   private sinkTime = 0;

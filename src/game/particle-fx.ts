@@ -237,24 +237,24 @@ interface WakeFx {
 // needAlphaBlending=true、disableDepthWrite=true、backFaceCulling=false，
 // 与海面融合、不写深度、不遮挡其他物体。
 function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: number, getDt: () => number, halfW: number, halfH: number): WakeFx {
-  // 粒子池容量：独立于爆炸/水花。按新发射频率（14 船满编约 400 余颗）512 足够，
-  // 顺带减少每帧整块顶点缓冲的上传量。
-  const WAKE_CAPACITY = 512;
-  // 单粒子生命范围（秒）：越长尾迹越持久、拖得越长
-  const WAKE_LIFE_MIN = 1.5;
-  const WAKE_LIFE_MAX = 2.5;
+  // 粒子池容量：独立于爆炸/水花。提高到 768 避免多船混战时新发射的船尾粒子被挤掉
+  const WAKE_CAPACITY = 768;
+  // 单粒子生命范围（秒）：收窄随机区间，保证更早发射的尾端粒子先消失、晚发射的船尾粒子后消失，
+  // 停船或沉船时整条尾迹会从后往前逐步缩短直至消失，而不是整条同时淡没
+  const WAKE_LIFE_MIN = 1.7;
+  const WAKE_LIFE_MAX = 1.9;
   // 单粒子基础透明度范围：越低越透明，与海面融合；整体偏淡，末尾随 life 归零更淡
   const WAKE_ALPHA_MIN = 0.12;
   const WAKE_ALPHA_MAX = 0.22;
   // 单粒子尺寸范围（世界单位）：随 life 线性缩小至 0，尾巴末端更细更淡
   const WAKE_SIZE_MIN = 12;
   const WAKE_SIZE_MAX = 22;
-  // 阻尼系数：让尾迹粒子缓慢漂移而非直线僵硬
-  const WAKE_DRAG = 0.25;
+  // 阻尼系数：让尾迹粒子很快稳定在经过的水面上，停船时不会整段继续往后飘散
+  const WAKE_DRAG = 0.9;
   // 船尾反方向两侧的微分散角度：避免死板直线，呈抽象淡带
-  const WAKE_SPREAD = (26 * Math.PI) / 180;
-  // 尾迹相对船的向后漂移比例：speed 越高，拖得越长；调大拉长尾迹
-  const WAKE_BACK_RATIO = 0.5;
+  const WAKE_SPREAD = (22 * Math.PI) / 180;
+  // 尾迹相对船的向后初速比例：轻微向后推开即可，主要由船体航迹自然拉出长度
+  const WAKE_BACK_RATIO = 0.14;
   // 发射点沿船宽方向的随机偏移（世界单位）：让尾迹呈一条有宽度的泡沫带
   const WAKE_SIDE_SPREAD = 6;
 

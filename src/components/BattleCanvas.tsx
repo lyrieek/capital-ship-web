@@ -8,6 +8,7 @@ import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "
 import { setTerrainField } from "../terrain";
 import {
   adjustCameraTilt,
+  adjustShipCameraDistance,
   applyZoomToCamera,
   getCameraViewMode,
   getMsaaEnabled,
@@ -16,6 +17,7 @@ import {
   setCameraViewMode,
   setShipCameraTarget,
   subscribeMsaaEnabled,
+  toggleShipCameraHeadingMode,
   zoomBy,
 } from "../babylon";
 import { bindAttackKey } from "../game/selection";
@@ -36,7 +38,7 @@ import {
   type FleetTeam,
 } from "../game/fleet";
 import { shipManager } from "../ship/ship-manager";
-import type { ShipBattleRecord } from "../game/BattleRecord";
+import type { HpTimelineSnapshot, ShipBattleRecord } from "../game/BattleRecord";
 import Hud from "./Hud";
 import MapSelect from "./MapSelect";
 import BattleResult from "./BattleResult";
@@ -98,15 +100,100 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
 }
 
+function handleShipCameraToggle(event: KeyboardEvent, panKeys: Set<string>): void {
+  if (getShipCameraTarget()) {
+    event.preventDefault();
+    setShipCameraTarget(null);
+    setCameraViewMode("autoOverview");
+    return;
+  }
+  const activeSelection = getShipSelection();
+  const selected = activeSelection?.list ?? [];
+  if (selected.length === 1 && selected[0].alive) {
+    event.preventDefault();
+    setShipCameraTarget(selected[0]);
+    activeSelection?.clear();
+    activeSelection?.setHovered(null);
+    panKeys.clear();
+  }
+}
+
+function handleSelectTeamAll(event: KeyboardEvent): void {
+  if (getShipCameraTarget()) return;
+  const activeSelection = getShipSelection();
+  const selected = activeSelection?.list ?? [];
+  if (selected.length !== 1 || !selected[0].alive) return;
+  const game = getGameInstance();
+  if (!game) return;
+  event.preventDefault();
+  const { team } = selected[0];
+  activeSelection?.selectMany(game.ships.filter((ship) => ship.alive && ship.team === team));
+}
+
+function attachKeyboardControls(panKeys: Set<string>): () => void {
+  const handleKeyDown = (event: KeyboardEvent) => {
+    const key = event.key.toLowerCase();
+    if (isEditableTarget(event.target)) return;
+    // Don't swallow browser shortcuts like Ctrl+D / Cmd+W.
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (!event.repeat && !isUiBlocking()) {
+      if (key === "e") {
+        handleShipCameraToggle(event, panKeys);
+        return;
+      }
+      if (key === "escape") {
+        if (getShipCameraTarget()) {
+          event.preventDefault();
+          setShipCameraTarget(null);
+          setCameraViewMode("autoOverview");
+        }
+        return;
+      }
+      if (key === "v") {
+        if (getShipCameraTarget()) {
+          event.preventDefault();
+          toggleShipCameraHeadingMode();
+        }
+        return;
+      }
+      if (key === "f2") {
+        handleSelectTeamAll(event);
+        return;
+      }
+    }
+
+    if (getShipCameraTarget() || !PAN_KEYS.has(key)) return;
+    event.preventDefault();
+    panKeys.add(key);
+  };
+  const handleKeyUp = (event: KeyboardEvent) => {
+    panKeys.delete(event.key.toLowerCase());
+  };
+  const handleBlur = () => panKeys.clear();
+
+  globalThis.addEventListener("keydown", handleKeyDown);
+  globalThis.addEventListener("keyup", handleKeyUp);
+  globalThis.addEventListener("blur", handleBlur);
+
+  return () => {
+    globalThis.removeEventListener("keydown", handleKeyDown);
+    globalThis.removeEventListener("keyup", handleKeyUp);
+    globalThis.removeEventListener("blur", handleBlur);
+    panKeys.clear();
+  };
+}
+
 interface BattleStageProps {
   map: GameMap;
   fleets: FleetShips;
+  onRematch: () => void;
   onChangeMap: () => void;
 }
 
-// 一场战斗：创建 Babylon 场景、驱动主循环，并在结束时提供返回选图的入口。
+// 一场战斗：创建 Babylon 场景、驱动主循环，并在结束时提供再来一局与回港的入口。
 // oxlint-disable-next-line max-lines-per-function
-function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
+function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<Scene | null>(null);
@@ -119,6 +206,8 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
   // 否则只要对局实例被清空或重建，面板就会变成空表 / 已显示的记录又消失。
   const [results, setResults] = useState<ShipBattleRecord[]>([]);
   const resultsRef = useRef<ShipBattleRecord[]>([]);
+  const [hpTimeline, setHpTimeline] = useState<HpTimelineSnapshot | null>(null);
+  const hpTimelineRef = useRef<HpTimelineSnapshot | null>(null);
   const [restrictError, setRestrictError] = useState<string | null>(null);
   const [showRestrictError, setShowRestrictError] = useState(false);
   // Refs keep the render loop's closure from going stale.
@@ -174,9 +263,11 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     gameOverRef.current = false;
     winnerTeamRef.current = null;
     resultsRef.current = [];
+    hpTimelineRef.current = null;
     setGameOver(false);
     setWinnerTeam(null);
     setResults([]);
+    setHpTimeline(null);
 
     // 地图决定地形摆位与限制区；initializeGame 必须在 initRender 之前完成。
     initializeGame(map, fleets);
@@ -208,6 +299,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     const selection = getShipSelection();
     if (nextScene && selection) {
       bindAttackKey(nextScene, () => {
+        if (getShipCameraTarget()) return;
         const game = getGameInstance();
         if (!game) return;
         const aim = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY) ?? mouseRef.current;
@@ -225,8 +317,13 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
         return;
       }
       if (info.type === PointerEventTypes.POINTERWHEEL) {
+        if (isUiBlocking()) return;
         const event = info.event as WheelEvent;
         if (event.cancelable) event.preventDefault();
+        if (getShipCameraTarget()) {
+          adjustShipCameraDistance(Math.exp(event.deltaY * 0.001));
+          return;
+        }
         const before = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY);
         if (!before) return;
 
@@ -245,44 +342,9 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       }
     });
 
-    // WASD / arrow keys: hold to pan the camera viewport.
+    // WASD / arrow keys + E / Esc / V camera shortcuts.
     const panKeys = panKeysRef.current;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase();
-      if (isEditableTarget(event.target)) return;
-      // Don't swallow browser shortcuts like Ctrl+D / Cmd+W.
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-
-      if (key === "e" && !event.repeat && !isUiBlocking()) {
-        const selected = getShipSelection()?.list ?? [];
-        const currentTarget = getShipCameraTarget();
-        if (selected.length === 1 && selected[0].alive) {
-          event.preventDefault();
-          if (currentTarget === selected[0]) {
-            setShipCameraTarget(null);
-            setCameraViewMode("autoOverview");
-          } else {
-            setShipCameraTarget(selected[0]);
-          }
-        } else if (currentTarget) {
-          event.preventDefault();
-          setShipCameraTarget(null);
-          setCameraViewMode("autoOverview");
-        }
-        return;
-      }
-
-      if (!PAN_KEYS.has(key)) return;
-      event.preventDefault();
-      panKeys.add(key);
-    };
-    const handleKeyUp = (event: KeyboardEvent) => {
-      panKeys.delete(event.key.toLowerCase());
-    };
-    const handleBlur = () => panKeys.clear();
-    globalThis.addEventListener("keydown", handleKeyDown);
-    globalThis.addEventListener("keyup", handleKeyUp);
-    globalThis.addEventListener("blur", handleBlur);
+    const detachKeyboard = attachKeyboardControls(panKeys);
 
     let last = performance.now();
     engine.runRenderLoop(() => {
@@ -306,12 +368,14 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       recordSimSample(performance.now() - simStart);
 
       // Keyboard panning uses real time and is not affected by 2x game speed.
-      const dx = (panKeys.has("d") || panKeys.has("arrowright") ? 1 : 0) - (panKeys.has("a") || panKeys.has("arrowleft") ? 1 : 0);
-      const dy = (panKeys.has("s") || panKeys.has("arrowdown") ? 1 : 0) - (panKeys.has("w") || panKeys.has("arrowup") ? 1 : 0);
-      if (dx !== 0 || dy !== 0) {
-        const length = Math.hypot(dx, dy);
-        const step = (PAN_SPEED * rawDt) / length;
-        panCameraBy(dx * step, dy * step);
+      if (!getShipCameraTarget()) {
+        const dx = (panKeys.has("d") || panKeys.has("arrowright") ? 1 : 0) - (panKeys.has("a") || panKeys.has("arrowleft") ? 1 : 0);
+        const dy = (panKeys.has("s") || panKeys.has("arrowdown") ? 1 : 0) - (panKeys.has("w") || panKeys.has("arrowup") ? 1 : 0);
+        if (dx !== 0 || dy !== 0) {
+          const length = Math.hypot(dx, dy);
+          const step = (PAN_SPEED * rawDt) / length;
+          panCameraBy(dx * step, dy * step);
+        }
       }
 
       renderGame(game, dt);
@@ -333,8 +397,11 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
         // 后续即使 gameInstance 被清理 / 重建，也不会把已显示的记录清空。
         if (game.over && resultsRef.current.length === 0) {
           const snapshot = game.record.getResults();
+          const timeline = game.record.getHpTimeline();
           resultsRef.current = snapshot;
+          hpTimelineRef.current = timeline;
           setResults(snapshot);
+          setHpTimeline(timeline);
         }
         setGameOver(game.over);
         setWinnerTeam(game.winnerTeam);
@@ -343,10 +410,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
 
     return () => {
       detachMiddleTilt();
-      globalThis.removeEventListener("keydown", handleKeyDown);
-      globalThis.removeEventListener("keyup", handleKeyUp);
-      globalThis.removeEventListener("blur", handleBlur);
-      panKeys.clear();
+      detachKeyboard();
       if (pointerObserver && nextScene) nextScene.onPointerObservable.remove(pointerObserver);
       engine.stopRenderLoop();
       disposeRender();
@@ -383,7 +447,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
           onContextMenu={(event) => event.preventDefault()}
         />
         {scene ? <Hud key={sceneVersion} scene={scene} allow2x={true} /> : null}
-        <Minimap />
+        <Minimap dimmed={gameOver} />
         <BattleResult
           scene={scene}
           open={gameOver}
@@ -392,6 +456,8 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
           subtitle={subtitle}
           winnerTeam={winnerTeam}
           results={results}
+          hpTimeline={hpTimeline}
+          onRematch={onRematch}
           onRestart={handleRestart}
         />
         <Model
@@ -431,6 +497,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
 // 舰队选择放在这一层，战斗结束返回选图时仍保留上一次的编队。
 export default function BattleCanvas() {
   const [battle, setBattle] = useState<{ map: GameMap; fleets: FleetShips } | null>(null);
+  const [rematchSeq, setRematchSeq] = useState(0);
   const [ships] = useState(() => shipManager.export());
   const [fleetScale, setFleetScale] = useState<FleetScale>(DEFAULT_FLEET_SCALE);
   const fleetSize = getFleetSize(fleetScale);
@@ -479,5 +546,13 @@ export default function BattleCanvas() {
     );
   }
 
-  return <BattleStage key={battle.map.id} map={battle.map} fleets={battle.fleets} onChangeMap={() => setBattle(null)} />;
+  return (
+    <BattleStage
+      key={`${battle.map.id}-${rematchSeq}`}
+      map={battle.map}
+      fleets={battle.fleets}
+      onRematch={() => setRematchSeq((seq) => seq + 1)}
+      onChangeMap={() => setBattle(null)}
+    />
+  );
 }

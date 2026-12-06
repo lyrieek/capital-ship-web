@@ -68,7 +68,10 @@
     "restartButton": "Restart"
   },
   "battleRecord": {
+    "reportBadge": "BATTLE REPORT",
     "mapInfo": "Map: {{name}}",
+    "duration": "Duration {{time}}",
+    "fleetSummary": "Red {{redAlive}}/{{redTotal}} · Blue {{blueAlive}}/{{blueTotal}}",
     "team": "Team",
     "ship": "Ship",
     "survival": "Survival",
@@ -77,7 +80,32 @@
     "score": "Score",
     "deathReason": "Cause of Death",
     "alive": "Survived",
-    "restart": "Restart",
+    "rematch": "Rematch",
+    "returnToPort": "Return to Port",
+    "restart": "Return to Port",
+    "scoreDetailTitle": "Score Breakdown",
+    "scoreTotal": "Total",
+    "hpChartTitle": "Fleet HP Over Time",
+    "hpChartRed": "Red HP",
+    "hpChartBlue": "Blue HP",
+    "hpChartSunk": "Ship Sunk",
+    "hpChartSunkEvent": "Sunk: {{ship}}",
+    "scoreItems": {
+      "base": "Base score",
+      "shellHitsDealt": "Shell hits ×{{count}}",
+      "torpHitsDealt": "Torpedo hits ×{{count}}",
+      "kills": "Kills ×{{count}}",
+      "damageDealt": "Damage dealt ({{count}})",
+      "survivalTime": "Survival ({{count}}s)",
+      "aliveBonus": "Survived battle",
+      "winBonus": "Team victory",
+      "shellHitsTaken": "Shell hits taken ×{{count}}",
+      "torpHitsTaken": "Torpedo hits taken ×{{count}}",
+      "damageTaken": "Damage taken ({{count}})",
+      "deathPenalty": "Ship sunk",
+      "lowSpeedDeath": "Low-speed sinking",
+      "friendlyFire": "Friendly fire ×{{count}}"
+    },
     "teams": {
       "red": "Red",
       "blue": "Blue"
@@ -234,7 +262,14 @@
       "engage": "Broadside",
       "approach": "Approach",
       "loop": "Loop",
-      "search": "Search"
+      "search": "Search",
+      "manual": "Manual"
+    },
+    "panel": {
+      "hp": "HP",
+      "speed": "Speed",
+      "gunCd": "Gun CD",
+      "ready": "Ready"
     }
   },
   "ships": {

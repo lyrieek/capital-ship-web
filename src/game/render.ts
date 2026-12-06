@@ -1,8 +1,16 @@
 // Babylon.js 渲染层：把 2D 海战状态同步到「正交俯视」场景
 // 相机固定在 -Z 方向俯视 XY 平面，世界单位与游戏像素坐标一一对应。
 // 舰船仍是独立 Mesh；炮弹已用 thin instance 合批，粒子用 SolidParticleSystem。
-import type { Engine, FreeCamera, Scene } from "@babylonjs/core";
-import { createOceanSurface, getOceanKind, type OceanSurface } from "../expanse";
+import { Camera, type Engine, type FreeCamera, type Scene } from "@babylonjs/core";
+import {
+  createOceanSurface,
+  createSkyDome,
+  DEFAULT_SUN_AZIMUTH,
+  DEFAULT_SUN_ELEVATION,
+  getOceanKind,
+  type OceanSurface,
+  type SkyDome,
+} from "../expanse";
 import { createWeaponRender, type WeaponRender } from "../weapons";
 import { createTerrainRender, getTerrainField, type TerrainRender } from "../terrain";
 import { attachPerfScene, detachPerfScene, recordRenderBreakdown, recordSceneStats } from "./perf";
@@ -54,6 +62,8 @@ let scene: Scene | null = null;
 let particleFx: ParticleFx | null = null;
 // 海面（海浪贴图 + 材质 + 平面），具体绘制在 src/expanse/ocean.ts
 let oceanSurface: OceanSurface | null = null;
+// 天空穹顶（透视 / 舰船视角下显示天蓝、太阳与云层，正交俯视下自动关闭）
+let skyDome: SkyDome | null = null;
 // 地物（岛屿 / 礁石 / 建筑），具体实现见 src/terrain
 let terrainRender: TerrainRender | null = null;
 // 舰船头顶 HUD：单个全屏 Babylon GUI 层，所有舰船共用
@@ -70,9 +80,10 @@ export function getShipSelection(): ShipSelection | null {
   return shipSelection;
 }
 
-/** 重开一局时清空仍在飞的粒子 */
+/** 重开一局时清空仍在飞的粒子与残留鱼雷尾迹 */
 export function clearParticles(): void {
   particleFx?.clear();
+  weaponRender?.clear();
 }
 
 // 右键：让当前选中的舰船驶向落点
@@ -92,9 +103,17 @@ export function getRestrictError(): string | null {
 }
 
 function createWater() {
+  const kind = getOceanKind();
+  skyDome = createSkyDome({
+    scene: scene!,
+    kind,
+    azimuthDeg: DEFAULT_SUN_AZIMUTH,
+    elevationDeg: DEFAULT_SUN_ELEVATION,
+    renderingGroupId: RG_WATER,
+  });
   oceanSurface = createOceanSurface({
     scene: scene!,
-    kind: getOceanKind(),
+    kind,
     worldWidth: W,
     worldHeight: H,
     viewHeight: getViewHeight(),
@@ -104,6 +123,7 @@ function createWater() {
     segmentsY: 36,
     renderingGroupId: RG_WATER,
   });
+  oceanSurface.setLight(DEFAULT_SUN_AZIMUTH, DEFAULT_SUN_ELEVATION);
 }
 
 function createTerrain() {
@@ -121,6 +141,7 @@ function syncShips(game: GameState) {
 
   // 死亡或重开后被替换的舰船不再保留在选择列表里
   shipSelection?.retain(game.ships);
+  const followedShip = getShipCameraTarget();
 
   const seen = new Set<Ship>();
   for (const ship of game.ships) {
@@ -145,6 +166,8 @@ function syncShips(game: GameState) {
     const selected = shipSelection?.has(ship) ?? false;
     const pinStateBubble = (selected && shipSelection?.count === 1) || (shipSelection?.isHovered(ship) ?? false);
     syncShipVisual(ship, visual, selected, scene!, pinStateBubble);
+    // 舰船视角下隐藏当前跟随舰船自身的头顶 HUD，避免贴近镜头遮挡视野
+    if (ship === followedShip) visual.hud.setVisible(false);
   }
 
   for (const [ship, visual] of shipVisuals) {
@@ -167,6 +190,8 @@ export function disposeRender() {
   shipHudLayer = null;
   oceanSurface?.dispose();
   oceanSurface = null;
+  skyDome?.dispose();
+  skyDome = null;
   terrainRender?.dispose();
   terrainRender = null;
   weaponRender?.dispose();
@@ -293,8 +318,16 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
   const tOcean0 = performance.now();
   const kind = getOceanKind();
-  if (oceanSurface && oceanSurface.kind !== kind) oceanSurface.setKind(kind);
+  if (oceanSurface && oceanSurface.kind !== kind) {
+    oceanSurface.setKind(kind);
+    skyDome?.setSeaKind(kind);
+  }
   oceanSurface?.refresh(game.time, H / 2 - getCameraFocus().y);
+  if (skyDome) {
+    const showSky = activeCamera?.mode === Camera.PERSPECTIVE_CAMERA;
+    skyDome.setEnabled(showSky);
+    if (showSky && activeCamera) skyDome.refresh(game.time, activeCamera.position);
+  }
   const oceanMs = performance.now() - tOcean0;
 
   const tShips0 = performance.now();
@@ -321,7 +354,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   const shipsMs = performance.now() - tShips0;
 
   const tFx0 = performance.now();
-  weaponRender?.sync(game.projectiles);
+  weaponRender?.sync(game.projectiles, dt);
   particleFx?.sync(dt);
   const weaponsFxMs = performance.now() - tFx0;
   const renderSyncMs = performance.now() - syncStart;

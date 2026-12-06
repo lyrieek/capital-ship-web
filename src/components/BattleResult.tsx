@@ -1,50 +1,62 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Scene } from "@babylonjs/core";
-import { Button, Control, Grid, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
+import { Button, Control, Image as GuiImage, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
 import { useTranslation } from "react-i18next";
 import { acquireGuiLayer } from "../babylon/gui";
 import { getGameInstance } from "../game/Game";
 import { popUiBlocker, pushUiBlocker } from "../game/ui-state";
-import type { DeathInfo, ShipBattleRecord } from "../game/BattleRecord";
-import { computeScore, rankScores, type ScoreResult } from "../game/Score";
-import { MAP_TEAM_COLORS } from "../map/types";
+import type { HpTimelineSnapshot, ShipBattleRecord } from "../game/BattleRecord";
+import { createBattleResultAnimator, type BattleResultAnimator } from "./battle-result-anim";
+import { createHpChart, type HpChartController } from "./battle-result-chart";
+import {
+  fillResultsTable,
+  formatDuration,
+  makeText,
+  RESULT_FONT_FAMILY,
+  TABLE_PADDING,
+  toggleSort,
+  type SortState,
+  type Translate,
+} from "./battle-result-table";
+import { createScoreTooltip, type ScoreTooltipController } from "./battle-result-tooltip";
 
-const FONT_FAMILY = "system-ui, sans-serif";
-const PANEL_WIDTH = 950;
-const HEADER_ROW_HEIGHT = 40;
-const ROW_HEIGHT = 38;
-const TABLE_PADDING = 10;
+const PANEL_WIDTH = 980;
 
-const HEADER_FONT_SIZE = 15;
-const TABLE_FONT_SIZE = 16;
-const SHIP_FONT_SIZE = 18;
+// 矢量 SVG 图标（显式声明宽高，确保 Babylon GUI 绘制到 2D Canvas 时清晰锐利）
+const REMATCH_ICON_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f4faff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
+)}`;
 
-// 死因句子需要把「舰名」单独染成阵营色，用占位符切开模板
-const SHIP_TOKEN = "\uE000";
-const DEATH_TEXT_COLOR = "rgba(226,242,255,0.82)";
-const DEATH_FONT_SIZE = 15;
+const PORT_ICON_URL = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#cde4f7" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><line x1="12" y1="7.5" x2="12" y2="21"/><path d="M5 13H2a10 10 0 0 0 20 0h-3"/><line x1="8" y1="11" x2="16" y2="11"/></svg>',
+)}`;
 
-type TextAlign = "left" | "center" | "right";
-type Translate = (key: string, options?: Record<string, unknown>) => string;
-
-type SortState = { kind: "default" } | { kind: "asc"; column: number } | { kind: "desc"; column: number };
-
-interface RowWithScore {
-  row: ShipBattleRecord;
-  score: ScoreResult;
+interface WinnerTheme {
+  accent: string;
+  panelBorder: string;
+  titleGlow: string;
 }
 
-function formatDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
-}
-
-function shipLabel(name: string, nameKey: string | undefined, t: Translate): string {
-  if (!nameKey) return name;
-  const label = t(nameKey);
-  return label && label !== nameKey ? label : name;
+function getWinnerTheme(winnerTeam: "red" | "blue" | null): WinnerTheme {
+  if (winnerTeam === "red") {
+    return {
+      accent: "#ff7b6b",
+      panelBorder: "rgba(255,142,126,0.52)",
+      titleGlow: "rgba(255,100,82,0.45)",
+    };
+  }
+  if (winnerTeam === "blue") {
+    return {
+      accent: "#7cc4ff",
+      panelBorder: "rgba(124,196,255,0.52)",
+      titleGlow: "rgba(80,175,255,0.45)",
+    };
+  }
+  return {
+    accent: "#cbd5e1",
+    panelBorder: "rgba(160,198,228,0.48)",
+    titleGlow: "rgba(180,210,235,0.35)",
+  };
 }
 
 // 空表 / 记录被清空时输出到控制台的现场信息：
@@ -68,367 +80,130 @@ function battleDiagnostics(results: readonly ShipBattleRecord[], cached: readonl
   };
 }
 
-function makeShipCell(name: string, row: ShipBattleRecord, scoreResult: ScoreResult, t: Translate): Control {
-  const panel = new StackPanel(name);
-  panel.isVertical = false;
-  panel.height = "100%";
-  panel.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
-  panel.adaptWidthToChildren = true;
+function makeMetaChip(name: string, text: string): Rectangle {
+  const chip = new Rectangle(name);
+  chip.height = "28px";
+  chip.cornerRadius = 14;
+  chip.thickness = 1;
+  chip.color = "rgba(125,180,220,0.26)";
+  chip.background = "rgba(14,38,60,0.72)";
+  chip.adaptWidthToChildren = true;
 
-  const shipName = shipLabel(row.name, row.nameKey, t);
-  const nameBlock = new TextBlock(`${name}_ship`, shipName);
-  nameBlock.fontFamily = FONT_FAMILY;
-  nameBlock.fontSize = SHIP_FONT_SIZE;
-  nameBlock.fontWeight = "400";
-  nameBlock.color = "#d9ecfa";
-  nameBlock.resizeToFit = true;
-  nameBlock.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_LEFT;
-  nameBlock.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
-  panel.addControl(nameBlock);
+  const label = new TextBlock(`${name}_txt`, text);
+  label.fontFamily = RESULT_FONT_FAMILY;
+  label.fontSize = 13;
+  label.fontWeight = "500";
+  label.color = "rgba(205,230,248,0.88)";
+  label.resizeToFit = true;
+  label.paddingLeft = "12px";
+  label.paddingRight = "12px";
+  label.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_CENTER;
+  label.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
+  chip.addControl(label);
+  return chip;
+}
 
-  if (scoreResult.label) {
-    const labelContainer = new Rectangle(`${name}_labelContainer`);
-    labelContainer.thickness = 1;
-    labelContainer.color = scoreResult.color;
-    labelContainer.background = "rgba(0,0,0,0)";
-    labelContainer.cornerRadius = 4;
-    labelContainer.adaptWidthToChildren = true;
-    labelContainer.adaptHeightToChildren = true;
-    labelContainer.paddingLeft = "6px";
-    labelContainer.paddingRight = "6px";
-    labelContainer.paddingTop = "2px";
-    labelContainer.paddingBottom = "2px";
+function fillMetaChips(metaRow: StackPanel, subtitle: string, results: readonly ShipBattleRecord[], t: Translate): void {
+  metaRow.clearControls();
+  const chips: string[] = [];
+  if (subtitle) chips.push(subtitle);
 
-    const labelBlock = new TextBlock(`${name}_label`, scoreResult.label);
-    labelBlock.fontFamily = FONT_FAMILY;
-    labelBlock.fontSize = SHIP_FONT_SIZE;
-    labelBlock.fontWeight = "700";
-    labelBlock.fontStyle = "italic";
-    labelBlock.color = scoreResult.color;
-    labelBlock.resizeToFit = true;
-    labelBlock.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_LEFT;
-    labelBlock.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
-
-    labelContainer.addControl(labelBlock);
-    panel.addControl(labelContainer);
+  if (results.length > 0) {
+    let maxDuration = 0;
+    let redTotal = 0;
+    let redAlive = 0;
+    let blueTotal = 0;
+    let blueAlive = 0;
+    for (const row of results) {
+      if (row.survivalTime > maxDuration) maxDuration = row.survivalTime;
+      if (row.team === "red") {
+        redTotal += 1;
+        if (row.alive) redAlive += 1;
+      } else {
+        blueTotal += 1;
+        if (row.alive) blueAlive += 1;
+      }
+    }
+    chips.push(
+      t("battleRecord.duration", { time: formatDuration(maxDuration) }),
+      t("battleRecord.fleetSummary", { redAlive, redTotal, blueAlive, blueTotal }),
+    );
   }
 
-  return panel;
-}
-
-/** 死因句子的一段：纯文本 + 颜色，舰名那一段会单独染色 */
-interface DeathSegment {
-  text: string;
-  color: string;
-  fontWeight: string;
-}
-
-function deathWeaponLabel(death: DeathInfo, t: Translate): string {
-  return t(`deathCause.weapons.${death.weapon}`);
-}
-
-/** 按「敌友 + 远近」取模板，再把舰名占位符拆成单独一段 */
-function makeDeathSegments(death: DeathInfo, shipName: string, t: Translate): DeathSegment[] {
-  if (death.relation === "self") {
-    return [
-      {
-        text: t("deathCause.lines.self", { weapon: deathWeaponLabel(death, t) }),
-        color: DEATH_TEXT_COLOR,
-        fontWeight: "400",
-      },
-    ];
-  }
-
-  const tone = `${death.relation}${death.tone === "far" ? "Far" : "Close"}`;
-  const line = t(`deathCause.lines.${tone}.${death.variant}`, {
-    adjective: t(`deathCause.adjectives.${tone}`),
-    relation: t(`deathCause.relations.${death.relation}`),
-    weapon: deathWeaponLabel(death, t),
-    ship: SHIP_TOKEN,
+  chips.forEach((text, index) => {
+    metaRow.addControl(makeMetaChip(`battleResultChip_${index}`, text));
   });
-  const [before, after = ""] = line.split(SHIP_TOKEN);
-  return [
-    { text: before, color: DEATH_TEXT_COLOR, fontWeight: "400" },
-    { text: shipName, color: MAP_TEAM_COLORS[death.killerTeam], fontWeight: "700" },
-    { text: after, color: DEATH_TEXT_COLOR, fontWeight: "400" },
-  ].filter((segment) => segment.text.length > 0);
 }
 
-function makeText(name: string, text: string, color: string, fontSize: number, fontWeight: string): TextBlock {
-  const block = new TextBlock(name, text);
-  block.color = color;
-  block.fontFamily = FONT_FAMILY;
-  block.fontSize = fontSize;
-  block.fontWeight = fontWeight;
-  block.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_CENTER;
-  block.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
-  return block;
-}
-
-function alignText(block: TextBlock, align: TextAlign): void {
-  block.textHorizontalAlignment =
-    align === "left"
-      ? TextBlock.HORIZONTAL_ALIGNMENT_LEFT
-      : align === "right"
-        ? TextBlock.HORIZONTAL_ALIGNMENT_RIGHT
-        : TextBlock.HORIZONTAL_ALIGNMENT_CENTER;
-}
-
-function makeCell(name: string, text: string, color: string, fontSize: number, fontWeight: string, align: TextAlign = "center"): TextBlock {
-  const cell = makeText(name, text, color, fontSize, fontWeight);
-  cell.width = "100%";
-  cell.height = "100%";
-  alignText(cell, align);
-  return cell;
-}
-
-/** 死因单元格：横向拼接多段文字，让舰名保持阵营色 */
-function makeDeathCell(name: string, row: ShipBattleRecord, t: Translate): Control {
-  if (!row.death) {
-    return makeCell(name, t("deathCause.unknown"), DEATH_TEXT_COLOR, DEATH_FONT_SIZE, "400", "left");
-  }
-
-  const panel = new StackPanel(name);
-  panel.isVertical = false;
-  panel.height = "100%";
-  panel.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
-  panel.adaptWidthToChildren = true;
-
-  const shipName = shipLabel(row.death.killerName, row.death.killerNameKey, t);
-  makeDeathSegments(row.death, shipName, t).forEach((segment, index) => {
-    const block = new TextBlock(`${name}_part${index}`, segment.text);
-    block.fontFamily = FONT_FAMILY;
-    block.fontSize = DEATH_FONT_SIZE;
-    block.fontWeight = segment.fontWeight;
-    block.color = segment.color;
-    block.resizeToFit = true;
-    block.textHorizontalAlignment = TextBlock.HORIZONTAL_ALIGNMENT_LEFT;
-    block.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
-    panel.addControl(block);
-  });
-
-  return panel;
-}
-
-function makeRestartButton(name: string, label: string): { button: Button; labelBlock: TextBlock } {
+function makeActionButton(name: string, iconUrl: string, primary: boolean): { button: Button; labelBlock: TextBlock } {
   const button = new Button(name);
-  button.width = "156px";
-  button.height = "38px";
+  button.width = "172px";
+  button.height = "44px";
   button.cornerRadius = 10;
   button.thickness = 1;
-  button.color = "rgba(140,205,255,0.9)";
-  button.background = "rgba(48,120,190,0.95)";
   button.hoverCursor = "pointer";
+
+  const baseBg = primary ? "rgba(38,112,182,0.96)" : "rgba(15,38,60,0.92)";
+  const hoverBg = primary ? "rgba(56,142,218,1)" : "rgba(24,56,86,0.96)";
+  const baseBorder = primary ? "rgba(154,218,255,0.92)" : "rgba(125,180,220,0.48)";
+  const hoverBorder = primary ? "#d8f0ff" : "rgba(165,216,250,0.82)";
+  const baseShadow = primary ? "rgba(42,140,224,0.35)" : "rgba(0,0,0,0.35)";
+  const hoverShadow = primary ? "rgba(86,186,255,0.55)" : "rgba(70,150,210,0.32)";
+
+  button.color = baseBorder;
+  button.background = baseBg;
+  button.shadowBlur = primary ? 14 : 10;
+  button.shadowColor = baseShadow;
+
   button.pointerEnterAnimation = () => {
-    button.background = "rgba(66,146,220,1)";
+    button.background = hoverBg;
+    button.color = hoverBorder;
+    button.shadowBlur = primary ? 20 : 14;
+    button.shadowColor = hoverShadow;
   };
   button.pointerOutAnimation = () => {
-    button.background = "rgba(48,120,190,0.95)";
+    button.background = baseBg;
+    button.color = baseBorder;
+    button.shadowBlur = primary ? 14 : 10;
+    button.shadowColor = baseShadow;
+    button.scaleX = 1;
+    button.scaleY = 1;
+  };
+  button.pointerDownAnimation = () => {
+    button.scaleX = 0.97;
+    button.scaleY = 0.97;
+  };
+  button.pointerUpAnimation = () => {
+    button.scaleX = 1;
+    button.scaleY = 1;
   };
 
-  const labelBlock = makeText(`${name}_label`, label, "#f2f8ff", 15, "600");
-  button.addControl(labelBlock);
+  const inner = new StackPanel(`${name}_inner`);
+  inner.isVertical = false;
+  inner.spacing = 8;
+  inner.height = "100%";
+  inner.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  inner.adaptWidthToChildren = true;
+  inner.isHitTestVisible = false;
+
+  const icon = new GuiImage(`${name}_icon`, iconUrl);
+  icon.width = "18px";
+  icon.height = "18px";
+  icon.stretch = GuiImage.STRETCH_UNIFORM;
+  icon.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  inner.addControl(icon);
+
+  const labelBlock = new TextBlock(`${name}_label`, "");
+  labelBlock.fontFamily = RESULT_FONT_FAMILY;
+  labelBlock.fontSize = 15;
+  labelBlock.fontWeight = primary ? "700" : "600";
+  labelBlock.color = primary ? "#f4faff" : "#d4e8f9";
+  labelBlock.resizeToFit = true;
+  labelBlock.textVerticalAlignment = TextBlock.VERTICAL_ALIGNMENT_CENTER;
+  inner.addControl(labelBlock);
+
+  button.addControl(inner);
   return { button, labelBlock };
-}
-
-function toggleSort(sort: SortState, column: number): SortState {
-  if (sort.kind === "asc" && sort.column === column) return { kind: "desc", column };
-  if (sort.kind === "desc" && sort.column === column) return { kind: "default" };
-  return { kind: "asc", column };
-}
-
-function sortIndicator(sort: SortState, column: number): string {
-  if (sort.kind === "default") return column === 5 ? "▼" : "";
-  return sort.column === column ? (sort.kind === "asc" ? "▲" : "▼") : "";
-}
-
-function compareByColumn(a: RowWithScore, b: RowWithScore, column: number): number {
-  switch (column) {
-    case 0: {
-      return a.row.team.localeCompare(b.row.team);
-    }
-    case 1: {
-      return a.row.name.localeCompare(b.row.name);
-    }
-    case 2: {
-      return a.row.survivalTime - b.row.survivalTime;
-    }
-    case 3: {
-      return a.row.kills - b.row.kills;
-    }
-    case 4: {
-      return a.row.damageDealt - b.row.damageDealt;
-    }
-    case 5: {
-      return a.score.score - b.score.score;
-    }
-    case 6: {
-      return (b.row.alive ? 1 : 0) - (a.row.alive ? 1 : 0) || (a.row.death?.killerName ?? "").localeCompare(b.row.death?.killerName ?? "");
-    }
-    default: {
-      return 0;
-    }
-  }
-}
-
-function sortRows(
-  results: readonly ShipBattleRecord[],
-  scoreResults: readonly ScoreResult[],
-  sort: SortState,
-): { results: ShipBattleRecord[]; scoreResults: ScoreResult[] } {
-  const paired = results.map((row, index) => ({ row, score: scoreResults[index] }));
-  if (sort.kind === "default") {
-    paired.sort((a, b) => b.score.score - a.score.score || a.row.name.localeCompare(b.row.name));
-  } else {
-    const dir = sort.kind === "asc" ? 1 : -1;
-    paired.sort((a, b) => dir * compareByColumn(a, b, sort.column) || a.row.name.localeCompare(b.row.name));
-  }
-  return {
-    results: paired.map((p) => p.row),
-    scoreResults: paired.map((p) => p.score),
-  };
-}
-
-function makeSortableHeaderCell(
-  name: string,
-  text: string,
-  color: string,
-  fontSize: number,
-  fontWeight: string,
-  align: TextAlign,
-  onClick: () => void,
-): Control {
-  const cell = new Rectangle(name);
-  cell.thickness = 0;
-  cell.width = "100%";
-  cell.height = "100%";
-  cell.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
-  cell.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
-  cell.isPointerBlocker = true;
-  cell.hoverCursor = "pointer";
-  cell.onPointerUpObservable.add(() => onClick());
-
-  const block = makeText(`${name}_text`, text, color, fontSize, fontWeight);
-  block.width = "100%";
-  block.height = "100%";
-  alignText(block, align);
-  cell.addControl(block);
-
-  return cell;
-}
-
-function createResultsGrid(
-  results: readonly ShipBattleRecord[],
-  t: Translate,
-  scoreResults: readonly ScoreResult[],
-  sort: SortState,
-  onHeaderClick: (column: number) => void,
-): Grid {
-  const { results: sortedResults, scoreResults: sortedScores } = sortRows(results, scoreResults, sort);
-  const grid = new Grid("battleResultGrid");
-  grid.width = "100%";
-  grid.height = `${HEADER_ROW_HEIGHT + sortedResults.length * ROW_HEIGHT}px`;
-
-  // 阵营 / 舰船 / 存活时间 / 杀敌数 / 伤害 / 积分 / 死亡原因
-  for (const weight of [0.8, 1.2, 1.0, 0.7, 0.9, 0.8, 3.0]) {
-    grid.addColumnDefinition(weight);
-  }
-  grid.addRowDefinition(HEADER_ROW_HEIGHT, true);
-  sortedResults.forEach(() => {
-    grid.addRowDefinition(ROW_HEIGHT, true);
-  });
-
-  const headers = [
-    t("battleRecord.team"),
-    t("battleRecord.ship"),
-    t("battleRecord.survival"),
-    t("battleRecord.kills"),
-    t("battleRecord.damage"),
-    t("battleRecord.score"),
-    t("battleRecord.deathReason"),
-  ];
-  headers.forEach((text, column) => {
-    // 舰船 / 死亡原因两列正文左对齐，表头跟随
-    const align: TextAlign = column === 1 || column === 6 ? "left" : "center";
-    const indicator = sortIndicator(sort, column);
-    const label = indicator ? `${text} ${indicator}` : text;
-    const isSorted = (sort.kind === "asc" || sort.kind === "desc") && sort.column === column;
-    const fontWeight = isSorted || (sort.kind === "default" && column === 5) ? "700" : "600";
-    grid.addControl(
-      makeSortableHeaderCell(`battleResultHeader_${column}`, label, "rgba(154,196,224,0.78)", HEADER_FONT_SIZE, fontWeight, align, () =>
-        onHeaderClick(column),
-      ),
-      0,
-      column,
-    );
-  });
-
-  sortedResults.forEach((row, index) => {
-    const rowIndex = index + 1;
-    const teamColor = MAP_TEAM_COLORS[row.team];
-    const team = t(row.team === "red" ? "battleRecord.teams.red" : "battleRecord.teams.blue");
-    const scoreResult = sortedScores[index];
-    const cells: [string, string, TextAlign, number][] = [
-      [team, teamColor, "center", TABLE_FONT_SIZE],
-      [shipLabel(row.name, row.nameKey, t), "#d9ecfa", "left", SHIP_FONT_SIZE],
-      [formatDuration(row.survivalTime), "#d9ecfa", "center", TABLE_FONT_SIZE],
-      [String(row.kills), row.kills > 0 ? "#fbbf24" : "#d9ecfa", "center", TABLE_FONT_SIZE],
-      [String(Math.round(row.damageDealt)), row.damageDealt > 0 ? "#fbbf24" : "#d9ecfa", "center", TABLE_FONT_SIZE],
-      [String(scoreResult.score), scoreResult.color, "center", TABLE_FONT_SIZE + 1],
-    ];
-    cells.forEach(([text, color, align, fontSize], column) => {
-      grid.addControl(makeCell(`battleResultCell_${index}_${column}`, text, color, fontSize, "400", align), rowIndex, column);
-    });
-    // 舰船名单元格：用 StackPanel 支持名 + MVP/SVP 标记分色
-    grid.addControl(makeShipCell(`battleResultCell_${index}_1`, row, scoreResult, t), rowIndex, 1);
-    grid.addControl(
-      row.alive
-        ? makeCell(`battleResultCell_${index}_6`, t("battleRecord.alive"), "#86efac", TABLE_FONT_SIZE, "400", "left")
-        : makeDeathCell(`battleResultCell_${index}_6`, row, t),
-      rowIndex,
-      6,
-    );
-  });
-
-  return grid;
-}
-
-// 用一份冻结的记录快照重建表格主体（积分、排序、行高都在这里算）
-function fillResultsTable(
-  tableHost: Rectangle,
-  results: readonly ShipBattleRecord[],
-  t: Translate,
-  winnerTeam: "red" | "blue" | null,
-  sort: SortState,
-  onHeaderClick: (column: number) => void,
-): void {
-  const scores = results.map((row) =>
-    computeScore({
-      kills: row.kills,
-      shellHitsDealt: row.shellHitsDealt,
-      torpHitsDealt: row.torpHitsDealt,
-      shellHitsTaken: row.shellHitsTaken,
-      torpHitsTaken: row.torpHitsTaken,
-      damageDealt: row.damageDealt,
-      damageTaken: row.damageTaken,
-      survivalTime: row.survivalTime,
-      alive: row.alive,
-      deathSpeedFactor: row.deathSpeedFactor,
-      friendlyFireHits: row.friendlyFireHits,
-      friendlyFireDamage: row.friendlyFireDamage,
-      won: row.team === winnerTeam,
-    }),
-  );
-  // MVP = 胜利方最高分，SVP = 失败方最高分；不能只按全场名次取第二
-  const scoreResults = rankScores(
-    scores,
-    results.map((row) => row.team),
-    winnerTeam,
-  );
-
-  tableHost.clearControls();
-  tableHost.height = `${HEADER_ROW_HEIGHT + results.length * ROW_HEIGHT + TABLE_PADDING * 2}px`;
-  tableHost.addControl(createResultsGrid(results, t, scoreResults, sort, onHeaderClick));
 }
 
 export interface BattleResultProps {
@@ -439,12 +214,168 @@ export interface BattleResultProps {
   subtitle?: string;
   winnerTeam: "red" | "blue" | null;
   results: readonly ShipBattleRecord[];
+  hpTimeline?: HpTimelineSnapshot | null;
+  onRematch?: () => void;
   onRestart: () => void;
+}
+
+interface PanelRefs {
+  backdrop: Rectangle;
+  panel: Rectangle;
+  accentBar: Rectangle;
+  badge: TextBlock;
+  title: TextBlock;
+  metaRow: StackPanel;
+  tableHost: Rectangle;
+  hpChart: HpChartController;
+  footer: StackPanel;
+  rematchLabel: TextBlock;
+  portLabel: TextBlock;
+  tooltip: ScoreTooltipController;
+  animator: BattleResultAnimator;
+}
+
+function createShell(root: Control & { addControl: (control: Control) => void }): {
+  backdrop: Rectangle;
+  panel: Rectangle;
+  accentBar: Rectangle;
+  stack: StackPanel;
+} {
+  const backdrop = new Rectangle("battleResultBackdrop");
+  backdrop.width = "100%";
+  backdrop.height = "100%";
+  backdrop.background = "rgba(2,8,16,0.78)";
+  backdrop.thickness = 0;
+  backdrop.isPointerBlocker = true;
+  backdrop.isVisible = false;
+  root.addControl(backdrop);
+
+  const panel = new Rectangle("battleResultPanel");
+  panel.width = `${PANEL_WIDTH}px`;
+  panel.cornerRadius = 18;
+  panel.thickness = 1.5;
+  panel.color = "rgba(125,180,220,0.52)";
+  panel.background = "rgba(6,18,32,0.96)";
+  panel.shadowBlur = 36;
+  panel.shadowOffsetY = 14;
+  panel.shadowColor = "rgba(0,0,0,0.68)";
+  panel.clipChildren = true;
+  panel.adaptHeightToChildren = true;
+  panel.isVisible = false;
+  root.addControl(panel);
+
+  const accentBar = new Rectangle("battleResultAccentBar");
+  accentBar.width = "100%";
+  accentBar.height = "4px";
+  accentBar.thickness = 0;
+  accentBar.background = "#7cc4ff";
+  accentBar.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+  panel.addControl(accentBar);
+
+  const content = new Rectangle("battleResultContent");
+  content.width = "100%";
+  content.thickness = 0;
+  content.background = "transparent";
+  content.setPadding("18px", "34px", "18px", "34px");
+  content.adaptHeightToChildren = true;
+  panel.addControl(content);
+
+  const stack = new StackPanel("battleResultStack");
+  stack.isVertical = true;
+  stack.spacing = 8;
+  stack.width = "100%";
+  content.addControl(stack);
+
+  return { backdrop, panel, accentBar, stack };
+}
+
+function buildPanelRefs(
+  scene: Scene,
+  root: Control & { addControl: (control: Control) => void },
+  onRematch: () => void,
+  onReturnToPort: () => void,
+  getRows: () => readonly Control[],
+): PanelRefs {
+  const { backdrop, panel, accentBar, stack } = createShell(root);
+
+  const badge = makeText("battleResultBadge", "", "rgba(148,198,234,0.76)", 12, "700");
+  badge.height = "18px";
+  stack.addControl(badge);
+
+  const titleBlock = makeText("battleResultTitle", "", "#e6f2fb", 28, "800");
+  titleBlock.height = "36px";
+  titleBlock.shadowBlur = 14;
+  titleBlock.shadowColor = "rgba(80,175,255,0.45)";
+  stack.addControl(titleBlock);
+
+  const metaRow = new StackPanel("battleResultMetaRow");
+  metaRow.isVertical = false;
+  metaRow.spacing = 10;
+  metaRow.height = "30px";
+  metaRow.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  metaRow.adaptWidthToChildren = true;
+  stack.addControl(metaRow);
+
+  const divider = new Rectangle("battleResultDivider");
+  divider.width = "100%";
+  divider.height = "1px";
+  divider.thickness = 0;
+  divider.background = "rgba(125,180,220,0.2)";
+  stack.addControl(divider);
+
+  const tableHost = new Rectangle("battleResultTable");
+  tableHost.width = "100%";
+  tableHost.height = "160px";
+  tableHost.cornerRadius = 12;
+  tableHost.thickness = 1;
+  tableHost.color = "rgba(125,180,220,0.22)";
+  tableHost.background = "rgba(3,12,22,0.68)";
+  tableHost.setPadding(`${TABLE_PADDING}px`, "12px", `${TABLE_PADDING}px`, "12px");
+  stack.addControl(tableHost);
+
+  const hpChart = createHpChart(root);
+  stack.addControl(hpChart.host);
+
+  const footer = new StackPanel("battleResultFooter");
+  footer.isVertical = false;
+  footer.spacing = 14;
+  footer.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  footer.height = "46px";
+  footer.paddingTop = "2px";
+  footer.adaptWidthToChildren = true;
+  stack.addControl(footer);
+
+  const rematchBtn = makeActionButton("battleResultRematch", REMATCH_ICON_URL, true);
+  rematchBtn.button.onPointerUpObservable.add(onRematch);
+  footer.addControl(rematchBtn.button);
+
+  const portBtn = makeActionButton("battleResultReturnPort", PORT_ICON_URL, false);
+  portBtn.button.onPointerUpObservable.add(onReturnToPort);
+  footer.addControl(portBtn.button);
+
+  const tooltip = createScoreTooltip(scene, root);
+  const animator = createBattleResultAnimator(scene, { backdrop, panel, chart: hpChart.host, footer, getRows });
+
+  return {
+    backdrop,
+    panel,
+    accentBar,
+    badge,
+    title: titleBlock,
+    metaRow,
+    tableHost,
+    hpChart,
+    footer,
+    rematchLabel: rematchBtn.labelBlock,
+    portLabel: portBtn.labelBlock,
+    tooltip,
+    animator,
+  };
 }
 
 /**
  * 战斗结算面板：使用 Babylon GUI 原生控件（全屏 ADT + Grid / StackPanel / Button），
- * 与游戏内 HUD、弹窗保持同一套视觉语言。
+ * 与游戏内 HUD、弹窗保持同一套深海战术视觉语言，带背景渐暗、顶部掉落入场动画与积分明细浮层。
  */
 export default function BattleResult({
   scene,
@@ -454,19 +385,18 @@ export default function BattleResult({
   subtitle = "",
   winnerTeam,
   results,
+  hpTimeline = null,
+  onRematch,
   onRestart,
 }: BattleResultProps) {
   const { t } = useTranslation();
   const id = useId();
-  const latestRef = useRef({ onRestart });
+  const latestRef = useRef({ onRematch, onRestart });
   const [sort, setSort] = useState<SortState>({ kind: "default" });
   const onHeaderClick = useCallback((column: number) => setSort((prev) => toggleSort(prev, column)), []);
-  const backdropRef = useRef<Rectangle | null>(null);
-  const panelRef = useRef<Rectangle | null>(null);
-  const titleRef = useRef<TextBlock | null>(null);
-  const subtitleRef = useRef<TextBlock | null>(null);
-  const tableHostRef = useRef<Rectangle | null>(null);
-  const restartLabelRef = useRef<TextBlock | null>(null);
+  const refsRef = useRef<PanelRefs | null>(null);
+  const rowControlsRef = useRef<Rectangle[]>([]);
+  const wasOpenRef = useRef(false);
   // 空表格只报一次错，避免面板重绘时刷屏
   const emptyTableLoggedRef = useRef(false);
   // 已成功渲染的记录快照：外部数据意外被清空时用它兜底，表格不会突然消失
@@ -474,8 +404,8 @@ export default function BattleResult({
   const clearedResultsLoggedRef = useRef(false);
 
   useEffect(() => {
-    latestRef.current = { onRestart };
-  }, [onRestart]);
+    latestRef.current = { onRematch, onRestart };
+  }, [onRematch, onRestart]);
 
   // 模态打开时暂停场景指针输入，避免点遮罩也选了船
   useEffect(() => {
@@ -487,95 +417,44 @@ export default function BattleResult({
   useEffect(() => {
     if (!scene) return;
     const layer = acquireGuiLayer(scene, "modal");
-    const root = layer.container;
-
-    const backdrop = new Rectangle("battleResultBackdrop");
-    backdrop.width = "100%";
-    backdrop.height = "100%";
-    backdrop.background = "rgba(4,12,22,0.72)";
-    backdrop.thickness = 0;
-    backdrop.isPointerBlocker = true;
-    backdrop.isVisible = false;
-    root.addControl(backdrop);
-
-    const panel = new Rectangle("battleResultPanel");
-    panel.width = `${PANEL_WIDTH}px`;
-    panel.cornerRadius = 16;
-    panel.thickness = 1;
-    panel.color = "rgba(125,180,220,0.55)";
-    panel.background = "rgba(7,20,34,0.96)";
-    panel.shadowBlur = 24;
-    panel.shadowColor = "rgba(0,0,0,0.55)";
-    panel.setPadding("32px", "36px", "32px", "36px");
-    panel.adaptHeightToChildren = true;
-    panel.isVisible = false;
-    root.addControl(panel);
-
-    const stack = new StackPanel("battleResultStack");
-    stack.isVertical = true;
-    stack.spacing = 12;
-    stack.width = "100%";
-    panel.addControl(stack);
-
-    const titleBlock = makeText("battleResultTitle", "", "#e6f2fb", 24, "700");
-    titleBlock.height = "38px";
-    stack.addControl(titleBlock);
-
-    const subtitleBlock = makeText("battleResultSubtitle", "", "rgba(190,220,240,0.7)", 13, "400");
-    subtitleBlock.height = "20px";
-    stack.addControl(subtitleBlock);
-
-    const tableHost = new Rectangle("battleResultTable");
-    tableHost.width = "100%";
-    tableHost.height = "160px";
-    tableHost.cornerRadius = 10;
-    tableHost.thickness = 1;
-    tableHost.color = "rgba(125,180,220,0.2)";
-    tableHost.background = "rgba(3,14,24,0.55)";
-    tableHost.setPadding(`${TABLE_PADDING}px`, "12px", `${TABLE_PADDING}px`, "12px");
-    stack.addControl(tableHost);
-
-    const footer = new StackPanel("battleResultFooter");
-    footer.isVertical = false;
-    footer.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
-    footer.height = "42px";
-    footer.adaptWidthToChildren = true;
-    stack.addControl(footer);
-
-    const { button, labelBlock } = makeRestartButton("battleResultRestart", "");
-    button.onPointerUpObservable.add(() => latestRef.current.onRestart());
-    footer.addControl(button);
-
-    backdropRef.current = backdrop;
-    panelRef.current = panel;
-    titleRef.current = titleBlock;
-    subtitleRef.current = subtitleBlock;
-    tableHostRef.current = tableHost;
-    restartLabelRef.current = labelBlock;
+    const refs = buildPanelRefs(
+      scene,
+      layer.container,
+      () => (latestRef.current.onRematch ?? latestRef.current.onRestart)(),
+      () => latestRef.current.onRestart(),
+      () => rowControlsRef.current,
+    );
+    refsRef.current = refs;
 
     return () => {
+      refs.tooltip.hide();
+      refs.hpChart.hideTooltip();
+      refs.animator.stop();
       layer.dispose();
-      backdropRef.current = null;
-      panelRef.current = null;
-      titleRef.current = null;
-      subtitleRef.current = null;
-      tableHostRef.current = null;
-      restartLabelRef.current = null;
+      refsRef.current = null;
+      rowControlsRef.current = [];
+      wasOpenRef.current = false;
     };
   }, [scene, id]);
 
   useEffect(() => {
-    const backdrop = backdropRef.current;
-    const panel = panelRef.current;
-    const tableHost = tableHostRef.current;
-    if (!backdrop || !panel || !tableHost) return;
+    const refs = refsRef.current;
+    if (!refs) return;
 
-    backdrop.isVisible = open;
-    panel.isVisible = open;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+
+    refs.backdrop.isVisible = open;
+    refs.panel.isVisible = open;
+    refs.tooltip.hide();
+    refs.hpChart.hideTooltip();
     if (!open) {
+      refs.animator.stop();
+      rowControlsRef.current = [];
       emptyTableLoggedRef.current = false;
       clearedResultsLoggedRef.current = false;
       renderedResultsRef.current = [];
+      setSort({ kind: "default" });
       return;
     }
 
@@ -606,15 +485,28 @@ export default function BattleResult({
     }
     if (visibleResults.length > 0) renderedResultsRef.current = visibleResults;
 
-    if (titleRef.current) {
-      titleRef.current.text = title;
-      titleRef.current.color = titleColor;
-    }
-    if (subtitleRef.current) subtitleRef.current.text = subtitle;
-    if (restartLabelRef.current) restartLabelRef.current.text = t("battleRecord.restart");
+    const theme = getWinnerTheme(winnerTeam);
+    refs.panel.color = theme.panelBorder;
+    refs.accentBar.background = theme.accent;
+    refs.badge.text = t("battleRecord.reportBadge");
+    refs.title.text = title;
+    refs.title.color = titleColor;
+    refs.title.shadowColor = theme.titleGlow;
+    refs.rematchLabel.text = t("battleRecord.rematch");
+    refs.portLabel.text = t("battleRecord.returnToPort");
 
-    fillResultsTable(tableHost, visibleResults, t, winnerTeam, sort, onHeaderClick);
-  }, [scene, open, title, titleColor, subtitle, winnerTeam, results, t, sort]);
+    fillMetaChips(refs.metaRow, subtitle, visibleResults, t);
+    rowControlsRef.current = fillResultsTable(refs.tableHost, visibleResults, t, winnerTeam, sort, onHeaderClick, {
+      onEnter: (data) => refs.tooltip.show(data, t, scene?.pointerX ?? 0, scene?.pointerY ?? 0),
+      onMove: (x, y) => refs.tooltip.move(x, y),
+      onLeave: () => refs.tooltip.hide(),
+    });
+    refs.hpChart.update(hpTimeline, t);
+
+    if (justOpened) {
+      refs.animator.start();
+    }
+  }, [scene, open, title, titleColor, subtitle, winnerTeam, results, hpTimeline, t, sort, onHeaderClick]);
 
   return null;
 }

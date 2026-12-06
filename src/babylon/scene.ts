@@ -1,4 +1,4 @@
-import { Color3, Color4, Engine, HemisphericLight, Scene, Vector3 } from "@babylonjs/core";
+import { Color3, Color4, DirectionalLight, Engine, HemisphericLight, Scene, Vector3 } from "@babylonjs/core";
 import { createOrthoCamera } from "./camera";
 
 // 保持 1:1 CSS 像素：海面为全屏逐像素着色器，超采样会成倍拉高 GPU 耗时。
@@ -60,13 +60,20 @@ export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
   engine.setHardwareScalingLevel(1 / Math.min(globalThis.devicePixelRatio || 1, MAX_RENDER_PIXEL_RATIO));
   const scene = new Scene(engine);
   scene.clearColor = new Color4(...clearColor);
-  // 场景级光照：岛屿 / 礁石 / 船厂这些受光材质共用。
-  // HemisphericLight 的 direction 指向光源：网格法线朝 -Z（相机一侧），所以光源也放在 -Z 一侧。
+  // 场景级光照：岛屿 / 礁石 / 船厂 / 舰船等受光材质共用。
+  // HemisphericLight 的 direction 指向天空：网格法线朝 -Z（相机一侧），所以天空光放在 -Z 一侧。
   const light = new HemisphericLight("sceneLight", new Vector3(-0.35, 0.45, -1).normalize(), scene);
-  light.intensity = 0.95;
-  light.diffuse = Color3.White();
+  light.intensity = 0.78;
+  light.diffuse = Color3.FromHexString("#eef6ff");
   light.groundColor = Color3.FromHexString("#24404f");
   light.specular = Color3.Black();
+
+  // 轻量太阳方向光（不启用阴影贴图，无额外绘制开销）：方向与天空太阳（方位 35°、高度 26°）一致，
+  // 给 3D 岛屿坡面与舰体提供轻微暖色受光层次。
+  const sunLight = new DirectionalLight("sunLight", new Vector3(-0.515, -0.736, 0.438).normalize(), scene);
+  sunLight.intensity = 0.3;
+  sunLight.diffuse = Color3.FromHexString("#fff0d4");
+  sunLight.specular = Color3.Black();
   createOrthoCamera(scene, { width, height, positionZ });
   engine.resize();
 

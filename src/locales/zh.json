@@ -68,7 +68,10 @@
     "restartButton": "重新开始"
   },
   "battleRecord": {
+    "reportBadge": "战 斗 结 算",
     "mapInfo": "地图：{{name}}",
+    "duration": "时长 {{time}}",
+    "fleetSummary": "红方 {{redAlive}}/{{redTotal}} · 蓝方 {{blueAlive}}/{{blueTotal}}",
     "team": "阵营",
     "ship": "舰船",
     "survival": "存活时间",
@@ -77,7 +80,32 @@
     "score": "积分",
     "deathReason": "死亡原因",
     "alive": "存活",
-    "restart": "重新开始",
+    "rematch": "再来一局",
+    "returnToPort": "回港",
+    "restart": "回港",
+    "scoreDetailTitle": "积分明细",
+    "scoreTotal": "合计",
+    "hpChartTitle": "双方总血量变化",
+    "hpChartRed": "红方血量",
+    "hpChartBlue": "蓝方血量",
+    "hpChartSunk": "舰船沉没",
+    "hpChartSunkEvent": "沉没：{{ship}}",
+    "scoreItems": {
+      "base": "基础分",
+      "shellHitsDealt": "主炮命中 ×{{count}}",
+      "torpHitsDealt": "鱼雷命中 ×{{count}}",
+      "kills": "击沉敌舰 ×{{count}}",
+      "damageDealt": "造成伤害 ({{count}})",
+      "survivalTime": "存活时长 ({{count}}s)",
+      "aliveBonus": "终局存活",
+      "winBonus": "阵营胜利",
+      "shellHitsTaken": "被主炮命中 ×{{count}}",
+      "torpHitsTaken": "被鱼雷命中 ×{{count}}",
+      "damageTaken": "承受伤害 ({{count}})",
+      "deathPenalty": "舰船沉没",
+      "lowSpeedDeath": "低速沉没惩罚",
+      "friendlyFire": "友军误击 ×{{count}}"
+    },
     "teams": {
       "red": "红方",
       "blue": "蓝方"
@@ -234,7 +262,14 @@
       "engage": "侧击",
       "approach": "接敌",
       "loop": "绕回",
-      "search": "索敌"
+      "search": "索敌",
+      "manual": "手动航行"
+    },
+    "panel": {
+      "hp": "血量",
+      "speed": "航速",
+      "gunCd": "主炮冷却",
+      "ready": "就绪"
     }
   },
   "ships": {

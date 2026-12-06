@@ -43,6 +43,20 @@ function resolveDisplayState(ship: Ship): ShipDisplayState | null {
   return ship.actionMode.getDisplayState();
 }
 
+export interface ShipDisplayStateInfo {
+  text: string;
+  color: string;
+}
+
+export function getShipDisplayStateInfo(ship: Ship): ShipDisplayStateInfo | null {
+  const state = resolveDisplayState(ship);
+  if (!state) return null;
+  return {
+    text: i18n.t(STATE_KEYS[state]),
+    color: STATE_COLORS[state],
+  };
+}
+
 const STATE_DISPLAY_SECONDS = 3;
 const STATE_FADE_SECONDS = 0.6;
 const BUBBLE_ALPHA = 0.9;
@@ -78,7 +92,7 @@ interface HudControls {
   stateTail: Rectangle;
 }
 
-function hpColor(ratio: number): string {
+export function hpColor(ratio: number): string {
   if (ratio > 0.55) return "#34d399";
   if (ratio > 0.25) return "#fbbf24";
   return "#f87171";

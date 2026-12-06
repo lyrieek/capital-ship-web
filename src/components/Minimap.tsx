@@ -250,7 +250,11 @@ function stopDragging(): void {
   dragging = false;
 }
 
-export default function Minimap() {
+export interface MinimapProps {
+  dimmed?: boolean;
+}
+
+export default function Minimap({ dimmed = false }: MinimapProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -288,7 +292,7 @@ export default function Minimap() {
   }, []);
 
   return (
-    <div className="minimap">
+    <div className={dimmed ? "minimap is-dimmed" : "minimap"}>
       <div className="minimap-title">{t("minimap.title")}</div>
       <canvas
         ref={canvasRef}

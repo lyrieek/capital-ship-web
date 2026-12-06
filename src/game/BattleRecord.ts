@@ -27,6 +27,33 @@ export interface DeathInfo {
   readonly variant: number;
 }
 
+/** 双方总血量时间线的一个采样点 */
+export interface HpSample {
+  readonly time: number;
+  readonly redHp: number;
+  readonly blueHp: number;
+}
+
+/** 舰船沉没事件（用于在折线图上打点标注） */
+export interface HpKillEvent {
+  readonly time: number;
+  readonly team: "red" | "blue";
+  readonly shipName: string;
+  readonly shipNameKey?: string;
+}
+
+/** 结算折线图使用的完整血量时间线快照 */
+export interface HpTimelineSnapshot {
+  readonly initialRedHp: number;
+  readonly initialBlueHp: number;
+  readonly duration: number;
+  readonly samples: readonly HpSample[];
+  readonly killEvents: readonly HpKillEvent[];
+}
+
+/** 每隔多少对局秒采集一次双方总血量 */
+const HP_SAMPLE_INTERVAL = 0.5;
+
 /** 结算画面使用的一行记录 */
 export interface ShipBattleRecord {
   /** 对应的舰船对象 */
@@ -94,6 +121,11 @@ interface Entry {
 export class BattleRecord {
   private entries: Entry[] = [];
   private endTime: number | null = null;
+  private initialRedHp = 0;
+  private initialBlueHp = 0;
+  private lastSampleTime = -Infinity;
+  private samples: HpSample[] = [];
+  private killEvents: HpKillEvent[] = [];
 
   /** 已登记记录的舰船数量（结算面板诊断用） */
   get size(): number {
@@ -122,6 +154,35 @@ export class BattleRecord {
       friendlyFireDamage: 0,
     }));
     this.endTime = null;
+    this.initialRedHp = 0;
+    this.initialBlueHp = 0;
+    for (const ship of ships) {
+      const hp = Math.max(0, ship.maxHp);
+      if (ship.team === "red") this.initialRedHp += hp;
+      else this.initialBlueHp += hp;
+    }
+    this.lastSampleTime = startTime;
+    this.samples = [{ time: startTime, redHp: this.initialRedHp, blueHp: this.initialBlueHp }];
+    this.killEvents = [];
+  }
+
+  /** 按对局时间采集双方当前总血量；击沉或终局时传 force=true 强制补点 */
+  sampleHp(ships: readonly Ship[], time: number, force = false): void {
+    if (!force && time - this.lastSampleTime < HP_SAMPLE_INTERVAL) return;
+    let redHp = 0;
+    let blueHp = 0;
+    for (const ship of ships) {
+      const hp = Math.max(0, ship.hp);
+      if (ship.team === "red") redHp += hp;
+      else blueHp += hp;
+    }
+    const last = this.samples.at(-1);
+    if (last && Math.abs(last.time - time) < 1e-4) {
+      this.samples[this.samples.length - 1] = { time, redHp, blueHp };
+    } else {
+      this.samples.push({ time, redHp, blueHp });
+    }
+    this.lastSampleTime = time;
   }
 
   /**
@@ -135,6 +196,12 @@ export class BattleRecord {
     victimEntry.deathTime = Math.max(victimEntry.spawnTime, time);
     victimEntry.death = BattleRecord.describeDeath(killer, victim, weapon, shotDistance);
     victimEntry.deathSpeedFactor = victim.speedFactor;
+    this.killEvents.push({
+      time: victimEntry.deathTime,
+      team: victim.team,
+      shipName: victim.name,
+      shipNameKey: victim.nameKey,
+    });
 
     // 自沉或误杀友舰都不算击杀
     if (!killer || killer === victim || killer.team === victim.team) return;
@@ -222,5 +289,17 @@ export class BattleRecord {
         deathSpeedFactor: entry.deathSpeedFactor,
       };
     });
+  }
+
+  /** 生成血量时间线只读快照 */
+  getHpTimeline(): HpTimelineSnapshot {
+    const duration = Math.max(0, this.endTime ?? this.lastSampleTime);
+    return {
+      initialRedHp: this.initialRedHp,
+      initialBlueHp: this.initialBlueHp,
+      duration,
+      samples: [...this.samples],
+      killEvents: [...this.killEvents],
+    };
   }
 }

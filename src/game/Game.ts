@@ -255,6 +255,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
           if (wasAlive && target.hp <= 0) {
             // target 一定来自 this.ships；ProjectileTarget 只是更新器需要的最小接口
             this.record.recordKill(killer, target as Ship, projectile.type, projectile.shotDistance, this.time);
+            this.record.sampleHp(this.ships, this.time, true);
           }
           const spec = getWeaponSpec(projectile.type);
           emitBurst(x, y, spec.impactParticles, spec.impactColor);
@@ -307,6 +308,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       this.updateProjectiles(dt);
 
       if (!this.over) {
+        this.record.sampleHp(this.ships, this.time);
         const teams = new Set(this.ships.filter((s) => s.hp > 0).map((s) => s.team));
         if (teams.size > 1) {
           this.endTimer = null;
@@ -317,6 +319,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
           if (this.endTimer === 0) {
             this.over = true;
             this.winnerTeam = teams.size === 1 ? [...teams][0] : null;
+            this.record.sampleHp(this.ships, this.time, true);
             this.record.finalize(this.time);
           }
         }

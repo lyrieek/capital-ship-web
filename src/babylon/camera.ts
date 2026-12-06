@@ -45,6 +45,7 @@ export function zoomBy(factor: number): number {
 }
 
 export type CameraViewMode = "ortho" | "autoOverview";
+export type ShipCameraHeadingMode = "muzzle" | "hull";
 
 export interface ShipCameraTarget {
   readonly x: number;
@@ -52,6 +53,8 @@ export interface ShipCameraTarget {
   readonly angle: number;
   readonly len: number;
   readonly alive: boolean;
+  readonly turretAngles?: readonly number[];
+  readonly gunMode?: "all" | "aftOnly";
 }
 
 const DEFAULT_OVERVIEW_PITCH_RAD = (32 * Math.PI) / 180;
@@ -65,13 +68,17 @@ const SHIP_VIEW_FOV = 0.85;
 const MAX_SHIP_YAW_OFFSET_RAD = (60 * Math.PI) / 180;
 const MIN_SHIP_PITCH_OFFSET_RAD = (-15 * Math.PI) / 180;
 const MAX_SHIP_PITCH_OFFSET_RAD = (35 * Math.PI) / 180;
+const MIN_SHIP_DISTANCE_SCALE = 0.65;
+const MAX_SHIP_DISTANCE_SCALE = 1.8;
 
 let cameraViewMode: CameraViewMode = "ortho";
 let overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
 let overviewYaw = 0;
 let shipCameraTarget: ShipCameraTarget | null = null;
+let shipCameraHeadingMode: ShipCameraHeadingMode = "muzzle";
 let shipYawOffset = 0;
 let shipPitchOffset = 0;
+let shipDistanceScale = 1;
 let lastTargetX = 0;
 let lastTargetY = 0;
 
@@ -175,10 +182,31 @@ export function getShipCameraTarget(): ShipCameraTarget | null {
   return shipCameraTarget;
 }
 
+export function getShipCameraHeadingMode(): ShipCameraHeadingMode {
+  return shipCameraHeadingMode;
+}
+
+export function setShipCameraHeadingMode(mode: ShipCameraHeadingMode): void {
+  shipCameraHeadingMode = mode;
+  shipYawOffset = 0;
+}
+
+export function toggleShipCameraHeadingMode(): ShipCameraHeadingMode {
+  shipCameraHeadingMode = shipCameraHeadingMode === "muzzle" ? "hull" : "muzzle";
+  shipYawOffset = 0;
+  return shipCameraHeadingMode;
+}
+
+export function adjustShipCameraDistance(factor: number): void {
+  shipDistanceScale = clampAngle(shipDistanceScale * factor, MIN_SHIP_DISTANCE_SCALE, MAX_SHIP_DISTANCE_SCALE);
+}
+
 export function setShipCameraTarget(target: ShipCameraTarget | null): void {
   shipCameraTarget = target;
+  shipCameraHeadingMode = "muzzle";
   shipYawOffset = 0;
   shipPitchOffset = 0;
+  shipDistanceScale = 1;
   if (target && cameraViewMode !== "autoOverview") {
     cameraViewMode = "autoOverview";
     for (const listener of viewModeListeners) listener("autoOverview");
@@ -217,10 +245,20 @@ export function resetCameraViewState(): void {
   overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
   overviewYaw = 0;
   shipCameraTarget = null;
+  shipCameraHeadingMode = "muzzle";
   shipYawOffset = 0;
   shipPitchOffset = 0;
+  shipDistanceScale = 1;
   lastTargetX = 0;
   lastTargetY = 0;
+}
+
+function getShipCameraBaseHeading(target: ShipCameraTarget): number {
+  if (shipCameraHeadingMode === "muzzle" && target.turretAngles && target.turretAngles.length > 0) {
+    const turretIndex = target.gunMode === "aftOnly" ? target.turretAngles.length - 1 : 0;
+    return target.angle + (target.turretAngles[turretIndex] ?? 0);
+  }
+  return target.angle;
 }
 
 function applyShipPerspective(camera: FreeCamera, target: ShipCameraTarget): void {
@@ -234,12 +272,12 @@ function applyShipPerspective(camera: FreeCamera, target: ShipCameraTarget): voi
 
   const shipSceneX = target.x - WORLD_W / 2;
   const shipSceneY = WORLD_H / 2 - target.y;
-  const heading = target.angle + shipYawOffset;
+  const heading = getShipCameraBaseHeading(target) + shipYawOffset;
   const fwdX = Math.cos(heading);
   const fwdY = -Math.sin(heading);
 
-  const backDist = target.len * 0.72;
-  const height = Math.max(42, target.len * 0.42);
+  const backDist = target.len * 0.72 * shipDistanceScale;
+  const height = Math.max(42, target.len * 0.42) * shipDistanceScale;
   camera.position.set(shipSceneX - fwdX * backDist, shipSceneY - fwdY * backDist, -height);
 
   const lookDist = target.len * 2.6;

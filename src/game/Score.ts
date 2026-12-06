@@ -47,53 +47,72 @@ export function scoreGrade(score: number): string {
   return SCORE_COLORS.at(-1)!.grade;
 }
 
+export type ScoreBreakdownKey =
+  | "base"
+  | "shellHitsDealt"
+  | "torpHitsDealt"
+  | "kills"
+  | "damageDealt"
+  | "survivalTime"
+  | "aliveBonus"
+  | "winBonus"
+  | "shellHitsTaken"
+  | "torpHitsTaken"
+  | "damageTaken"
+  | "deathPenalty"
+  | "lowSpeedDeath"
+  | "friendlyFire";
+
+export interface ScoreBreakdownItem {
+  key: ScoreBreakdownKey;
+  delta: number;
+  count?: number;
+}
+
+export interface ScoreBreakdown {
+  total: number;
+  items: ScoreBreakdownItem[];
+}
+
+function lowSpeedPenalty(speedFactor: number | null): number {
+  if (speedFactor === null) return 0;
+  if (speedFactor >= 1.2) return 0;
+  if (speedFactor >= 0.9) return -100;
+  if (speedFactor >= 0.6) return -200;
+  return -300;
+}
+
+/** 计算积分及各项明细，供结算总分与悬浮提示共用同一套权重 */
+export function computeScoreBreakdown(input: ScoreInput): ScoreBreakdown {
+  const items: ScoreBreakdownItem[] = [{ key: "base", delta: 1000 }];
+  let raw = 1000;
+
+  const add = (key: ScoreBreakdownKey, delta: number, count?: number) => {
+    if (delta === 0) return;
+    raw += delta;
+    items.push({ key, delta: Math.round(delta), count });
+  };
+
+  add("shellHitsDealt", 20 * input.shellHitsDealt, input.shellHitsDealt);
+  add("torpHitsDealt", 50 * input.torpHitsDealt, input.torpHitsDealt);
+  add("kills", 300 * input.kills, input.kills);
+  add("damageDealt", 2 * input.damageDealt, Math.round(input.damageDealt));
+  add("survivalTime", Math.min(input.survivalTime * 5, 300), Math.round(input.survivalTime));
+  if (input.alive) add("aliveBonus", 200);
+  if (input.won) add("winBonus", 200);
+
+  add("shellHitsTaken", -50 * input.shellHitsTaken, input.shellHitsTaken);
+  add("torpHitsTaken", -200 * input.torpHitsTaken, input.torpHitsTaken);
+  add("damageTaken", -0.5 * input.damageTaken, Math.round(input.damageTaken));
+  if (!input.alive) add("deathPenalty", -300);
+  add("lowSpeedDeath", lowSpeedPenalty(input.deathSpeedFactor));
+  add("friendlyFire", -(200 * input.friendlyFireHits + input.friendlyFireDamage), input.friendlyFireHits);
+
+  return { total: Math.round(raw), items };
+}
+
 export function computeScore(input: ScoreInput): number {
-  let score = 1000;
-
-  // 基础分
-  // 正向得分
-  // 主炮命中 +20
-  score += 20 * input.shellHitsDealt;
-  // 鱼雷命中 +50
-  score += 50 * input.torpHitsDealt;
-  // 击杀 +300
-  score += 300 * input.kills;
-  // 造成伤害 +2/点
-  score += 2 * input.damageDealt;
-  // 存活 +5/秒，封顶300秒
-  score += Math.min(input.survivalTime * 5, 300);
-  // 战斗结束尚存活 +200
-  if (input.alive) score += 200;
-  // 所在阵营胜利 +200
-  if (input.won) score += 200;
-
-  // 反向得分
-  // 被主炮命中 -50
-  score -= 50 * input.shellHitsTaken;
-  // 被鱼雷命中 -200
-  score -= 200 * input.torpHitsTaken;
-  // 受总伤害 -0.5/点
-  score -= 0.5 * input.damageTaken;
-  // 死亡基础惩罚 -300
-  if (!input.alive) score -= 300;
-
-  // 低速死亡（按死亡瞬间 speedFactor 分段）
-  // 高速机动，不扣分
-  // 正常巡航 -100
-  // 减速 -200（用户基准）
-  // 近乎停船 -300
-  if (input.deathSpeedFactor !== null) {
-    const sf = input.deathSpeedFactor;
-    if (sf >= 1.2) score -= 0;
-    else if (sf >= 0.9) score -= 100;
-    else if (sf >= 0.6) score -= 200;
-    else score -= 300;
-  }
-
-  // 友军误击
-  score -= 200 * input.friendlyFireHits + input.friendlyFireDamage;
-
-  return Math.round(score);
+  return computeScoreBreakdown(input).total;
 }
 
 export interface ScoreResult {

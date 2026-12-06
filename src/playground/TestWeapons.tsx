@@ -389,6 +389,7 @@ function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
     projectilesRef.current.length = 0;
     markersRef.current.length = 0;
     particleFxRef.current?.clear();
+    renderRef.current?.clear();
     setLive(0);
   }, []);
 
@@ -596,7 +597,7 @@ export default function TestWeapons() {
           emitSplash(splash.x, splash.y);
         },
       });
-      weaponRender.sync(projectilesRef.current);
+      weaponRender.sync(projectilesRef.current, dt);
       particleFx.sync(dt);
       updateMarkers(markerPool, markersRef.current, timeRef.current, viewport);
 
