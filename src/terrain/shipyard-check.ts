@@ -3,7 +3,7 @@
 // 不依赖 Babylon：岛岸线由 coastline.ts 的参数化函数描述，
 // 与 3D 网格、小地图用的是同一条岸线。Babylon 的 scene.pick 只能在场景建立后
 // 对网格做射线拾取，不适合做地图加载期的配置校验；这里用解析几何更稳定、更快。
-import { islandRadiusAt } from "./coastline";
+import { islandSdfWorld } from "./coastline";
 import { getTerrainSpec } from "./spec";
 import { SHIPYARD_LAND_BOXES, shipyardBoxLocal, shipyardZoneLocal, toShipyardWorld, type LocalRect } from "./shipyard-zone";
 import { createTerrainItems, type TerrainPlacement } from "./layout";
@@ -72,16 +72,7 @@ function sampleRect(rect: LocalRect, samplesPerAxis: number): Point[] {
 /** 点相对某座岛屿海岸线的有符号距离：负数在陆地上，正数在水面 */
 function islandSignedDistance(island: TerrainItem, x: number, y: number): number {
   const spec = getTerrainSpec("island");
-  const rot = island.rotation ?? 0;
-  const cos = Math.cos(rot);
-  const sin = Math.sin(rot);
-  const dx = x - island.x;
-  const dy = y - island.y;
-  const lx = cos * dx + sin * dy;
-  const ly = -sin * dx + cos * dy;
-  const angle = Math.atan2(ly, lx);
-  const radius = islandRadiusAt(angle, spec, island.seed ?? 0) * (island.scale ?? 1);
-  return Math.hypot(dx, dy) - radius;
+  return islandSdfWorld(island, spec, x, y);
 }
 
 /** 到最近岛屿陆地的有符号距离 */
@@ -101,8 +92,8 @@ function nearestSolidDistance(items: readonly TerrainItem[], x: number, y: numbe
   for (const item of items) {
     const spec = getTerrainSpec(item.kind);
     if (!spec.solid) continue;
-    const radius = spec.collisionRadius * (item.scale ?? 1);
-    const distance = Math.hypot(x - item.x, y - item.y) - radius;
+    const distance =
+      item.kind === "island" ? islandSdfWorld(item, spec, x, y) : Math.hypot(x - item.x, y - item.y) - spec.collisionRadius * (item.scale ?? 1);
     if (distance < best) best = distance;
   }
   return best;
@@ -212,8 +203,9 @@ export function validateTerrainLayout(
   worldWidth: number,
   worldHeight: number,
   options: ShipyardCheckOptions = {},
+  mapSeed = 1,
 ): { ok: boolean; errors: string[] } {
-  const items = createTerrainItems(worldWidth, worldHeight, layout);
+  const items = createTerrainItems(worldWidth, worldHeight, layout, mapSeed);
   const errors: string[] = [];
   for (const item of items) {
     if (item.kind !== "shipyard") continue;

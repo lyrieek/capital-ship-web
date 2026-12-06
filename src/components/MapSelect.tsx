@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import type { GameMap } from "../map";
 import { getZoneSpawn, MAP_TEAM_COLORS } from "../map/types";
 import { getTerrainSpec } from "../terrain/spec";
-import type { TerrainPlacement } from "../terrain/layout";
+import { createTerrainItems } from "../terrain/layout";
+import { getIslandContour } from "../terrain/coastline";
 import { WORLD_H, WORLD_W } from "../game/world";
 import type { ShipEntry } from "../ship/ship-manager";
 import { createFleetShips, FLEET_SCALE_ORDER, type FleetScale, type FleetSelection, type FleetShips, type FleetTeam } from "../game/fleet";
@@ -24,40 +25,56 @@ export interface MapSelectProps {
   onSelect: (map: GameMap, fleets: FleetShips) => void;
 }
 
-function MapTerrain({ terrain }: { terrain: readonly TerrainPlacement[] }) {
+const ISLAND_CONTOUR_SEGMENTS = 48;
+
+function buildIslandPolygonPoints(x: number, y: number, radius: number, seed: number, rotation: number): string {
+  const contour = getIslandContour(seed, ISLAND_CONTOUR_SEGMENTS);
+  const cosR = Math.cos(rotation);
+  const sinR = Math.sin(rotation);
+  const coords: string[] = [];
+  for (const pt of contour) {
+    const r = pt.rNorm * radius;
+    // 局部坐标 Y 向上（与 islandSdfWorld / 3D 网格一致），转回 SVG 世界坐标（Y 向下）需取反
+    const lx = pt.cos * r;
+    const ly = -pt.sin * r;
+    const wx = x + (cosR * lx - sinR * ly);
+    const wy = y + (sinR * lx + cosR * ly);
+    coords.push(`${Math.round(wx)},${Math.round(wy)}`);
+  }
+  return coords.join(" ");
+}
+
+function MapTerrain({ map }: { map: GameMap }) {
+  const items = createTerrainItems(WORLD_W, WORLD_H, map.terrain, map.defaultSeed);
+  const { minimapLand, minimapShore } = map.terrainStyle.palette;
+
   return (
     <g>
-      {terrain.map((placement, index) => {
-        const spec = getTerrainSpec(placement.kind);
-        const radius = spec.radius * (placement.scale ?? 1);
-        const x = placement.u * WORLD_W;
-        const y = placement.v * WORLD_H;
-        if (placement.kind === "shipyard") {
-          const rotation = ((placement.rotation ?? 0) * 180) / Math.PI;
+      {items.map((item) => {
+        const spec = getTerrainSpec(item.kind);
+        const radius = spec.radius * (item.scale ?? 1);
+        if (item.kind === "island") {
+          const points = buildIslandPolygonPoints(item.x, item.y, radius, item.seed ?? 0, item.rotation ?? 0);
+          return <polygon key={item.id} points={points} fill={minimapLand} stroke={minimapShore} strokeWidth={14} strokeLinejoin="round" />;
+        }
+        if (item.kind === "shipyard") {
+          const rotation = ((item.rotation ?? 0) * 180) / Math.PI;
           return (
             <rect
-              key={`${placement.kind}-${index}`}
-              x={x - radius * 0.3}
-              y={y - radius * 0.85}
-              width={radius * 1.2}
-              height={radius * 1.7}
+              key={item.id}
+              x={item.x - radius * 0.1}
+              y={item.y - radius * 0.65}
+              width={radius * 1.1}
+              height={radius * 1.3}
               rx={10}
               fill={spec.color}
-              transform={`rotate(${rotation} ${x} ${y})`}
+              stroke="#7fe3ff"
+              strokeWidth={8}
+              transform={`rotate(${rotation} ${item.x} ${item.y})`}
             />
           );
         }
-        return (
-          <circle
-            key={`${placement.kind}-${index}`}
-            cx={x}
-            cy={y}
-            r={radius}
-            fill={spec.color}
-            stroke="#e7d8ab"
-            strokeWidth={placement.kind === "island" ? 10 : 0}
-          />
-        );
+        return <circle key={item.id} cx={item.x} cy={item.y} r={radius} fill={spec.color} />;
       })}
     </g>
   );
@@ -85,7 +102,7 @@ function MapPreview({ map }: { map: GameMap }) {
           <line key={`h${index}`} x1={0} y1={((index + 1) * WORLD_H) / GRID_STEPS_Y} x2={WORLD_W} y2={((index + 1) * WORLD_H) / GRID_STEPS_Y} />
         ))}
       </g>
-      <MapTerrain terrain={map.terrain} />
+      <MapTerrain map={map} />
       {map.zones.map((zone) => {
         const { minX, maxX, minY, maxY } = zone.bounds;
         const color = MAP_TEAM_COLORS[zone.team];

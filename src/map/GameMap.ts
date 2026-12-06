@@ -7,6 +7,8 @@ import { MIN_ZONE_COUNT, type MapTeam, type MapValidateResult, type MapZone } fr
 import { validateMapZone } from "./RestrictArea";
 import { MapConfigError } from "./errors";
 import { validateTerrainLayout } from "../terrain/shipyard-check";
+import type { TerrainStyle } from "../terrain/style";
+import { TROPICAL_STYLE } from "../terrain/style-tropical";
 import { WORLD_H, WORLD_W } from "../game/world";
 import type { TerrainPlacement } from "../terrain/layout";
 
@@ -22,13 +24,27 @@ export class GameMap {
   readonly zones: readonly MapZone[];
   /** 地形摆位：归一化坐标，与世界尺寸解耦 */
   readonly terrain: readonly TerrainPlacement[];
+  /** 地形渲染风格（由地图决定，不下放给单个摆位） */
+  readonly terrainStyle: TerrainStyle;
+  /** 地图级默认随机种子：驱动未单独指定 seed 的岛屿形态、植被与岩石细节 */
+  readonly defaultSeed: number;
 
-  constructor(id: string, nameKey: string, descriptionKey: string, zones: readonly MapZone[], terrain: readonly TerrainPlacement[]) {
+  constructor(
+    id: string,
+    nameKey: string,
+    descriptionKey: string,
+    zones: readonly MapZone[],
+    terrain: readonly TerrainPlacement[],
+    terrainStyle: TerrainStyle = TROPICAL_STYLE,
+    defaultSeed = 1,
+  ) {
     this.id = id;
     this.nameKey = nameKey;
     this.descriptionKey = descriptionKey;
     this.zones = zones;
     this.terrain = terrain;
+    this.terrainStyle = terrainStyle;
+    this.defaultSeed = defaultSeed;
     this.assertValid();
   }
 
@@ -75,7 +91,7 @@ export class GameMap {
     }
 
     // 船厂必须同时靠陆 + 靠海：在加载地图时检查陆域、船坞与岸线接缝
-    const terrainCheck = validateTerrainLayout(this.terrain, WORLD_W, WORLD_H);
+    const terrainCheck = validateTerrainLayout(this.terrain, WORLD_W, WORLD_H, {}, this.defaultSeed);
     for (const error of terrainCheck.errors) {
       errors.push(`[Map] "${this.id}" ${error}`);
     }

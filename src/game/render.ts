@@ -5,6 +5,7 @@ import type { Engine, FreeCamera, Scene } from "@babylonjs/core";
 import { createOceanSurface, getOceanKind, type OceanSurface } from "../expanse";
 import { createWeaponRender, type WeaponRender } from "../weapons";
 import { createTerrainRender, getTerrainField, type TerrainRender } from "../terrain";
+import { attachPerfScene, detachPerfScene, recordRenderBreakdown, recordSceneStats } from "./perf";
 import type { GameState } from "./types";
 import type { Ship } from "../ship/ship";
 import { H, W } from "./utils";
@@ -16,9 +17,12 @@ import type { RestrictAreaImpl } from "./RestrictAreaImpl";
 import {
   applyZoomToCamera,
   createBabylonScene,
+  elevateOverviewCamera,
+  getShipCameraTarget,
   getViewHeight,
   resetCameraViewState,
   setCameraBaseSize,
+  setShipCameraTarget,
   updateCameraEffect,
   updateCameraViewMode,
 } from "../babylon";
@@ -94,9 +98,10 @@ function createWater() {
     worldWidth: W,
     worldHeight: H,
     viewHeight: getViewHeight(),
-    // 细分数按可见像素密度设定（约 5px/格），不随地图面积线性暴涨
-    segmentsX: 320,
-    segmentsY: 180,
+    // 海面法线与高光均由片元着色器解析计算，顶点仅负责缓和涌浪起伏；
+    // 按 16:9 地图比例使用 64x36 细分即可平滑表现起伏，大幅降低顶点与光栅化开销
+    segmentsX: 64,
+    segmentsY: 36,
     renderingGroupId: RG_WATER,
   });
 }
@@ -106,7 +111,7 @@ function createTerrain() {
   // 这里只把同一份数据画出来，避免两处各建一份、对不上。
   const field = getTerrainField();
   if (!field) return;
-  terrainRender = createTerrainRender({ scene: scene!, renderingGroupId: RG_SHIP });
+  terrainRender = createTerrainRender({ scene: scene!, style: field.style, renderingGroupId: RG_SHIP });
   terrainRender.sync(field.items);
 }
 
@@ -152,6 +157,7 @@ function syncShips(game: GameState) {
 export function disposeRender() {
   restrictError = null;
   shipVisuals.clear();
+  detachPerfScene();
   unbindPointer?.();
   unbindPointer = null;
   shipSelection = null;
@@ -178,13 +184,26 @@ export function disposeRender() {
   scene = null;
 }
 
-export function initRender(canvas: HTMLCanvasElement, areas: readonly RestrictAreaImpl[], viewport: ViewportSize): Engine {
+export interface InitRenderOptions {
+  /** 是否开启 WebGL MSAA */
+  antialias?: boolean;
+  /** 重建渲染器（如切换 MSAA）时保留当前相机焦点、缩放与视角模式 */
+  preserveCamera?: boolean;
+}
+
+export function initRender(
+  canvas: HTMLCanvasElement,
+  areas: readonly RestrictAreaImpl[],
+  viewport: ViewportSize,
+  options?: InitRenderOptions,
+): Engine {
   disposeRender();
   const babylon = createBabylonScene({
     canvas,
     clearColor: [0.04, 0.17, 0.27, 1],
     width: viewport.width,
     height: viewport.height,
+    antialias: options?.antialias,
     autoResize: false,
   });
   engine = babylon.engine;
@@ -193,9 +212,18 @@ export function initRender(canvas: HTMLCanvasElement, areas: readonly RestrictAr
   const selection = new ShipSelection();
   shipSelection = selection;
 
-  // 相机视口按当前可用空间等比计算，初始对准地图中心
-  resetCameraFocus();
-  resetCameraViewState();
+  // 新开对局重置相机到地图中心；仅切换 MSAA 重建上下文时保留当前视角
+  if (options?.preserveCamera) {
+    const activeCamera = scene.activeCamera as FreeCamera | null;
+    if (activeCamera) {
+      applyZoomToCamera(activeCamera);
+      const focus = getCameraFocus();
+      updateCameraViewMode(activeCamera, focus.x, focus.y);
+    }
+  } else {
+    resetCameraFocus();
+    resetCameraViewState();
+  }
 
   // 场景级指针状态机：选择 / 右键移动 / hover；只绑定一次，不随舰船数量增长
   unbindPointer = bindPointerInput(scene, selection, { onMove: moveSelection });
@@ -216,6 +244,7 @@ export function initRender(canvas: HTMLCanvasElement, areas: readonly RestrictAr
     renderingGroupId: RG_FX,
   });
   particleFx = createParticleFx(scene, RG_FX);
+  attachPerfScene(scene);
   return engine;
 }
 
@@ -237,19 +266,38 @@ export function resizeRender(width: number, height: number): void {
 
 export function renderGame(game: GameState, dt = 1 / 60) {
   if (!scene) return;
+  const syncStart = performance.now();
   // 限制区虚线缓慢流动：只改顶点缓冲，不重建网格
   for (const area of restrictAreas ?? []) area.update(dt);
+  // 舰船视角：跟随目标存活时保持焦点同步；目标沉没后切换为自动俯视并抬高视角
+  const activeCamera = scene.activeCamera as FreeCamera | null;
+  const shipTarget = getShipCameraTarget();
+  if (shipTarget) {
+    if (!game.ships.includes(shipTarget as Ship)) {
+      setShipCameraTarget(null);
+    } else if (shipTarget.alive) {
+      setCameraFocus(shipTarget.x, shipTarget.y);
+    } else {
+      setCameraFocus(shipTarget.x, shipTarget.y, 2);
+      elevateOverviewCamera();
+      if (activeCamera) applyZoomToCamera(activeCamera);
+      oceanSurface?.setViewHeight(getViewHeight());
+    }
+  }
   // 大地图视口：跟随选中舰队或交战双方质心；minimap 跳转后短暂保持手动视角
   updateCameraFocus(scene, game.ships, shipSelection?.list ?? [], dt);
-  // 镜头模式（正交 / 自动俯视）与轻微倾斜摆动；放在焦点更新之后
-  const activeCamera = scene.activeCamera as FreeCamera | null;
+  // 镜头模式（正交 / 自动俯视 / 舰船视角）与轻微倾斜摆动；放在焦点更新之后
   const focus = getCameraFocus();
   updateCameraViewMode(activeCamera, focus.x, focus.y);
   updateCameraEffect(activeCamera, game.time);
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
+  const tOcean0 = performance.now();
   const kind = getOceanKind();
   if (oceanSurface && oceanSurface.kind !== kind) oceanSurface.setKind(kind);
   oceanSurface?.refresh(game.time, H / 2 - getCameraFocus().y);
+  const oceanMs = performance.now() - tOcean0;
+
+  const tShips0 = performance.now();
   syncShips(game);
   // 船尾迹：存活且航速超过门槛的船，每走 WAKE_EMIT_SPACING 世界单位才在船尾发一次粒子。
   // 沉船 / 停船后清掉记录，屏上残留粒子按各自生命自然淡出，稳定消失、无残留。
@@ -270,7 +318,18 @@ export function renderGame(game: GameState, dt = 1 / 60) {
     const tailY = ship.y - Math.sin(ship.angle) * (ship.len / 2 + WAKE_TAIL_OFFSET);
     emitWake(tailX, tailY, ship.angle, speed);
   }
+  const shipsMs = performance.now() - tShips0;
+
+  const tFx0 = performance.now();
   weaponRender?.sync(game.projectiles);
   particleFx?.sync(dt);
+  const weaponsFxMs = performance.now() - tFx0;
+  const renderSyncMs = performance.now() - syncStart;
+
+  const bjsStart = performance.now();
   scene.render();
+  const bjsRenderMs = performance.now() - bjsStart;
+
+  recordRenderBreakdown(oceanMs, shipsMs, weaponsFxMs, renderSyncMs, bjsRenderMs);
+  recordSceneStats(scene.getActiveMeshes().length, scene.getTotalVertices());
 }

@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Route, Routes, NavLink } from "react-router-dom";
 import LanguageSwitcher from "./components/LanguageSwitcher";
@@ -13,6 +13,18 @@ const ShipListPage = lazy(() => import("./components/ShipList"));
 
 function App() {
   const { t } = useTranslation();
+  const [showHeader, setShowHeader] = useState(() => new URLSearchParams(globalThis.location.search).get("hideHeader") !== "1");
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        setShowHeader((prev) => !prev);
+      }
+    };
+    globalThis.addEventListener("keydown", handleKeyDown);
+    return () => globalThis.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   const NAV_ITEMS = [
     // 根路径必须加 end
@@ -26,16 +38,18 @@ function App() {
 
   return (
     <div className="app">
-      <header className="app-header">
-        <nav className="app-nav">
-          {NAV_ITEMS.map(({ to, label, end }) => (
-            <NavLink key={to} to={to} end={end} className={({ isActive }) => (isActive ? "active" : "")}>
-              {label}
-            </NavLink>
-          ))}
-          <LanguageSwitcher />
-        </nav>
-      </header>
+      {showHeader && (
+        <header className="app-header">
+          <nav className="app-nav">
+            {NAV_ITEMS.map(({ to, label, end }) => (
+              <NavLink key={to} to={to} end={end} className={({ isActive }) => (isActive ? "active" : "")}>
+                {label}
+              </NavLink>
+            ))}
+            <LanguageSwitcher />
+          </nav>
+        </header>
+      )}
       <main className="app-main">
         <Suspense fallback={<div className="app-loading">Loading...</div>}>
           <Routes>

@@ -79,7 +79,7 @@ function prepareMap(map: GameMap): { red: RestrictAreaImpl; blue: RestrictAreaIm
   currentMap = map;
 
   // 摆船（RestrictArea）和碰撞都要查地物表，所以必须在 reset() 之前建好
-  setTerrainField(new TerrainField(createTerrainItems(W, H, map.terrain)));
+  setTerrainField(new TerrainField(createTerrainItems(W, H, map.terrain, map.defaultSeed), 0, map.terrainStyle));
   restrictAreas = map.zones.map((zone) => new RestrictAreaImpl(zone));
 
   const red = restrictAreas.find((area) => area.team === "red");

@@ -1,6 +1,10 @@
-// Terrain barrel export：岛屿 / 礁石 / 船厂
+// Terrain barrel export：岛屿 / 礁石 / 船厂 / 风格
 export * from "./types";
 export * from "./spec";
+export * from "./style";
+export * from "./style-tropical";
+export * from "./style-boreal";
+export * from "./coastline";
 export * from "./layout";
 export * from "./shipyard-zone";
 export * from "./shipyard-check";

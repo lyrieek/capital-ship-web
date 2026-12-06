@@ -298,23 +298,23 @@ function makeSortableHeaderCell(
   align: TextAlign,
   onClick: () => void,
 ): Control {
-  const panel = new StackPanel(name);
-  panel.isVertical = false;
-  panel.width = "100%";
-  panel.height = "100%";
-  panel.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
-  panel.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
-  panel.isPointerBlocker = true;
-  panel.hoverCursor = "pointer";
-  panel.onPointerUpObservable.add(() => onClick());
+  const cell = new Rectangle(name);
+  cell.thickness = 0;
+  cell.width = "100%";
+  cell.height = "100%";
+  cell.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  cell.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  cell.isPointerBlocker = true;
+  cell.hoverCursor = "pointer";
+  cell.onPointerUpObservable.add(() => onClick());
 
   const block = makeText(`${name}_text`, text, color, fontSize, fontWeight);
   block.width = "100%";
   block.height = "100%";
   alignText(block, align);
-  panel.addControl(block);
+  cell.addControl(block);
 
-  return panel;
+  return cell;
 }
 
 function createResultsGrid(

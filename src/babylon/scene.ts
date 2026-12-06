@@ -1,8 +1,29 @@
 import { Color3, Color4, Engine, HemisphericLight, Scene, Vector3 } from "@babylonjs/core";
 import { createOrthoCamera } from "./camera";
 
-// 高分屏最多按 2x 渲染：海面是逐像素着色器，4K 全屏按 3x 会白白多渲染一倍像素。
-const MAX_RENDER_PIXEL_RATIO = 2;
+// 保持 1:1 CSS 像素：海面为全屏逐像素着色器，超采样会成倍拉高 GPU 耗时。
+const MAX_RENDER_PIXEL_RATIO = 1;
+
+// MSAA 开关状态：默认关闭以保证中低端显卡/集显稳 60fps，可在 HUD 实时切换对比画质与帧率。
+let msaaEnabled = false;
+const msaaListeners = new Set<(enabled: boolean) => void>();
+
+export function getMsaaEnabled(): boolean {
+  return msaaEnabled;
+}
+
+export function setMsaaEnabled(enabled: boolean): void {
+  if (msaaEnabled === enabled) return;
+  msaaEnabled = enabled;
+  for (const listener of msaaListeners) listener(msaaEnabled);
+}
+
+export function subscribeMsaaEnabled(listener: (enabled: boolean) => void): () => void {
+  msaaListeners.add(listener);
+  return () => {
+    msaaListeners.delete(listener);
+  };
+}
 
 export interface BabylonSceneOptions {
   canvas: HTMLCanvasElement;
@@ -10,6 +31,8 @@ export interface BabylonSceneOptions {
   width?: number;
   height?: number;
   positionZ?: number;
+  /** 是否开启 WebGL 硬件抗锯齿（MSAA），默认读取全局 msaaEnabled 设置 */
+  antialias?: boolean;
   /** 保留绘制缓冲：只有需要截图 / readPixels 时才开启，默认关闭以省一次缓冲拷贝 */
   preserveDrawingBuffer?: boolean;
   /** 是否由场景内部监听画布 ResizeObserver 自动 resize（外部已有统一 resize 调度时可设为 false） */
@@ -29,10 +52,11 @@ export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
     width = 1600,
     height = 900,
     positionZ = -100,
+    antialias = msaaEnabled,
     preserveDrawingBuffer = false,
     autoResize = true,
   } = options;
-  const engine = new Engine(canvas, true, { preserveDrawingBuffer, stencil: true }, true);
+  const engine = new Engine(canvas, antialias, { preserveDrawingBuffer, stencil: true, powerPreference: "high-performance" }, true);
   engine.setHardwareScalingLevel(1 / Math.min(globalThis.devicePixelRatio || 1, MAX_RENDER_PIXEL_RATIO));
   const scene = new Scene(engine);
   scene.clearColor = new Color4(...clearColor);

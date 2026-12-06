@@ -2,11 +2,24 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { PointerEventTypes, type Scene, type FreeCamera } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
 import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultiplier, clearGameInstance } from "../game/Game";
+import { endPerfFrame, recordSimSample } from "../game/perf";
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
 import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
 import { setTerrainField } from "../terrain";
-import { adjustCameraTilt, applyZoomToCamera, getCameraViewMode, getZoom, setCameraViewMode, zoomBy } from "../babylon";
+import {
+  adjustCameraTilt,
+  applyZoomToCamera,
+  getCameraViewMode,
+  getMsaaEnabled,
+  getShipCameraTarget,
+  getZoom,
+  setCameraViewMode,
+  setShipCameraTarget,
+  subscribeMsaaEnabled,
+  zoomBy,
+} from "../babylon";
 import { bindAttackKey } from "../game/selection";
+import { isUiBlocking } from "../game/ui-state";
 import { W, H } from "../game/utils";
 import { MIN_VIEW_H, MIN_VIEW_W } from "../game/world";
 import { fitViewport, type ViewportSize } from "../game/viewport";
@@ -59,7 +72,7 @@ function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
     const dy = event.clientY - lastY;
     lastX = event.clientX;
     lastY = event.clientY;
-    adjustCameraTilt(dx * 0.005, dy * 0.005);
+    adjustCameraTilt(-dx * 0.005, -dy * 0.005);
   };
   const onPointerUp = () => {
     dragging = false;
@@ -96,8 +109,10 @@ interface BattleStageProps {
 function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const sceneRef = useRef<Scene | null>(null);
+  const [scene, setScene] = useState<Scene | null>(null);
+  const renderedGameRef = useRef<ReturnType<typeof getGameInstance>>(null);
   const [sceneVersion, setSceneVersion] = useState(0);
+  const [msaa, setMsaa] = useState(() => getMsaaEnabled());
   const [gameOver, setGameOver] = useState(false);
   const [winnerTeam, setWinnerTeam] = useState<"red" | "blue" | null>(null);
   // 结算数据在战斗结束瞬间抓成快照，之后不再依赖随时可能被清理的 gameInstance。
@@ -150,13 +165,11 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
 
   const ready = viewport !== null;
 
-  // 只在首次拿到合法视口时创建场景；之后窗口变化只做 resize，不重建对局。
-  useEffect(() => {
-    if (!ready) return;
-    const canvas = canvasRef.current;
-    const size = viewportRef.current;
-    if (!canvas || !size) return;
+  // 订阅 HUD 的 MSAA 开关：切换时仅重建 WebGL 画布上下文，不重置当前对局
+  useEffect(() => subscribeMsaaEnabled(setMsaa), []);
 
+  // 对局生命周期：只在切换地图 / 编队时重建 Game 与地形数据
+  useEffect(() => {
     // 新对局：清掉上一局的结算快照，避免面板闪回旧记录
     gameOverRef.current = false;
     winnerTeamRef.current = null;
@@ -167,18 +180,37 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
 
     // 地图决定地形摆位与限制区；initializeGame 必须在 initRender 之前完成。
     initializeGame(map, fleets);
-    const engine = initRender(canvas, getRestrictAreas(), size);
-    sceneRef.current = engine.scenes[0] ?? null;
+
+    return () => {
+      renderedGameRef.current = null;
+      clearGameInstance();
+      setTerrainField(null);
+    };
+  }, [map, fleets]);
+
+  // 渲染生命周期：首次拿到合法视口时创建 Babylon 场景；切换 MSAA 时只重建画布上下文并保留相机与对局。
+  useEffect(() => {
+    if (!ready) return;
+    const canvas = canvasRef.current;
+    const size = viewportRef.current;
+    const activeGame = getGameInstance();
+    if (!canvas || !size || !activeGame) return;
+
+    const preserveCamera = renderedGameRef.current === activeGame;
+    renderedGameRef.current = activeGame;
+
+    const engine = initRender(canvas, getRestrictAreas(), size, { antialias: msaa, preserveCamera });
+    const nextScene = engine.scenes[0] ?? null;
+    setScene(nextScene);
     setSceneVersion((v) => v + 1);
 
     // F key: make the selected ships fire at the mouse world position.
     const selection = getShipSelection();
-    const scene = sceneRef.current;
-    if (scene && selection) {
-      bindAttackKey(scene, () => {
+    if (nextScene && selection) {
+      bindAttackKey(nextScene, () => {
         const game = getGameInstance();
         if (!game) return;
-        const aim = scenePointToWorld(scene, scene.pointerX, scene.pointerY) ?? mouseRef.current;
+        const aim = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY) ?? mouseRef.current;
         mouseRef.current = aim;
         game.focusFireAt(selection.list, aim.x, aim.y);
       });
@@ -186,16 +218,16 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
 
     const detachMiddleTilt = attachMiddleTiltControls(canvas);
 
-    const pointerObserver = scene?.onPointerObservable.add((info) => {
+    const pointerObserver = nextScene?.onPointerObservable.add((info) => {
       if (info.type === PointerEventTypes.POINTERMOVE) {
-        const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        const point = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY);
         if (point) mouseRef.current = point;
         return;
       }
       if (info.type === PointerEventTypes.POINTERWHEEL) {
         const event = info.event as WheelEvent;
         if (event.cancelable) event.preventDefault();
-        const before = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        const before = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY);
         if (!before) return;
 
         const factor = Math.exp(-event.deltaY * 0.0012);
@@ -203,10 +235,10 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
         zoomBy(factor);
         if (getZoom() === oldZoom) return;
 
-        const camera = scene.activeCamera as FreeCamera | null;
+        const camera = nextScene.activeCamera as FreeCamera | null;
         if (camera) applyZoomToCamera(camera);
 
-        const after = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        const after = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY);
         if (!after) return;
         const focus = getCameraFocus();
         setCameraFocus(focus.x + before.x - after.x, focus.y + before.y - after.y, 2);
@@ -217,9 +249,30 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     const panKeys = panKeysRef.current;
     const handleKeyDown = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
-      if (!PAN_KEYS.has(key) || isEditableTarget(event.target)) return;
+      if (isEditableTarget(event.target)) return;
       // Don't swallow browser shortcuts like Ctrl+D / Cmd+W.
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+      if (key === "e" && !event.repeat && !isUiBlocking()) {
+        const selected = getShipSelection()?.list ?? [];
+        const currentTarget = getShipCameraTarget();
+        if (selected.length === 1 && selected[0].alive) {
+          event.preventDefault();
+          if (currentTarget === selected[0]) {
+            setShipCameraTarget(null);
+            setCameraViewMode("autoOverview");
+          } else {
+            setShipCameraTarget(selected[0]);
+          }
+        } else if (currentTarget) {
+          event.preventDefault();
+          setShipCameraTarget(null);
+          setCameraViewMode("autoOverview");
+        }
+        return;
+      }
+
+      if (!PAN_KEYS.has(key)) return;
       event.preventDefault();
       panKeys.add(key);
     };
@@ -244,10 +297,13 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       if (!game) {
         // 对局实例被外部清理的瞬间（例如热更新 / 重挂载）不推进模拟，
         // 但仍渲染最后一帧，避免已打开的结算面板跟着整屏消失。
-        scene?.render();
+        nextScene?.render();
         return;
       }
+      const frameStart = performance.now();
+      const simStart = frameStart;
       game.update(dt);
+      recordSimSample(performance.now() - simStart);
 
       // Keyboard panning uses real time and is not affected by 2x game speed.
       const dx = (panKeys.has("d") || panKeys.has("arrowright") ? 1 : 0) - (panKeys.has("a") || panKeys.has("arrowleft") ? 1 : 0);
@@ -259,6 +315,7 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       }
 
       renderGame(game, dt);
+      endPerfFrame(performance.now() - frameStart, now);
 
       // Restrict-area errors stop the loop and show a modal instead of drawing out-of-bounds ships.
       const err = getRestrictError();
@@ -290,15 +347,12 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
       globalThis.removeEventListener("keyup", handleKeyUp);
       globalThis.removeEventListener("blur", handleBlur);
       panKeys.clear();
-      if (pointerObserver && scene) scene.onPointerObservable.remove(pointerObserver);
+      if (pointerObserver && nextScene) nextScene.onPointerObservable.remove(pointerObserver);
       engine.stopRenderLoop();
       disposeRender();
-      clearGameInstance();
-      setTerrainField(null);
-      sceneRef.current = null;
-      setSceneVersion(0);
+      setScene(null);
     };
-  }, [map, fleets, ready]);
+  }, [map, fleets, ready, msaa]);
 
   // 可用空间变化后同步相机 / HUD / 海面与 backbuffer。
   useLayoutEffect(() => {
@@ -311,7 +365,6 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
     onChangeMap();
   }, [onChangeMap]);
 
-  const scene = sceneRef.current;
   const winnerText = winnerTeam === "red" ? t("hud.winnerRed") : winnerTeam === "blue" ? t("hud.winnerBlue") : t("hud.winnerDraw");
   const subtitle = t("battleRecord.mapInfo", { name: t(map.nameKey) });
   const stageHidden = tooSmall || viewport === null;
@@ -322,7 +375,13 @@ function BattleStage({ map, fleets, onChangeMap }: BattleStageProps) {
         className={stageHidden ? "battle-stage is-blocked" : "battle-stage"}
         style={viewport ? { width: viewport.width, height: viewport.height } : undefined}
       >
-        <canvas ref={canvasRef} id="c" className="battle-canvas" />
+        <canvas
+          key={msaa ? "msaa-on" : "msaa-off"}
+          ref={canvasRef}
+          id="c"
+          className="battle-canvas"
+          onContextMenu={(event) => event.preventDefault()}
+        />
         {scene ? <Hud key={sceneVersion} scene={scene} allow2x={true} /> : null}
         <Minimap />
         <BattleResult

@@ -1,5 +1,6 @@
 // 纯 2D 碰撞：舰船用胶囊（沿航向线段 + 半舰宽）精确近似，地形用 TerrainField 的实际岸线/礁石半径。
 // 不 import Babylon：模拟可以在固定步长 / 回放 / 服务端里独立运行。
+import { getIslandMaxRadiusRatio, getTerrainSpec, islandSdfNormalWorld, islandSdfWorld } from "../terrain";
 import { terrainRadiusAt, type TerrainField } from "../terrain/field";
 import type { ShipMotionTarget } from "../ship/ship";
 import { shipBounds } from "../ship/bounds";
@@ -77,6 +78,44 @@ function closestPointsBetweenSegments(a: Point2D, b: Point2D, c: Point2D, d: Poi
   };
 }
 
+function computeTerrainPushSample(
+  item: TerrainField["items"][number],
+  cx: number,
+  cy: number,
+  radius: number,
+): { push: number; nx: number; ny: number } | null {
+  if (item.kind === "island") {
+    const spec = getTerrainSpec("island");
+    const minClearance = radius + 4;
+    const maxR = spec.radius * (item.scale ?? 1) * getIslandMaxRadiusRatio(item.seed ?? 0) + minClearance;
+    const dx = cx - item.x;
+    const dy = cy - item.y;
+    if (dx * dx + dy * dy > maxR * maxR) return null;
+    const sdf = islandSdfWorld(item, spec, cx, cy);
+    if (sdf >= minClearance) return null;
+    const normal = islandSdfNormalWorld(item, spec, cx, cy);
+    return { push: minClearance - sdf, nx: normal.nx, ny: normal.ny };
+  }
+
+  const itemRadius = terrainRadiusAt(item, cx, cy);
+  if (itemRadius <= 0) return null;
+
+  let ox = cx - item.x;
+  let oy = cy - item.y;
+  let distance = Math.hypot(ox, oy);
+  const minDistance = itemRadius + radius;
+  if (distance >= minDistance) return null;
+
+  // 正好落在圆心：任取一个方向推出去，避免除零
+  if (distance < 0.001) {
+    ox = 1;
+    oy = 0;
+    distance = 1;
+  }
+
+  return { push: minDistance - distance, nx: ox / distance, ny: oy / distance };
+}
+
 /**
  * 把舰船推出地形。
  * 船体近似为「沿航向的线段 + 半舰宽」，逐岛求线段到圆心的最近点，
@@ -106,29 +145,11 @@ export function resolveShipTerrain(ship: ShipMotionTarget, field: TerrainField):
       let bestNy = 0;
 
       for (const t of sampleTs) {
-        const cx = ax + abx * t;
-        const cy = ay + aby * t;
-        const itemRadius = terrainRadiusAt(item, cx, cy);
-        if (itemRadius <= 0) continue;
-
-        let ox = cx - item.x;
-        let oy = cy - item.y;
-        let distance = Math.hypot(ox, oy);
-        const minDistance = itemRadius + radius;
-        if (distance >= minDistance) continue;
-
-        // 正好落在圆心：任取一个方向推出去，避免除零
-        if (distance < 0.001) {
-          ox = 1;
-          oy = 0;
-          distance = 1;
-        }
-
-        const push = minDistance - distance;
-        if (push > bestPush) {
-          bestPush = push;
-          bestNx = ox / distance;
-          bestNy = oy / distance;
+        const hit = computeTerrainPushSample(item, ax + abx * t, ay + aby * t, radius);
+        if (hit && hit.push > bestPush) {
+          bestPush = hit.push;
+          bestNx = hit.nx;
+          bestNy = hit.ny;
         }
       }
 

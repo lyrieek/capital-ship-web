@@ -210,6 +210,7 @@
   width: 100%;
   height: 100%;
   touch-action: none;
+  outline: none;
 }
 
 /* 可用空间小于 1600x900 时的提示 */

@@ -9,8 +9,10 @@
 //   - 贴岸推出：game/collision.ts（舰船胶囊 vs 地形圆）；
 //   - 提前拐弯：这里（avoidAngle / avoidSide），避免船一头顶死在岸上。
 import { getTerrainSpec } from "./spec";
-import { islandRadiusAt } from "./coastline";
+import { getIslandMaxRadiusRatio, islandRadiusAt, islandSdfWorld } from "./coastline";
 import { isInShipyardZone } from "./shipyard-zone";
+import type { TerrainStyle } from "./style";
+import { TROPICAL_STYLE } from "./style-tropical";
 import type { TerrainBounds, TerrainItem } from "./types";
 
 /** 自动摆位时的默认尝试次数 */
@@ -89,12 +91,15 @@ export function terrainRadiusAt(item: TerrainItem, x: number, y: number): number
 export class TerrainField {
   /** 全部地物（只读） */
   readonly items: readonly TerrainItem[];
+  /** 地图地形风格 */
+  readonly style: TerrainStyle;
   /** 额外安全边距（世界单位）：船与岸线之间留一点余量 */
   private readonly padding: number;
 
-  constructor(items: readonly TerrainItem[], padding = 0) {
+  constructor(items: readonly TerrainItem[], padding = 0, style: TerrainStyle = TROPICAL_STYLE) {
     this.items = items;
     this.padding = padding;
+    this.style = style;
   }
 
   /**
@@ -104,8 +109,20 @@ export class TerrainField {
    */
   isBlockedCircle(x: number, y: number, radius: number): boolean {
     for (const item of this.items) {
-      const itemR = terrainRadiusAt(item, x, y);
-      if (itemR <= 0) continue;
+      const spec = getTerrainSpec(item.kind);
+      if (!spec.solid) continue;
+      if (item.kind === "island") {
+        const scale = item.scale ?? 1;
+        const margin = radius + this.padding + ISLAND_SHORELINE_MARGIN;
+        const maxR = spec.radius * scale * getIslandMaxRadiusRatio(item.seed ?? 0) + margin;
+        const dx = x - item.x;
+        const dy = y - item.y;
+        if (dx * dx + dy * dy > maxR * maxR) continue;
+        const sdf = islandSdfWorld(item, spec, x, y);
+        if (sdf <= margin) return true;
+        continue;
+      }
+      const itemR = spec.collisionRadius * (item.scale ?? 1);
       const r = itemR + radius + this.padding;
       const dx = x - item.x;
       const dy = y - item.y;
@@ -123,9 +140,12 @@ export class TerrainField {
   distanceToLand(x: number, y: number): number {
     let best = Infinity;
     for (const item of this.items) {
-      const r = terrainRadiusAt(item, x, y);
-      if (r <= 0) continue;
-      const d = Math.hypot(x - item.x, y - item.y) - r;
+      const spec = getTerrainSpec(item.kind);
+      if (!spec.solid) continue;
+      const d =
+        item.kind === "island"
+          ? islandSdfWorld(item, spec, x, y) - ISLAND_SHORELINE_MARGIN
+          : Math.hypot(x - item.x, y - item.y) - spec.collisionRadius * (item.scale ?? 1);
       if (d < best) best = d;
     }
     return best;

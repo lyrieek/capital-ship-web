@@ -3,12 +3,13 @@
 import { useEffect, useRef, type PointerEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { getGameInstance, getRestrictAreas } from "../game/Game";
+import { recordMinimapSample } from "../game/perf";
 import { getShipSelection } from "../game/render";
 import { focusCameraAt, getCameraFocus } from "../game/camera-focus";
 import { getTeamRestrictColor } from "../map";
 import { WORLD_H, WORLD_W } from "../game/world";
 import { getViewHeight, getViewWidth } from "../babylon";
-import { getTerrainField, getTerrainSpec, islandRadiusAt, SHIPYARD_LAND_BOXES, shipyardBoxLocal, shipyardZoneLocal } from "../terrain";
+import { getIslandContour, getTerrainField, getTerrainSpec, SHIPYARD_LAND_BOXES, shipyardBoxLocal, shipyardZoneLocal } from "../terrain";
 
 // Internal resolution is 2x the displayed size for crisp lines.
 const MM_W = 440;
@@ -22,8 +23,6 @@ const OCEAN_CENTER = "#177d96";
 const OCEAN_EDGE = "#0b4254";
 const GRID = "rgba(190, 235, 255, 0.10)";
 const VIEWPORT_COLOR = "rgba(240, 250, 255, 0.9)";
-// 岛屿沙滩描边：和 3D 网格里的沙滩顶点色保持一致
-const ISLAND_SHORE = "#e7d8ab";
 // 船坞检测区描边：和 shipyard.ts 里的框同色
 const SHIPYARD_ZONE = "#7fe3ff";
 
@@ -57,21 +56,23 @@ function drawTerrain(ctx: CanvasRenderingContext2D): void {
 
     if (item.kind === "island") {
       const seed = item.seed ?? 0;
-      const steps = 32;
+      const contour = getIslandContour(seed, 48);
+      const radiusScaled = spec.radius * scale;
       ctx.beginPath();
-      for (let i = 0; i < steps; i++) {
-        const angle = (i / steps) * Math.PI * 2;
-        const r = islandRadiusAt(angle, spec, seed) * scale;
-        const x = (item.x + Math.cos(angle) * r) * SCALE_X;
-        const y = (item.y + Math.sin(angle) * r) * SCALE_Y;
+      for (let i = 0; i < contour.length; i++) {
+        const pt = contour[i];
+        const r = pt.rNorm * radiusScaled;
+        const x = (item.x + pt.cos * r) * SCALE_X;
+        // 岸线角度定义在场景坐标（Y 向上），转回世界/小地图坐标（Y 向下）需对 sin 取反，与 3D 网格及船厂方向完全对齐
+        const y = (item.y - pt.sin * r) * SCALE_Y;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.closePath();
-      ctx.fillStyle = spec.color;
+      ctx.fillStyle = field.style.palette.minimapLand;
       ctx.fill();
-      // 沙滩描边：让岛在海图上有海岸线，而不是一块纯色
-      ctx.strokeStyle = ISLAND_SHORE;
+      // 沙滩/砾滩描边：与当前地图的 TerrainStyle 保持一致
+      ctx.strokeStyle = field.style.palette.minimapShore;
       ctx.lineWidth = 1.2;
       ctx.stroke();
       continue;
@@ -262,7 +263,9 @@ export default function Minimap() {
     let lastPaint = 0;
     const frame = (now: number) => {
       if (dragging || now - lastPaint >= MINIMAP_INTERVAL_MS) {
+        const t0 = performance.now();
         paintMinimap(ctx);
+        recordMinimapSample(performance.now() - t0);
         lastPaint = now;
       }
       raf = requestAnimationFrame(frame);

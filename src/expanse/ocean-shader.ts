@@ -26,15 +26,18 @@ const WAVE_CHUNK = `
          + 0.60 * sin(dot(p, vec2(-0.630, 0.780)) * 0.0024 - t * 0.11);
   }
 
-  // 主体涌浪：不同方向/波长/速度的四列行波
-  vec3 waveSwell(vec2 p, float t) {
-    float warp = waveWarp(p, t);
+  // 主体涌浪：不同方向/波长/速度的四列行波（接收外部已算好的 warp，避免片元重复计算）
+  vec3 waveSwellWithWarp(vec2 p, float t, float warp) {
     vec3 acc = vec3(0.0);
     acc = addWave(acc, p, WAVE_MAIN_DIR, WAVE_MAIN_FREQ, 7.00, WAVE_MAIN_SPEED, t, warp);
     acc = addWave(acc, p, vec2(0.851, 0.525), 0.029, 3.20, 1.55, t, warp * 0.6);
     acc = addWave(acc, p, vec2(-0.548, 0.836), 0.047, 1.50, 2.10, t, warp * 0.4);
     acc = addWave(acc, p, vec2(0.955, -0.297), 0.081, 0.70, 2.90, t, 0.0);
     return acc;
+  }
+
+  vec3 waveSwell(vec2 p, float t) {
+    return waveSwellWithWarp(p, t, waveWarp(p, t));
   }
 
   // 波峰线：主浪相位 + 缓慢摆动，泡沫沿着这条线走
@@ -144,8 +147,9 @@ export const OCEAN_FRAGMENT_SHADER = `
   void main(void) {
     vec2 p = vPosition.xy;
 
-    // 解析法线：涌浪 + 细浪一起算
-    vec3 swell = waveSwell(p, uTime);
+    // 解析法线：涌浪 + 细浪一起算，并复用同一份 waveWarp 给后续波峰线使用
+    float warp = waveWarp(p, uTime);
+    vec3 swell = waveSwellWithWarp(p, uTime, warp);
     vec3 ripple = waveRipple(p, uTime);
     vec2 grad = (swell.yz + ripple.yz) * uAmplitude;
     float slope = length(grad);
@@ -165,28 +169,37 @@ export const OCEAN_FRAGMENT_SHADER = `
     float vgrad = clamp(abs(p.y - uFocusY) / max(uHalfHeight, 1.0), 0.0, 1.0);
     vec3 base = mix(uColorCenter, uColorEdge, vgrad);
 
-    // 波峰带：亮带随浪走，是画面里最显眼的结构
-    float band = waveBand(p, uTime);
+    // 波峰线：直接复用上面已算好的 warp
+    float crestPhase = dot(p, WAVE_MAIN_DIR) * WAVE_MAIN_FREQ + uTime * WAVE_MAIN_SPEED + warp;
+    float crest = sin(crestPhase + 0.18 * sin(dot(p, vec2(-0.548, 0.836)) * 0.018 + uTime * 1.4));
+    float main2 = sin(dot(p, vec2(0.851, 0.525)) * 0.029 + uTime * 1.55);
+    float band = clamp(0.80 * crest + 0.20 * main2, -1.0, 1.0) * 0.5 + 0.5;
     base *= mix(0.90, 1.10, band);
 
     // 坡面反光：坡度越大越偏天空色
     base = mix(base, uSkyColor, clamp(slope * 0.4, 0.0, 0.16));
 
-    // 焦散（浅海）
-    base += caustic(p, uTime) * uCausticAmount * uColorCenter * 0.22;
+    // 焦散（浅海，仅强度 > 0 时计算）
+    if (uCausticAmount > 0.001) {
+      base += caustic(p, uTime) * uCausticAmount * uColorCenter * 0.22;
+    }
 
-    // 白沫（浅海）：落在波峰线上，边缘柔和、浓淡不均
-    float foam = smoothstep(0.90, 1.0, waveCrest(p, uTime)) * uFoamAmount;
-    foam *= 0.30 + 0.70 * valueNoise(p * 0.06 + vec2(uTime * 0.30, uTime * 0.12));
-    base = mix(base, vec3(0.82, 0.92, 0.98), clamp(foam, 0.0, 1.0));
+    // 白沫（浅海，仅强度 > 0 且靠近波峰时计算噪波）
+    if (uFoamAmount > 0.001 && crest > 0.88) {
+      float foam = smoothstep(0.90, 1.0, crest) * uFoamAmount;
+      foam *= 0.30 + 0.70 * valueNoise(p * 0.06 + vec2(uTime * 0.30, uTime * 0.12));
+      base = mix(base, vec3(0.82, 0.92, 0.98), clamp(foam, 0.0, 1.0));
+    }
 
     // 漫反射 + 高光
     vec3 color = base * (0.62 + 0.38 * ndl);
     color += vec3(1.0, 0.97, 0.90) * (spec + sheen);
 
-    // 浮游闪烁（深海）：只在高光附近显现
-    float glint = sparkle(p, uTime) * uSparkleAmount;
-    color += vec3(0.75, 0.90, 1.0) * glint * (0.20 + spec * 2.0);
+    // 浮游闪烁（深海，仅强度 > 0 时计算）
+    if (uSparkleAmount > 0.001) {
+      float glint = sparkle(p, uTime) * uSparkleAmount;
+      color += vec3(0.75, 0.90, 1.0) * glint * (0.20 + spec * 2.0);
+    }
 
     gl_FragColor = vec4(color, 1.0);
   }

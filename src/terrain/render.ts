@@ -6,8 +6,11 @@ import { worldToScene } from "../babylon";
 import { createIslandMaterial, createIslandMesh, createIslandShoalMesh, islandSurfaceZ } from "./island";
 import { createReefMaterial, createReefMesh, createReefShoalMesh } from "./reef";
 import { createShipyardCraneMesh, createShipyardFlagMesh, createShipyardMaterial, createShipyardMesh } from "./shipyard";
-import { createPalmForest, placePalms, type PalmInstance } from "./palm";
+import { createBushForest, createTreeForest, placeIslandFoliage } from "./foliage";
+import { createRockPrototype, createSoilMoundPrototype, createThinInstanceBatch, placeIslandProps, type PropInstance } from "./props";
 import { getTerrainSpec, type TerrainSpec } from "./spec";
+import type { TerrainStyle } from "./style";
+import { TROPICAL_STYLE } from "./style-tropical";
 import { TERRAIN_KINDS, type TerrainItem, type TerrainKind } from "./types";
 
 /** 地物 Z 值：与海面同高，靠渲染分组压在海面之上 */
@@ -32,6 +35,8 @@ const FACTORIES: Record<TerrainKind, TerrainFactory> = {
 export interface TerrainRenderOptions {
   /** Babylon 场景 */
   scene: Scene;
+  /** 地图地形风格，缺省热带海岛风 */
+  style?: TerrainStyle;
   /** 渲染分组，缺省 TERRAIN_RENDERING_GROUP */
   renderingGroupId?: number;
   /** 场景 Z 值，缺省 TERRAIN_Z */
@@ -99,6 +104,7 @@ function createAnimatedShipyardParts(
 /** 创建地物渲染器 */
 export function createTerrainRender(options: TerrainRenderOptions): TerrainRender {
   const { scene } = options;
+  const style = options.style ?? TROPICAL_STYLE;
   const renderingGroupId = options.renderingGroupId ?? TERRAIN_RENDERING_GROUP;
   const z = options.z ?? TERRAIN_Z;
 
@@ -110,8 +116,11 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
   // 浅滩 / 碎浪裙边：所有岛屿与礁石共享同一份半透明合批（1 次绘制）
   let shoalBatch: Mesh | null = null;
   let shoalMaterial: StandardMaterial | null = null;
-  // 棕榈林：所有大岛的棕榈共享同一份 thin instance 网格（二次渲染）
-  let palmForest: Mesh | null = null;
+  // 岛屿 3D 装饰：树木、灌木、岩石、土壤堆（各 1 次 thin instance 绘制）
+  let treeForest: Mesh | null = null;
+  let bushForest: Mesh | null = null;
+  let rockBatch: Mesh | null = null;
+  let moundBatch: Mesh | null = null;
   // 船厂长期动画部件（龙门吊臂左右晃动 + 阵营旗帜飘动）
   let animatedParts: AnimatedShipyardPart[] = [];
   let animObserver: Observer<Scene> | null = null;
@@ -128,7 +137,10 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
 
   function createMesh(item: TerrainItem): Mesh {
     const spec = getTerrainSpec(item.kind);
-    const mesh = FACTORIES[item.kind].createMesh(`terrain_${item.id}`, scene, spec, item);
+    const mesh =
+      item.kind === "island"
+        ? createIslandMesh(`terrain_${item.id}`, scene, spec, item, style)
+        : FACTORIES[item.kind].createMesh(`terrain_${item.id}`, scene, spec, item);
     mesh.material = getMaterial(item.kind);
     mesh.renderingGroupId = renderingGroupId;
     // TODO: 地物是否参与拾取（点击查看名称 / 耐久）？需要时改 true，并把 id / kind 挂到 metadata
@@ -176,7 +188,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     const material = new StandardMaterial("terrainMaterial_shoal", scene);
     material.diffuseColor = Color3.White();
     material.specularColor = Color3.Black();
-    material.emissiveColor = Color3.FromHexString("#164652");
+    material.emissiveColor = Color3.FromHexString(style.palette.shoalEmissiveHex);
     material.disableDepthWrite = true;
     material.backFaceCulling = false;
     material.freeze();
@@ -194,7 +206,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
       const spec = getTerrainSpec(item.kind);
       const mesh =
         item.kind === "island"
-          ? createIslandShoalMesh(`shoal_${item.id}`, scene, spec, item)
+          ? createIslandShoalMesh(`shoal_${item.id}`, scene, spec, item, style)
           : createReefShoalMesh(`shoal_${item.id}`, scene, spec, item);
       mesh.renderingGroupId = renderingGroupId;
       mesh.isPickable = false;
@@ -214,38 +226,111 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     shoalBatch = batch;
   }
 
-  function buildPalmForest(items: readonly TerrainItem[]): void {
-    // 释放旧棕榈林及其材质
-    palmForest?.material?.dispose();
-    palmForest?.dispose();
-    palmForest = null;
+  function disposeDecorations(): void {
+    for (const m of [treeForest, bushForest, rockBatch, moundBatch]) {
+      m?.material?.dispose();
+      m?.dispose();
+    }
+    treeForest = null;
+    bushForest = null;
+    rockBatch = null;
+    moundBatch = null;
+  }
 
-    // 收集所有大岛上的棕榈（岛屿局部坐标 -> 场景坐标，注意世界 Y 向下、场景 Y 向上，需翻转偏移）
-    // 树干底部贴岛面：按棕榈所在位置反查岛屿高度剖面，避免漂浮在海面或陷进岛里
+  function buildIslandDecorations(items: readonly TerrainItem[]): void {
+    disposeDecorations();
+
     const shipyards = items.filter((it) => it.kind === "shipyard");
-    const instances: PalmInstance[] = [];
+    const treeInstances: PropInstance[] = [];
+    const bushInstances: PropInstance[] = [];
+    const rockInstances: PropInstance[] = [];
+    const moundInstances: PropInstance[] = [];
+
     for (const item of items) {
       if (item.kind !== "island") continue;
       const spec = getTerrainSpec(item.kind);
-      const locals = placePalms(item, spec.radius, shipyards);
       const base = worldToScene(item.x, item.y, 0);
       const scale = item.scale ?? 1;
       const seed = item.seed ?? 0;
-      for (const local of locals) {
-        // placePalms 返回的是世界偏移（已乘 scale）；岛网格也按 scale 放大，
-        // 所以先换回局部坐标求地表高度，再把高度乘回 scale。
-        const localZ = islandSurfaceZ(local.x / scale, local.y / scale, spec, seed);
-        instances.push({
-          x: base.x + local.x,
-          y: base.y - local.y,
-          z: base.z + localZ * scale,
-          scale: local.scale,
-          angle: local.angle,
+      const rot = item.rotation ?? 0;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+
+      const surfaceZAt = (wx: number, wy: number): number => {
+        const lx = (cosR * wx + sinR * wy) / scale;
+        const ly = -(-sinR * wx + cosR * wy) / scale;
+        return islandSurfaceZ(lx, ly, spec, seed, style) * scale;
+      };
+
+      const { trees, bushes } = placeIslandFoliage(item, spec.radius, shipyards, style);
+      for (const t of trees) {
+        treeInstances.push({
+          x: base.x + t.x,
+          y: base.y - t.y,
+          z: base.z + surfaceZAt(t.x, t.y),
+          scaleX: t.scale,
+          scaleY: t.scale,
+          scaleZ: t.scale,
+          angle: t.angle,
+        });
+      }
+      for (const b of bushes) {
+        bushInstances.push({
+          x: base.x + b.x,
+          y: base.y - b.y,
+          z: base.z + surfaceZAt(b.x, b.y) + 0.4,
+          scaleX: b.scale,
+          scaleY: b.scale,
+          scaleZ: b.scale,
+          angle: b.angle,
+        });
+      }
+
+      const { rocks, mounds } = placeIslandProps(item, spec.radius, shipyards, style);
+      for (const rk of rocks) {
+        rockInstances.push({
+          x: base.x + rk.x,
+          y: base.y - rk.y,
+          z: base.z + surfaceZAt(rk.x, rk.y) + rk.sink,
+          scaleX: rk.scaleX,
+          scaleY: rk.scaleY,
+          scaleZ: rk.scaleZ,
+          angle: rk.angle,
+        });
+      }
+      for (const md of mounds) {
+        moundInstances.push({
+          x: base.x + md.x,
+          y: base.y - md.y,
+          z: base.z + surfaceZAt(md.x, md.y) + md.sink,
+          scaleX: md.scaleX,
+          scaleY: md.scaleY,
+          scaleZ: md.scaleZ,
+          angle: md.angle,
         });
       }
     }
 
-    palmForest = createPalmForest("palmForest", scene, renderingGroupId, instances);
+    treeForest = createTreeForest("islandTrees", scene, renderingGroupId, treeInstances, style);
+    bushForest = createBushForest("islandBushes", scene, renderingGroupId, bushInstances, style);
+    if (rockInstances.length > 0) {
+      rockBatch = createThinInstanceBatch(
+        "islandRocks",
+        scene,
+        createRockPrototype("islandRocks_proto", scene, style),
+        renderingGroupId,
+        rockInstances,
+      );
+    }
+    if (moundInstances.length > 0) {
+      moundBatch = createThinInstanceBatch(
+        "islandMounds",
+        scene,
+        createSoilMoundPrototype("islandMounds_proto", scene, style),
+        renderingGroupId,
+        moundInstances,
+      );
+    }
   }
 
   function disposeAnimatedShipyardParts(): void {
@@ -281,7 +366,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     }
 
     buildShoalBatch(items);
-    buildPalmForest(items);
+    buildIslandDecorations(items);
     buildAnimatedShipyardParts(items);
   }
 
@@ -293,9 +378,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     shoalBatch = null;
     shoalMaterial?.dispose();
     shoalMaterial = null;
-    palmForest?.material?.dispose();
-    palmForest?.dispose();
-    palmForest = null;
+    disposeDecorations();
     for (const material of materials.values()) material.dispose();
     materials.clear();
   }

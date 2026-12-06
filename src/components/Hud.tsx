@@ -2,7 +2,15 @@ import { useEffect, useRef } from "react";
 import type { Scene } from "@babylonjs/core";
 import { Control, Ellipse, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
 import { useTranslation } from "react-i18next";
-import { getCameraViewMode, setCameraViewMode, subscribeCameraViewMode, type CameraViewMode } from "../babylon";
+import {
+  getCameraViewMode,
+  getMsaaEnabled,
+  setCameraViewMode,
+  setMsaaEnabled,
+  subscribeCameraViewMode,
+  subscribeMsaaEnabled,
+  type CameraViewMode,
+} from "../babylon";
 import { getGameSpeed, setGameSpeed } from "../game/Game";
 import { acquireGuiLayer } from "../babylon/gui";
 
@@ -149,6 +157,94 @@ function makeTextBlock(
   tb.width = width;
   tb.height = `${height}px`;
   return tb;
+}
+
+interface CheckboxPillHandle {
+  root: Rectangle;
+  setChecked: (checked: boolean) => void;
+}
+
+// 在 Babylon GUI 中创建与分段滑块同风格的复选框胶囊（固定像素宽，适配横向 StackPanel）
+function createCheckboxPill(options: {
+  name: string;
+  label: string;
+  initialChecked: boolean;
+  onChange: (checked: boolean) => void;
+}): CheckboxPillHandle {
+  const { name, label, initialChecked, onChange } = options;
+  let checked = initialChecked;
+
+  const pill = new Rectangle(`${name}_pill`);
+  pill.width = "76px";
+  pill.height = "28px";
+  pill.cornerRadius = 14;
+  pill.thickness = 1;
+  pill.color = "rgba(125, 180, 220, 0.35)";
+  pill.background = "rgba(6, 23, 36, 0.82)";
+  pill.hoverCursor = "pointer";
+  pill.isPointerBlocker = true;
+
+  const box = new Rectangle(`${name}_box`);
+  box.width = "14px";
+  box.height = "14px";
+  box.cornerRadius = 3;
+  box.thickness = 1.5;
+  box.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  box.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  box.left = "10px";
+  box.isHitTestVisible = false;
+  box.isPointerBlocker = false;
+  pill.addControl(box);
+
+  const checkMark = new TextBlock(`${name}_check`, "✓");
+  checkMark.fontFamily = "system-ui, sans-serif";
+  checkMark.fontSize = 10;
+  checkMark.fontWeight = "700";
+  checkMark.color = "#f2f8ff";
+  checkMark.isHitTestVisible = false;
+  box.addControl(checkMark);
+
+  const lbl = new TextBlock(`${name}_lbl`, label);
+  lbl.fontFamily = "system-ui, sans-serif";
+  lbl.fontSize = 11.5;
+  lbl.fontWeight = "600";
+  lbl.width = "44px";
+  lbl.height = "20px";
+  lbl.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  lbl.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  lbl.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  lbl.left = "28px";
+  lbl.isHitTestVisible = false;
+  pill.addControl(lbl);
+
+  const syncVisuals = () => {
+    box.color = checked ? "rgba(140, 205, 255, 0.9)" : "rgba(150, 195, 225, 0.55)";
+    box.background = checked ? "rgba(48, 120, 190, 0.95)" : "transparent";
+    checkMark.isVisible = checked;
+    lbl.color = checked ? "#f2f8ff" : "rgba(190, 220, 240, 0.78)";
+  };
+  syncVisuals();
+
+  pill.onPointerEnterObservable.add(() => {
+    pill.background = "rgba(20, 56, 86, 0.88)";
+  });
+  pill.onPointerOutObservable.add(() => {
+    pill.background = "rgba(6, 23, 36, 0.82)";
+  });
+  pill.onPointerUpObservable.add(() => {
+    checked = !checked;
+    syncVisuals();
+    onChange(checked);
+  });
+
+  return {
+    root: pill,
+    setChecked(next: boolean) {
+      if (next === checked) return;
+      checked = next;
+      syncVisuals();
+    },
+  };
 }
 
 interface SegmentedSliderHandle<T extends string = string> {
@@ -333,7 +429,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
     root.addControl(selectionHint);
     selectionHintRef.current = selectionHint;
 
-    // 右上角 FPS 下方的双滑块组：镜头模式 + 游戏速率
+    // 右上角 FPS 下方的控制栏：MSAA 开关 + 镜头模式 + 游戏速率
     const controlsStack = new StackPanel("hudControls");
     controlsStack.isVertical = false;
     controlsStack.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
@@ -344,6 +440,14 @@ export default function Hud({ scene, allow2x }: HudProps) {
     controlsStack.spacing = 8;
     controlsStack.adaptWidthToChildren = true;
     root.addControl(controlsStack);
+
+    const msaaCheckbox = createCheckboxPill({
+      name: "hudMsaa",
+      label: "MSAA",
+      initialChecked: getMsaaEnabled(),
+      onChange: (enabled) => setMsaaEnabled(enabled),
+    });
+    controlsStack.addControl(msaaCheckbox.root);
 
     const cameraSlider = createSegmentedSlider<CameraViewMode>({
       name: "hudCamera",
@@ -392,8 +496,12 @@ export default function Hud({ scene, allow2x }: HudProps) {
     const unsubscribeViewMode = subscribeCameraViewMode((mode) => {
       cameraSlider.setValue(mode);
     });
+    const unsubscribeMsaa = subscribeMsaaEnabled((enabled) => {
+      msaaCheckbox.setChecked(enabled);
+    });
 
     return () => {
+      unsubscribeMsaa();
       unsubscribeViewMode();
       scene.onAfterRenderObservable.remove(renderObserver);
       layer.dispose();
