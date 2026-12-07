@@ -13,7 +13,8 @@
   },
   "mapSelect": {
     "title": "选择地图",
-    "subtitle": "选择一张战场开始战斗；战斗结束后可以重新选图。",
+    "subtitle": "先选择战场地图，再配置出战舰队并开始战斗；战斗结束后可重新选择。",
+    "selected": "已选择",
     "fleetTitle": "出战舰队",
     "fleetSubtitle": "红蓝双方各选 {{size}} 艘舰船；点击舰船可以更换，同一艘船只能加入一方。",
     "fleetScale": "舰队规模",
@@ -60,7 +61,7 @@
     "cameraMode": "镜头模式",
     "cameraOrtho": "正交镜头",
     "cameraAutoOverview": "自动俯视",
-    "selectionHint": "左键选择舰船 · Shift 多选 · 右键移动 · F 攻击最近敌舰（2.5 秒冷却）",
+    "selectionHint": "按 Esc 暂停并查看操作帮助",
     "winnerRed": "红方胜利",
     "winnerBlue": "蓝方胜利",
     "winnerDraw": "同归于尽",

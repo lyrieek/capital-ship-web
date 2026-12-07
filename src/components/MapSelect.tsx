@@ -1,7 +1,6 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { GameMap } from "../map";
-import { getZoneSpawn, MAP_TEAM_COLORS } from "../map/types";
 import { getTerrainSpec } from "../terrain/spec";
 import { createTerrainItems } from "../terrain/layout";
 import { getIslandContour } from "../terrain/coastline";
@@ -103,34 +102,14 @@ function MapPreview({ map }: { map: GameMap }) {
         ))}
       </g>
       <MapTerrain map={map} />
-      {map.zones.map((zone) => {
-        const { minX, maxX, minY, maxY } = zone.bounds;
-        const color = MAP_TEAM_COLORS[zone.team];
-        const spawn = getZoneSpawn(zone);
-        return (
-          <g key={zone.id}>
-            <rect
-              x={minX}
-              y={minY}
-              width={maxX - minX}
-              height={maxY - minY}
-              fill={color}
-              fillOpacity={0.09}
-              stroke={color}
-              strokeOpacity={0.85}
-              strokeWidth={8}
-              strokeDasharray="36 24"
-            />
-            <circle cx={spawn.x} cy={spawn.y} r={26} fill={color} stroke="#041a24" strokeWidth={8} />
-          </g>
-        );
-      })}
     </svg>
   );
 }
 
 export default function MapSelect({ maps, ships, selection, fleetScale, fleetSize, onFleetScaleChange, onToggleShip, onSelect }: MapSelectProps) {
   const { t } = useTranslation();
+  const [selectedMapId, setSelectedMapId] = useState<string | null>(() => maps[0]?.id ?? null);
+  const selectedMap = maps.find((map) => map.id === selectedMapId) ?? maps[0] ?? null;
 
   const ready = selection.red.length === fleetSize && selection.blue.length === fleetSize;
   const shortage = ships.length < fleetSize * 2;
@@ -156,23 +135,41 @@ export default function MapSelect({ maps, ships, selection, fleetScale, fleetSiz
         <p>{t("mapSelect.subtitle")}</p>
       </header>
 
+      <div className="map-select-grid" role="radiogroup" aria-label={t("mapSelect.title")}>
+        {maps.map((map) => {
+          const islandCount = map.terrain.filter((placement) => placement.kind === "island").length;
+          const reefCount = map.terrain.filter((placement) => placement.kind === "reef").length;
+          const isSelected = selectedMap?.id === map.id;
+          return (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              className={isSelected ? "map-card is-selected" : "map-card"}
+              key={map.id}
+              onClick={() => setSelectedMapId(map.id)}
+            >
+              <div className="map-card-preview">
+                <MapPreview map={map} />
+                {isSelected ? <span className="map-card-badge">{t("mapSelect.selected")}</span> : null}
+              </div>
+              <div className="map-card-body">
+                <h3>{t(map.nameKey)}</h3>
+                <p className="map-card-description">{t(map.descriptionKey)}</p>
+                <div className="map-card-stats">
+                  <span>{t("mapSelect.islandCount", { count: islandCount })}</span>
+                  <span>{t("mapSelect.reefCount", { count: reefCount })}</span>
+                  <span>{t("mapSelect.zoneCount", { count: map.zones.length })}</span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
       <section className="fleet-select" aria-label={t("mapSelect.fleetTitle")}>
         <header className="fleet-select-header">
           <h3>{t("mapSelect.fleetTitle")}</h3>
-          <div className="fleet-scale">
-            <span className="fleet-scale-label">{t("mapSelect.fleetScale")}</span>
-            <Slider
-              className="fleet-scale-slider"
-              value={fleetScale}
-              onChange={onFleetScaleChange}
-              options={FLEET_SCALE_ORDER.map((scale) => ({
-                value: scale,
-                label: t(`mapSelect.fleetScales.${scale}`),
-                ariaLabel: t(`mapSelect.fleetScales.${scale}`),
-              }))}
-              ariaLabel={t("mapSelect.fleetScale")}
-            />
-          </div>
           <p>{t("mapSelect.fleetSubtitle", { size: fleetSize })}</p>
         </header>
         <div className="fleet-select-row">
@@ -184,9 +181,26 @@ export default function MapSelect({ maps, ships, selection, fleetScale, fleetSiz
             fleetSize={fleetSize}
             onToggle={(id) => onToggleShip("red", id)}
           />
-          <span className="fleet-vs" aria-hidden="true">
-            VS
-          </span>
+          <div className="fleet-center">
+            <span className="fleet-vs" aria-hidden="true">
+              VS
+            </span>
+            <div className="fleet-scale">
+              <span className="fleet-scale-label">{t("mapSelect.fleetScale")}</span>
+              <Slider
+                orientation="vertical"
+                className="fleet-scale-slider"
+                value={fleetScale}
+                onChange={onFleetScaleChange}
+                options={FLEET_SCALE_ORDER.map((scale) => ({
+                  value: scale,
+                  label: t(`mapSelect.fleetScales.${scale}`),
+                  ariaLabel: t(`mapSelect.fleetScales.${scale}`),
+                }))}
+                ariaLabel={t("mapSelect.fleetScale")}
+              />
+            </div>
+          </div>
           <FleetPicker
             team="blue"
             ships={ships}
@@ -196,42 +210,24 @@ export default function MapSelect({ maps, ships, selection, fleetScale, fleetSiz
             onToggle={(id) => onToggleShip("blue", id)}
           />
         </div>
-        <p className={ready ? "fleet-status is-ready" : "fleet-status is-warning"} role="status">
-          {statusText}
-        </p>
+        <div className="fleet-select-footer">
+          <p className={ready ? "fleet-status is-ready" : "fleet-status is-warning"} role="status">
+            {statusText}
+          </p>
+          <button
+            type="button"
+            className="map-select-start"
+            onClick={() => selectedMap && startBattle(selectedMap)}
+            disabled={!ready || !selectedMap}
+            title={ready ? undefined : statusText}
+          >
+            <svg className="map-select-start-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path d="M5.5 3.8a1 1 0 0 1 1.52-.85l9.4 6.2a1 1 0 0 1 0 1.7l-9.4 6.2A1 1 0 0 1 5.5 16.2V3.8Z" />
+            </svg>
+            <span>{t("mapSelect.start")}</span>
+          </button>
+        </div>
       </section>
-
-      <div className="map-select-grid">
-        {maps.map((map) => {
-          const islandCount = map.terrain.filter((placement) => placement.kind === "island").length;
-          const reefCount = map.terrain.filter((placement) => placement.kind === "reef").length;
-          return (
-            <article className="map-card" key={map.id}>
-              <div className="map-card-preview">
-                <MapPreview map={map} />
-              </div>
-              <div className="map-card-body">
-                <h3>{t(map.nameKey)}</h3>
-                <p className="map-card-description">{t(map.descriptionKey)}</p>
-                <div className="map-card-stats">
-                  <span>{t("mapSelect.islandCount", { count: islandCount })}</span>
-                  <span>{t("mapSelect.reefCount", { count: reefCount })}</span>
-                  <span>{t("mapSelect.zoneCount", { count: map.zones.length })}</span>
-                </div>
-                <button
-                  type="button"
-                  className="map-card-start"
-                  onClick={() => startBattle(map)}
-                  disabled={!ready}
-                  title={ready ? undefined : statusText}
-                >
-                  {t("mapSelect.start")}
-                </button>
-              </div>
-            </article>
-          );
-        })}
-      </div>
     </section>
   );
 }

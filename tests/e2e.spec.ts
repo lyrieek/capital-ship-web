@@ -7,8 +7,9 @@ test.describe("Capital Ship 集成测试", () => {
     const header = page.locator(".app-header");
     await expect(header).toHaveCount(0);
 
-    // 选第一张地图进入战斗以显示 battle-canvas
-    const startBtn = page.locator(".map-card-start").first();
+    // 选第一张地图（默认已选中）并点击开始战斗以显示 battle-canvas
+    await page.locator(".map-card").first().click();
+    const startBtn = page.locator(".map-select-start");
     await expect(startBtn).toBeVisible();
     await startBtn.click();
 
@@ -55,7 +56,8 @@ test.describe("Capital Ship 集成测试", () => {
 
     for (let i = 0; i < count; i++) {
       await page.goto("/?hideHeader=1");
-      await page.locator(".map-card-start").nth(i).click();
+      await page.locator(".map-card").nth(i).click();
+      await page.locator(".map-select-start").click();
       await expect(page.locator(".battle-canvas")).toBeVisible();
 
       // 等待 perf.ts 刷新出稳态性能采样（每 1.5s 刷新一次，跳过首窗冷启动着色器编译抖动）
@@ -95,7 +97,8 @@ test.describe("Capital Ship 集成测试", () => {
     });
 
     await page.goto("/?hideHeader=1");
-    await page.locator(".map-card-start").nth(1).click();
+    await page.locator(".map-card").nth(1).click();
+    await page.locator(".map-select-start").click();
     const canvas = page.locator(".battle-canvas");
     await expect(canvas).toBeVisible();
     await page.waitForTimeout(400);

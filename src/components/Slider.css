@@ -109,3 +109,20 @@
     transition: none;
   }
 }
+
+.slider-vertical {
+  flex-direction: column;
+  border-radius: 14px;
+}
+
+.slider-vertical .slider-thumb {
+  top: 3px;
+  right: 3px;
+  bottom: auto;
+  left: 3px;
+  border-radius: 10px;
+}
+
+.slider-vertical button {
+  border-radius: 10px;
+}

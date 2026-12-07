@@ -11,6 +11,7 @@ import {
   toShipConfig,
 } from "../ship/ship-manager";
 import { SHIP_CLASS_IDS, getShipClassSpec, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
+import ShipSideSvg from "./ShipSideSvg";
 
 type TeamFilter = "all" | "none" | "red" | "blue";
 type SortKey = "manual" | "name" | "shipClass" | "team" | "colorOffset";
@@ -113,11 +114,7 @@ function ShipColorField({ ship, manager }: { ship: ShipEntry; manager: ShipManag
 
   return (
     <div className="ship-color-row">
-      <span
-        className="color-swatch color-swatch-duo"
-        style={{ background: `linear-gradient(135deg, ${light} 0 50%, ${dark} 50% 100%)` }}
-        aria-hidden="true"
-      />
+      <ShipSideSvg shipClass={ship.shipClass} light={light} dark={dark} />
       <input
         className="ship-color-slider"
         type="range"
@@ -398,9 +395,8 @@ function ShipPreview({ ship, onClose }: { ship: ShipEntry; onClose: () => void }
           </p>
         </div>
         <div className="ship-preview-side">
-          <div className="ship-preview-swatches">
-            <span style={{ backgroundColor: colors.light }} title={t("ships.colorLight")} />
-            <span style={{ backgroundColor: colors.dark }} title={t("ships.colorDark")} />
+          <div className="ship-preview-swatches" title={`${t("ships.colorLight")} / ${t("ships.colorDark")}`}>
+            <ShipSideSvg shipClass={ship.shipClass} light={colors.light} dark={colors.dark} className="fleet-chip-svg ship-preview-svg" />
           </div>
           <button type="button" className="ship-btn-small" onClick={onClose} title={t("ships.close")}>
             ✕

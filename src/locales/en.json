@@ -13,7 +13,8 @@
   },
   "mapSelect": {
     "title": "Select Map",
-    "subtitle": "Pick a battlefield to start; you can choose another map after the battle.",
+    "subtitle": "Pick a battlefield first, then configure your fleets and start the battle.",
+    "selected": "Selected",
     "fleetTitle": "Battle Fleet",
     "fleetSubtitle": "Pick {{size}} ships per side; click a ship to swap. A ship can only fight for one team.",
     "fleetScale": "Fleet size",
@@ -60,7 +61,7 @@
     "cameraMode": "Camera Mode",
     "cameraOrtho": "Ortho",
     "cameraAutoOverview": "Auto Tilt",
-    "selectionHint": "Click to select · Shift multi-select · Right-click to move · F attacks nearest enemy (2.5s cooldown)",
+    "selectionHint": "Press Esc to pause and view controls",
     "winnerRed": "Red Victory",
     "winnerBlue": "Blue Victory",
     "winnerDraw": "Mutual Destruction",

@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type ShipEntry, getShipColors } from "../ship/ship-manager";
 import type { FleetTeam } from "../game/fleet";
+import ShipSideSvg from "./ShipSideSvg";
+
+const POPOVER_SHIP_COLORS = {
+  light: "#c8e2f5",
+  dark: "#5c84a6",
+};
 
 interface FleetPickerProps {
   team: FleetTeam;
@@ -61,18 +67,22 @@ export default function FleetPicker({ team, ships, selected, otherSelected, flee
           </span>
         </span>
         <span className="fleet-chips">
-          {slots.map((ship, index) =>
-            ship ? (
+          {slots.map((ship, index) => {
+            if (!ship) {
+              return (
+                <span className="fleet-chip fleet-chip-empty" key={`empty-${index}`} aria-hidden="true">
+                  {t("mapSelect.emptySlot")}
+                </span>
+              );
+            }
+            const colors = getShipColors({ ...ship, team });
+            return (
               <span className="fleet-chip" key={ship.id}>
-                <span className="fleet-chip-dot" style={{ backgroundColor: getShipColors(ship).light }} aria-hidden="true" />
+                <ShipSideSvg shipClass={ship.shipClass} light={colors.light} dark={colors.dark} />
                 {ship.name}
               </span>
-            ) : (
-              <span className="fleet-chip fleet-chip-empty" key={`empty-${index}`} aria-hidden="true">
-                {t("mapSelect.emptySlot")}
-              </span>
-            ),
-          )}
+            );
+          })}
         </span>
         <span className="fleet-trigger-hint">{emptyCount > 0 ? t("mapSelect.needMore", { count: emptyCount }) : t("mapSelect.fleetReadyShort")}</span>
       </button>
@@ -92,7 +102,6 @@ export default function FleetPicker({ team, ships, selected, otherSelected, flee
                 const inTeam = selected.includes(ship.id);
                 const inOther = otherSelected.includes(ship.id);
                 const disabled = !inTeam && full;
-                const colors = getShipColors(ship);
                 return (
                   <li key={ship.id}>
                     <button
@@ -103,14 +112,12 @@ export default function FleetPicker({ team, ships, selected, otherSelected, flee
                       title={inOther ? t("mapSelect.moveHere", { team: teamName }) : undefined}
                       onClick={() => onToggle(ship.id)}
                     >
-                      <span
-                        className="fleet-option-swatch"
-                        style={{ background: `linear-gradient(135deg, ${colors.light} 0 50%, ${colors.dark} 50% 100%)` }}
-                        aria-hidden="true"
-                      />
+                      <span className="fleet-option-icon">
+                        <ShipSideSvg shipClass={ship.shipClass} light={POPOVER_SHIP_COLORS.light} dark={POPOVER_SHIP_COLORS.dark} />
+                      </span>
                       <span className="fleet-option-name">{ship.name}</span>
                       <span className="fleet-option-class">{t(`ship.class.${ship.shipClass}`)}</span>
-                      <span className="fleet-option-state">{inTeam ? "?" : inOther ? t("mapSelect.inOther", { team: otherTeamName }) : ""}</span>
+                      <span className="fleet-option-state">{inTeam ? "✓" : inOther ? t("mapSelect.inOther", { team: otherTeamName }) : ""}</span>
                     </button>
                   </li>
                 );

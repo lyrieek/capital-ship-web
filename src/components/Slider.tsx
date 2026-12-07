@@ -14,23 +14,33 @@ export interface SliderProps<T extends string> {
   options: readonly SliderOption<T>[];
   ariaLabel?: string;
   className?: string;
+  orientation?: "horizontal" | "vertical";
 }
 
-export function Slider<T extends string>({ value, onChange, options, ariaLabel, className }: SliderProps<T>) {
+export function Slider<T extends string>({ value, onChange, options, ariaLabel, className, orientation = "horizontal" }: SliderProps<T>) {
   const activeIndex = Math.max(
     0,
     options.findIndex((option) => option.value === value),
   );
+  const isVertical = orientation === "vertical";
+  const rootClassName = ["slider", isVertical ? "slider-vertical" : "", className ?? ""].filter(Boolean).join(" ");
 
   return (
-    <div className={className ? `slider ${className}` : "slider"} role="group" aria-label={ariaLabel} aria-orientation="horizontal">
+    <div className={rootClassName} role="group" aria-label={ariaLabel} aria-orientation={orientation}>
       <span
         className="slider-thumb"
         aria-hidden="true"
-        style={{
-          width: `calc((100% - 6px) / ${options.length})`,
-          transform: `translateX(${activeIndex * 100}%)`,
-        }}
+        style={
+          isVertical
+            ? {
+                height: `calc((100% - 6px) / ${options.length})`,
+                transform: `translateY(${activeIndex * 100}%)`,
+              }
+            : {
+                width: `calc((100% - 6px) / ${options.length})`,
+                transform: `translateX(${activeIndex * 100}%)`,
+              }
+        }
       />
       {options.map((option) => (
         <button
