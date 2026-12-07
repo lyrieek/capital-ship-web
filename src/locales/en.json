@@ -6,7 +6,7 @@
   "language": "Language",
   "viewport": {
     "tooSmallTitle": "Window Too Small",
-    "tooSmallBody": "This game needs at least {{width}} × {{height}} of display area; only {{availableWidth}} × {{availableHeight}} is available. Widen the window or increase the resolution."
+    "tooSmallBody": "This game requires a viewport size of at least {{width}} × {{height}}; current viewport size is {{availableWidth}} × {{availableHeight}}. Widen the window or increase the resolution."
   },
   "minimap": {
     "title": "Tactical Map"
@@ -327,5 +327,64 @@
     "randomized": "Randomized every ship",
     "exportDone": "Exported ships.json",
     "close": "Close"
+  },
+  "pausePanel": {
+    "badge": "BATTLE PAUSED",
+    "title": "Game Paused",
+    "resumeHint": "Press Esc or Pause to resume",
+    "shortcutsTitle": "Controls & Shortcuts",
+    "resume": "Resume",
+    "restart": "Restart",
+    "returnToPort": "Return to Port",
+    "shortcuts": {
+      "select": {
+        "key": "Left Click",
+        "desc": "Select a ship (or switch target in ship view)"
+      },
+      "multiSelect": {
+        "key": "Shift + Click",
+        "desc": "Multi-select or toggle ship selection"
+      },
+      "move": {
+        "key": "Right Click",
+        "desc": "Order selected ships to sail to cursor"
+      },
+      "attack": {
+        "key": "F",
+        "desc": "Focus fire selected ships at cursor (2.5s cooldown)"
+      },
+      "selectTeam": {
+        "key": "F2",
+        "desc": "Select all alive ships of the current team"
+      },
+      "pan": {
+        "key": "W A S D / Arrows",
+        "desc": "Pan camera across the battlefield"
+      },
+      "zoom": {
+        "key": "Mouse Wheel",
+        "desc": "Zoom camera (or adjust ship follow distance)"
+      },
+      "tilt": {
+        "key": "Middle Drag",
+        "desc": "Tilt and orbit camera view"
+      },
+      "shipCam": {
+        "key": "E",
+        "desc": "Toggle ship follow camera (1 alive ship selected)"
+      },
+      "headingMode": {
+        "key": "V",
+        "desc": "Toggle fixed-world / ship-heading camera mode"
+      },
+      "pause": {
+        "key": "Esc / Pause",
+        "desc": "Exit ship view; pause or resume battle"
+      },
+      "toggleHeader": {
+        "key": "Ctrl + B",
+        "desc": "Show / hide top navigation bar"
+      }
+    }
   }
 }

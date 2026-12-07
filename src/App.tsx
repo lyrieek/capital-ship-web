@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Route, Routes, NavLink } from "react-router-dom";
 import LanguageSwitcher from "./components/LanguageSwitcher";
@@ -13,7 +13,19 @@ const ShipListPage = lazy(() => import("./components/ShipList"));
 
 function App() {
   const { t } = useTranslation();
-  const [showHeader, setShowHeader] = useState(() => new URLSearchParams(globalThis.location.search).get("hideHeader") !== "1");
+  const hideHeaderByQuery = new URLSearchParams(globalThis.location.search).get("hideHeader") === "1";
+  const [showHeader, setShowHeader] = useState(() => !hideHeaderByQuery);
+
+  const handleBattleActiveChange = useCallback(
+    (active: boolean) => {
+      if (active) {
+        setShowHeader(false);
+      } else if (!hideHeaderByQuery) {
+        setShowHeader(true);
+      }
+    },
+    [hideHeaderByQuery],
+  );
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -57,7 +69,7 @@ function App() {
               path="/"
               element={
                 <section className="map-section">
-                  <BattleCanvas />
+                  <BattleCanvas onBattleActiveChange={handleBattleActiveChange} />
                 </section>
               }
             />

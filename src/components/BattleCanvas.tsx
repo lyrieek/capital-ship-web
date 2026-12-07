@@ -42,6 +42,7 @@ import type { HpTimelineSnapshot, ShipBattleRecord } from "../game/BattleRecord"
 import Hud from "./Hud";
 import MapSelect from "./MapSelect";
 import BattleResult from "./BattleResult";
+import PausePanel from "./PausePanel";
 import Minimap from "./Minimap";
 import Model from "./Model";
 
@@ -59,7 +60,7 @@ function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
   let lastY = 0;
 
   const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 1) return;
+    if (event.button !== 1 || isUiBlocking()) return;
     if (event.cancelable) event.preventDefault();
     if (getCameraViewMode() === "ortho") {
       setCameraViewMode("autoOverview");
@@ -130,24 +131,21 @@ function handleSelectTeamAll(event: KeyboardEvent): void {
   activeSelection?.selectMany(game.ships.filter((ship) => ship.alive && ship.team === team));
 }
 
-function attachKeyboardControls(panKeys: Set<string>): () => void {
+function attachKeyboardControls(panKeys: Set<string>, onTogglePause: (event: KeyboardEvent) => void): () => void {
   const handleKeyDown = (event: KeyboardEvent) => {
     const key = event.key.toLowerCase();
     if (isEditableTarget(event.target)) return;
     // Don't swallow browser shortcuts like Ctrl+D / Cmd+W.
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
+    if (!event.repeat && (key === "escape" || key === "pause" || event.code === "Pause")) {
+      onTogglePause(event);
+      return;
+    }
+
     if (!event.repeat && !isUiBlocking()) {
       if (key === "e") {
         handleShipCameraToggle(event, panKeys);
-        return;
-      }
-      if (key === "escape") {
-        if (getShipCameraTarget()) {
-          event.preventDefault();
-          setShipCameraTarget(null);
-          setCameraViewMode("autoOverview");
-        }
         return;
       }
       if (key === "v") {
@@ -163,7 +161,7 @@ function attachKeyboardControls(panKeys: Set<string>): () => void {
       }
     }
 
-    if (getShipCameraTarget() || !PAN_KEYS.has(key)) return;
+    if (isUiBlocking() || getShipCameraTarget() || !PAN_KEYS.has(key)) return;
     event.preventDefault();
     panKeys.add(key);
   };
@@ -210,9 +208,12 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
   const hpTimelineRef = useRef<HpTimelineSnapshot | null>(null);
   const [restrictError, setRestrictError] = useState<string | null>(null);
   const [showRestrictError, setShowRestrictError] = useState(false);
+  const [paused, setPaused] = useState(false);
   // Refs keep the render loop's closure from going stale.
   const gameOverRef = useRef(false);
   const winnerTeamRef = useRef<"red" | "blue" | null>(null);
+  const pausedRef = useRef(false);
+  const showRestrictErrorRef = useRef(false);
   // Last mouse position in world coordinates, used for F-key aiming.
   const mouseRef = useRef<{ x: number; y: number }>({ x: W / 2, y: H / 2 });
   // Held WASD / arrow keys, applied every frame by the render loop.
@@ -262,10 +263,14 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
     // 新对局：清掉上一局的结算快照，避免面板闪回旧记录
     gameOverRef.current = false;
     winnerTeamRef.current = null;
+    pausedRef.current = false;
+    showRestrictErrorRef.current = false;
     resultsRef.current = [];
     hpTimelineRef.current = null;
     setGameOver(false);
     setWinnerTeam(null);
+    setPaused(false);
+    setShowRestrictError(false);
     setResults([]);
     setHpTimeline(null);
 
@@ -299,7 +304,7 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
     const selection = getShipSelection();
     if (nextScene && selection) {
       bindAttackKey(nextScene, () => {
-        if (getShipCameraTarget()) return;
+        if (isUiBlocking() || getShipCameraTarget()) return;
         const game = getGameInstance();
         if (!game) return;
         const aim = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY) ?? mouseRef.current;
@@ -342,9 +347,28 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
       }
     });
 
-    // WASD / arrow keys + E / Esc / V camera shortcuts.
+    // WASD / arrow keys + E / Esc / Pause / V camera & pause shortcuts.
     const panKeys = panKeysRef.current;
-    const detachKeyboard = attachKeyboardControls(panKeys);
+    const detachKeyboard = attachKeyboardControls(panKeys, (event) => {
+      if (gameOverRef.current || showRestrictErrorRef.current) return;
+      if (pausedRef.current) {
+        event.preventDefault();
+        pausedRef.current = false;
+        setPaused(false);
+        return;
+      }
+      if (isUiBlocking()) return;
+      if (event.key.toLowerCase() === "escape" && getShipCameraTarget()) {
+        event.preventDefault();
+        setShipCameraTarget(null);
+        setCameraViewMode("autoOverview");
+        return;
+      }
+      event.preventDefault();
+      panKeys.clear();
+      pausedRef.current = true;
+      setPaused(true);
+    });
 
     let last = performance.now();
     engine.runRenderLoop(() => {
@@ -353,6 +377,10 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
       last = now;
       // 窗口小于最低要求：暂停推进与绘制，等待用户调整到可渲染尺寸。
       if (blockedRef.current) return;
+      if (pausedRef.current) {
+        nextScene?.render();
+        return;
+      }
       const dt = rawDt * getGameSpeedMultiplier();
 
       const game = getGameInstance();
@@ -383,7 +411,8 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
 
       // Restrict-area errors stop the loop and show a modal instead of drawing out-of-bounds ships.
       const err = getRestrictError();
-      if (err && !showRestrictError) {
+      if (err && !showRestrictErrorRef.current) {
+        showRestrictErrorRef.current = true;
         setRestrictError(err);
         setShowRestrictError(true);
         engine.stopRenderLoop();
@@ -429,6 +458,17 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
     onChangeMap();
   }, [onChangeMap]);
 
+  const handlePauseResume = useCallback(() => {
+    pausedRef.current = false;
+    setPaused(false);
+  }, []);
+
+  const handlePauseRestart = useCallback(() => {
+    pausedRef.current = false;
+    setPaused(false);
+    onRematch();
+  }, [onRematch]);
+
   const winnerText = winnerTeam === "red" ? t("hud.winnerRed") : winnerTeam === "blue" ? t("hud.winnerBlue") : t("hud.winnerDraw");
   const subtitle = t("battleRecord.mapInfo", { name: t(map.nameKey) });
   const stageHidden = tooSmall || viewport === null;
@@ -447,7 +487,15 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
           onContextMenu={(event) => event.preventDefault()}
         />
         {scene ? <Hud key={sceneVersion} scene={scene} allow2x={true} /> : null}
-        <Minimap dimmed={gameOver} />
+        <Minimap dimmed={gameOver || paused} />
+        <PausePanel
+          scene={scene}
+          open={paused && !gameOver && !showRestrictError}
+          subtitle={subtitle}
+          onResume={handlePauseResume}
+          onRestart={handlePauseRestart}
+          onReturnToPort={handleRestart}
+        />
         <BattleResult
           scene={scene}
           open={gameOver}
@@ -469,6 +517,7 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
             {
               label: t("ship.restrictErrorButton"),
               onClick: () => {
+                showRestrictErrorRef.current = false;
                 setShowRestrictError(false);
                 setRestrictError(null);
               },
@@ -493,9 +542,13 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
   );
 }
 
+export interface BattleCanvasProps {
+  onBattleActiveChange?: (active: boolean) => void;
+}
+
 // 选图 → 战斗 → 结束后返回选图。战场以地图 id 为 key，换图时完整重建场景。
 // 舰队选择放在这一层，战斗结束返回选图时仍保留上一次的编队。
-export default function BattleCanvas() {
+export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps) {
   const [battle, setBattle] = useState<{ map: GameMap; fleets: FleetShips } | null>(null);
   const [rematchSeq, setRematchSeq] = useState(0);
   const [ships] = useState(() => shipManager.export());
@@ -541,7 +594,10 @@ export default function BattleCanvas() {
         fleetSize={fleetSize}
         onFleetScaleChange={changeFleetScale}
         onToggleShip={toggleShip}
-        onSelect={(map, fleets) => setBattle({ map, fleets })}
+        onSelect={(map, fleets) => {
+          setBattle({ map, fleets });
+          onBattleActiveChange?.(true);
+        }}
       />
     );
   }
@@ -552,7 +608,10 @@ export default function BattleCanvas() {
       map={battle.map}
       fleets={battle.fleets}
       onRematch={() => setRematchSeq((seq) => seq + 1)}
-      onChangeMap={() => setBattle(null)}
+      onChangeMap={() => {
+        setBattle(null);
+        onBattleActiveChange?.(false);
+      }}
     />
   );
 }

@@ -6,7 +6,7 @@
   "language": "语言",
   "viewport": {
     "tooSmallTitle": "窗口太小",
-    "tooSmallBody": "游戏至少需要 {{width}} × {{height}} 的显示区域，当前可用 {{availableWidth}} × {{availableHeight}}。请拉宽窗口或调高分辨率。"
+    "tooSmallBody": "游戏至少需要 {{width}} × {{height}} 的视口尺寸，当前视口尺寸为 {{availableWidth}} × {{availableHeight}}。请拉宽窗口或调高分辨率。"
   },
   "minimap": {
     "title": "战术地图"
@@ -325,5 +325,64 @@
     "randomized": "已随机化全部舰船",
     "exportDone": "已导出 ships.json",
     "close": "关闭"
+  },
+  "pausePanel": {
+    "badge": "战 斗 暂 停",
+    "title": "游戏已暂停",
+    "resumeHint": "按 Esc 或 Pause 继续战斗",
+    "shortcutsTitle": "游戏快捷键说明",
+    "resume": "继续游戏",
+    "restart": "重新开始",
+    "returnToPort": "回港",
+    "shortcuts": {
+      "select": {
+        "key": "左键点击",
+        "desc": "选择单艘舰船（单船视角下可切换跟随目标）"
+      },
+      "multiSelect": {
+        "key": "Shift + 左键",
+        "desc": "多选或取消选择舰船"
+      },
+      "move": {
+        "key": "右键点击",
+        "desc": "命令选中舰船向目标点航行"
+      },
+      "attack": {
+        "key": "F",
+        "desc": "命令选中舰船向鼠标位置集火（2.5 秒冷却）"
+      },
+      "selectTeam": {
+        "key": "F2",
+        "desc": "选中当前舰船所属阵营的全部存活舰船"
+      },
+      "pan": {
+        "key": "W A S D / 方向键",
+        "desc": "平移战场镜头视角"
+      },
+      "zoom": {
+        "key": "鼠标滚轮",
+        "desc": "缩放镜头（单船视角下调节跟随距离）"
+      },
+      "tilt": {
+        "key": "中键拖拽",
+        "desc": "倾斜与旋转战场镜头"
+      },
+      "shipCam": {
+        "key": "E",
+        "desc": "进入 / 退出单船跟随视角（需单选存活舰船）"
+      },
+      "headingMode": {
+        "key": "V",
+        "desc": "单船视角下切换固定世界方向 / 跟随船头"
+      },
+      "pause": {
+        "key": "Esc / Pause",
+        "desc": "退出单船视角；暂停或继续游戏"
+      },
+      "toggleHeader": {
+        "key": "Ctrl + B",
+        "desc": "显示 / 隐藏顶部导航栏"
+      }
+    }
   }
 }

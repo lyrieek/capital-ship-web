@@ -12,10 +12,11 @@ export interface ViewportSize {
  */
 export function fitViewport(availableWidth: number, availableHeight: number): ViewportSize | null {
   if (!(availableWidth > 0) || !(availableHeight > 0)) return null;
+  if (availableWidth < MIN_VIEW_W || availableHeight < MIN_VIEW_H) return null;
 
   const scale = Math.min(availableWidth / VIEW_ASPECT_W, availableHeight / VIEW_ASPECT_H);
   const width = Math.floor(scale * VIEW_ASPECT_W);
   const height = Math.floor(scale * VIEW_ASPECT_H);
-  if (width < MIN_VIEW_W || height < MIN_VIEW_H) return null;
+  if (width <= 0 || height <= 0) return null;
   return { width, height };
 }
