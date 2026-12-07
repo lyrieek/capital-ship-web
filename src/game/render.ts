@@ -267,6 +267,7 @@ export function initRender(
     worldWidth: W,
     worldHeight: H,
     renderingGroupId: RG_FX,
+    cannonRenderingGroupId: RG_SHIP,
   });
   particleFx = createParticleFx(scene, RG_FX);
   attachPerfScene(scene);

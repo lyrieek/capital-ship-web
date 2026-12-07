@@ -40,7 +40,7 @@ export interface ProjectileTarget extends ProjectileOwner {
   takeDamage(dmg: number): void;
 }
 
-/** 曲射弹道状态：炮弹沿贝塞尔曲线飞行 */
+/** 曲射弹道状态：炮弹沿贝塞尔曲线飞行，并可叠加 Z 轴抛物线高度 */
 export interface ArcFlight {
   /** 贝塞尔曲线（起点 / 控制点 / 终点） */
   curve: Curve2;
@@ -48,6 +48,10 @@ export interface ArcFlight {
   t: number;
   /** 整段飞行时长（秒） */
   duration: number;
+  /** 起点高度（Z 轴，负值表示海平面之上） */
+  zStart: number;
+  /** 抛物线额外抬升高度（正值，实际最高点向 -Z 抬升） */
+  arcHeight: number;
 }
 
 /** 武器弹药 */
@@ -62,10 +66,14 @@ export interface Projectile {
   x: number;
   /** Y坐标 */
   y: number;
+  /** Z坐标（海平面为 0，负值为上方高度） */
+  z: number;
   /** X方向速度（曲射时为曲线切线的瞬时速度） */
   vx: number;
   /** Y方向速度 */
   vy: number;
+  /** Z方向速度（负值向上，正值向下） */
+  vz: number;
   /** 碰撞半径 */
   r: number;
   /** 伤害值 */
@@ -74,7 +82,7 @@ export interface Projectile {
   life: number;
   /** 发射瞬间发射者到瞄准点的距离（结算死因时用来判定远近） */
   shotDistance: number;
-  /** 轨迹点坐标列表 [x1,y1,x2,y2,...] */
+  /** 轨迹点坐标列表 [x1,y1,z1,x2,y2,z2,...] */
   trail: number[];
   /** 是否已标记为删除 */
   dead?: boolean;

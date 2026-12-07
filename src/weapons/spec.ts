@@ -98,14 +98,14 @@ export interface WeaponSpec {
 
 /** 武器参数表 */
 export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
-  // 主炮炮弹：单发曲射，弹道略微弯曲；射程有限，弹着点不会拖到地图边缘
+  // 主炮炮弹：XY 直线 + Z 轴抛物线曲射；射程有限，弹着点不会拖到地图边缘
   shell: {
     id: "shell",
     kind: "cannon",
     nameKey: "weapons.shell",
     speed: 528,
     damage: 10,
-    radius: 26,
+    radius: 2.5,
     salvoMin: 1,
     salvoMax: 1,
     accurateCount: 0,
@@ -116,7 +116,7 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     initialCooldownMin: 0.8,
     initialCooldownMax: 2.0,
     scatter: 60,
-    bend: 0.12,
+    bend: 0,
     muzzleOffset: 46,
     muzzleParticles: 6,
     muzzleColor: "#ffd166",
@@ -125,8 +125,8 @@ export const WEAPON_SPECS: Record<WeaponId, WeaponSpec> = {
     dangerRadius: 40,
     textureWidth: 32,
     textureHeight: 32,
-    spriteWidth: 18,
-    spriteHeight: 18,
+    spriteWidth: 16,
+    spriteHeight: 4.5,
   },
   // 鱼雷：低频齐射，一次随机 3~5 发；其中一颗直取瞄准点，其余散开
   torp: {

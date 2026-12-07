@@ -33,6 +33,14 @@ const FLAME_COLORS = ["#ff6b00", "#ff8c42", "#fb923c", "#ffb703"];
 
 // 水花颜色表：从白色到浅蓝，模拟浪花与飞沫
 const SPLASH_COLORS = ["#ffffff", "#e6f8ff", "#bde9ff"];
+// 炮口白烟与火光颜色表
+const MUZZLE_SMOKE_COLORS = ["#f1f5f9", "#e2e8f0", "#cbd5e1"];
+const MUZZLE_FLASH_COLORS = ["#fffbeb", "#fde68a", "#fb923c"];
+// 分层爆炸颜色表：中心闪光 / 烈焰 / 火花 / 烟团
+const EXPLOSION_CORE_COLORS = ["#fffdf0", "#fef08a"];
+const EXPLOSION_FIRE_COLORS = ["#fb923c", "#f97316", "#ef4444"];
+const EXPLOSION_SPARK_COLORS = ["#fef3c7", "#fbbf24"];
+const EXPLOSION_SMOKE_COLORS = ["#475569", "#64748b", "#334155"];
 
 // 逐粒子自定义状态：世界坐标、速度、生命。位置换算到场景坐标在 updateParticle 里做。
 interface FxParticleProps {
@@ -154,6 +162,138 @@ function createFxMaterial(scene: Scene): ShaderMaterial {
   material.backFaceCulling = false;
   material.disableDepthWrite = true;
   return material;
+}
+
+// 炮口开火：沿炮口方向喷出轻微火焰闪光与淡白硝烟
+function createMuzzleSpawner(acquire: () => SolidParticle | null, tintOf: (hex: string) => Color4): (event: FxEvent) => void {
+  return (event: FxEvent): void => {
+    const baseAngle = event.angle ?? 0;
+    // 1) 轻微火焰闪光：沿炮口方向短促喷射
+    for (let i = 0; i < 4; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const spread = baseAngle + (Math.random() - 0.5) * 0.7;
+      const speed = 70 + Math.random() * 80;
+      const color = MUZZLE_FLASH_COLORS[Math.floor(Math.random() * MUZZLE_FLASH_COLORS.length)];
+      activate(
+        particle,
+        event.x + Math.cos(baseAngle) * 2,
+        event.y + Math.sin(baseAngle) * 2,
+        Math.cos(spread) * speed,
+        Math.sin(spread) * speed,
+        0.11 + Math.random() * 0.08,
+        2.5 + Math.random() * 2.2,
+        tintOf(color),
+        { drag: 6.5, alpha: 0.92 },
+      );
+    }
+
+    // 2) 轻微白烟：低速向炮口前方与上方飘散
+    for (let i = 0; i < 5; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const spread = baseAngle + (Math.random() - 0.5) * 1.1;
+      const speed = 18 + Math.random() * 32;
+      const color = MUZZLE_SMOKE_COLORS[Math.floor(Math.random() * MUZZLE_SMOKE_COLORS.length)];
+      activate(
+        particle,
+        event.x + (Math.random() - 0.5) * 6,
+        event.y + (Math.random() - 0.5) * 6,
+        Math.cos(spread) * speed,
+        Math.sin(spread) * speed - 8,
+        0.42 + Math.random() * 0.3,
+        4.5 + Math.random() * 3.5,
+        tintOf(color),
+        { drag: 2.2, alpha: 0.45 },
+      );
+    }
+  };
+}
+
+// 分层爆炸：中心闪光 + 烈焰火球 + 飞溅火花 + 淡出烟团
+function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (hex: string) => Color4): (event: FxEvent) => void {
+  return (event: FxEvent): void => {
+    const scale = Math.max(0.6, Math.min(2, event.count));
+    // 1) 中心闪光
+    for (let i = 0; i < 3; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const angle = Math.random() * TAU;
+      const speed = Math.random() * 26;
+      const color = EXPLOSION_CORE_COLORS[Math.floor(Math.random() * EXPLOSION_CORE_COLORS.length)];
+      activate(
+        particle,
+        event.x + (Math.random() - 0.5) * 5,
+        event.y + (Math.random() - 0.5) * 5,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        0.12 + Math.random() * 0.08,
+        (6.5 + Math.random() * 3.5) * scale,
+        tintOf(color),
+        { drag: 5.0, alpha: 0.98 },
+      );
+    }
+
+    // 2) 橙红烈焰火球
+    for (let i = 0; i < 7; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const angle = Math.random() * TAU;
+      const speed = (35 + Math.random() * 75) * scale;
+      const color = EXPLOSION_FIRE_COLORS[Math.floor(Math.random() * EXPLOSION_FIRE_COLORS.length)];
+      activate(
+        particle,
+        event.x + (Math.random() - 0.5) * 8,
+        event.y + (Math.random() - 0.5) * 8,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed - 10,
+        0.24 + Math.random() * 0.18,
+        (4.0 + Math.random() * 3.0) * scale,
+        tintOf(color),
+        { drag: 3.2, alpha: 0.92 },
+      );
+    }
+
+    // 3) 飞溅火花
+    for (let i = 0; i < 7; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const angle = Math.random() * TAU;
+      const speed = (130 + Math.random() * 115) * scale;
+      const color = EXPLOSION_SPARK_COLORS[Math.floor(Math.random() * EXPLOSION_SPARK_COLORS.length)];
+      activate(
+        particle,
+        event.x,
+        event.y,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        0.22 + Math.random() * 0.18,
+        (1.6 + Math.random() * 1.4) * scale,
+        tintOf(color),
+        { gravity: 160, drag: 1.8, alpha: 0.95 },
+      );
+    }
+
+    // 4) 爆炸烟团
+    for (let i = 0; i < 5; i++) {
+      const particle = acquire();
+      if (!particle) return;
+      const angle = Math.random() * TAU;
+      const speed = (14 + Math.random() * 34) * scale;
+      const color = EXPLOSION_SMOKE_COLORS[Math.floor(Math.random() * EXPLOSION_SMOKE_COLORS.length)];
+      activate(
+        particle,
+        event.x + (Math.random() - 0.5) * 10,
+        event.y + (Math.random() - 0.5) * 10,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed - 18,
+        0.55 + Math.random() * 0.35,
+        (6.0 + Math.random() * 4.5) * scale,
+        tintOf(color),
+        { drag: 1.8, alpha: 0.65 },
+      );
+    }
+  };
 }
 
 // 落海水花：中间一束水柱 + 外围飞沫 + 贴水面的扩散涟漪，
@@ -620,6 +760,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
   };
 
   const spawnSplash = createSplashSpawner(acquire, tintOf);
+  const spawnMuzzle = createMuzzleSpawner(acquire, tintOf);
+  const spawnExplosion = createExplosionSpawner(acquire, tintOf);
 
   sps.initParticles = () => {
     for (const particle of sps.particles) {
@@ -681,6 +823,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
       dt = frameDt;
       for (const event of drainFxEvents()) {
         if (event.kind === "burst") spawnBurst(event);
+        else if (event.kind === "explosion") spawnExplosion(event);
+        else if (event.kind === "muzzle") spawnMuzzle(event);
         else if (event.kind === "splash") {
           spawnSplash(event);
           ripples.spawn(event.x, event.y);

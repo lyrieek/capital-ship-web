@@ -1,7 +1,7 @@
 // 武器开火逻辑：预测瞄准、齐射数量、弹道构造
 // 主炮走曲射弹道（贝塞尔曲线），鱼雷走直线齐射。
 import { getWeaponSpec, type WeaponId, type WeaponSpec } from "./spec";
-import { buildCurve, curveLength, curveTangent, type Point } from "./trajectory";
+import { buildCurve, curveLength, curveTangent, sampleArcZTangent, type Point } from "./trajectory";
 import type { Projectile, ProjectileOwner } from "./types";
 
 /** 世界边界：落点会被限制在这个范围内，避免随机到屏幕外 */
@@ -26,8 +26,8 @@ export interface FireParams {
   scatter?: number;
   /** 曲射弯曲度；缺省时用武器预设 */
   bend?: number;
-  /** 炮口回调（每发一次） */
-  onMuzzle?: (point: Point) => void;
+  /** 炮口回调（每发一次，带炮口位置与发射角） */
+  onMuzzle?: (point: Point, angle: number) => void;
   /** 世界边界：给定后目标点与散布落点都会被限制在画面内 */
   bounds?: WorldBounds;
   /** 随机源 */
@@ -117,22 +117,27 @@ function createProjectile(
   // 用曲线实际长度换算飞行时长，弹速才能大致恒定
   const duration = Math.max(0.05, curveLength(curve) / spec.speed);
   const tangent = curveTangent(curve, 0);
+  const chordDist = Math.hypot(aim.x - from.x, aim.y - from.y);
+  const zStart = spec.kind === "cannon" ? -6 : 0;
+  const arcHeight = spec.kind === "cannon" ? Math.max(12, Math.min(110, chordDist * 0.14)) : 0;
   return {
     type: spec.id,
     kind: spec.kind,
     owner,
     x: from.x,
     y: from.y,
+    z: zStart,
     // 记录开火瞬间到瞄准点的距离：命中时两船可能已经贴脸，用发射距离才能反映「从多远打来的」
     shotDistance: Math.hypot(aim.x - owner.x, aim.y - owner.y),
     vx: tangent.x / duration,
     vy: tangent.y / duration,
+    vz: sampleArcZTangent(zStart, arcHeight, 0) / duration,
     r: spec.radius,
     dmg: damage,
     // 寿命由射程决定：弹药最多飞到射程边缘，不会一路飞到地图边界
     life: range / spec.speed,
     trail: [],
-    arc: { curve, t: 0, duration },
+    arc: { curve, t: 0, duration, zStart, arcHeight },
   };
 }
 
@@ -169,7 +174,7 @@ export function fireWeaponShot(id: WeaponId, owner: ProjectileOwner, from: Point
   const aimPoint = clampToRange(from, scattered, range);
   const angle = Math.atan2(aimPoint.y - from.y, aimPoint.x - from.x);
   const muzzle = muzzlePoint(from, angle, spec.muzzleOffset);
-  params.onMuzzle?.(muzzle);
+  params.onMuzzle?.(muzzle, angle);
   return createProjectile(spec, owner, muzzle, aimPoint, bend, random, damage, range);
 }
 

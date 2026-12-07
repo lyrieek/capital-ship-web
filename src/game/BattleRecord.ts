@@ -85,7 +85,7 @@ export interface ShipBattleRecord {
   readonly death: DeathInfo | null;
   /** 战斗结束时是否存活 */
   readonly alive: boolean;
-  /** 死亡瞬间的速度倍率（用于低速死亡扣分）；未死亡时为 null */
+  /** 被鱼雷击沉瞬间的速度倍率（用于低速被鱼雷击沉扣分）；未死亡或非鱼雷击沉时为 null */
   readonly deathSpeedFactor: number | null;
 }
 
@@ -110,7 +110,7 @@ interface Entry {
   damageDealt: number;
   /** 受总伤害 */
   damageTaken: number;
-  /** 死亡瞬间的速度倍率 */
+  /** 被鱼雷击沉瞬间的速度倍率 */
   deathSpeedFactor: number | null;
   /** 友军误击次数 */
   friendlyFireHits: number;
@@ -195,7 +195,7 @@ export class BattleRecord {
 
     victimEntry.deathTime = Math.max(victimEntry.spawnTime, time);
     victimEntry.death = BattleRecord.describeDeath(killer, victim, weapon, shotDistance);
-    victimEntry.deathSpeedFactor = victim.speedFactor;
+    victimEntry.deathSpeedFactor = getWeaponSpec(weapon).kind === "torpedo" ? victim.speedFactor : null;
     this.killEvents.push({
       time: victimEntry.deathTime,
       team: victim.team,

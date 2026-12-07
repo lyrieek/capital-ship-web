@@ -1,6 +1,6 @@
 // 主游戏状态：地图、限制区、舰船、弹药与胜负判定。
 import type { GameState } from "./types";
-import { emitBurst, emitDarkSmoke, emitFlame, emitSmoke, emitSplash } from "./fx";
+import { emitBurst, emitDarkSmoke, emitExplosion, emitFlame, emitMuzzleBlast, emitSmoke, emitSplash } from "./fx";
 import type { Ship, ShipMotionTarget } from "../ship/ship";
 import { clearParticles, renderGame } from "./render";
 import { resolveCollisions as resolveShipCollisions } from "./collision";
@@ -163,7 +163,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         damage: turret?.damage,
         range: turret?.range,
         bounds: { width: W, height: H, margin: 20 },
-        onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
+        onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
       });
       for (const projectile of projectiles) this.projectiles.push(projectile);
     },
@@ -185,7 +185,6 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
 
     // 向世界坐标点开火主炮（不预测目标，直取给定点）
     fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
-      const spec = getWeaponSpec("shell");
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
       const projectiles = fireWeapon(
@@ -197,10 +196,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
           damage: turret?.damage,
           range: turret?.range,
           bounds: { width: W, height: H, margin: 20 },
-          onMuzzle: (point) => {
-            emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor);
-            emitSmoke(point.x, point.y);
-          },
+          onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
         },
       );
       for (const projectile of projectiles) this.projectiles.push(projectile);
@@ -257,8 +253,13 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
             this.record.recordKill(killer, target as Ship, projectile.type, projectile.shotDistance, this.time);
             this.record.sampleHp(this.ships, this.time, true);
           }
-          const spec = getWeaponSpec(projectile.type);
-          emitBurst(x, y, spec.impactParticles, spec.impactColor);
+          if (projectile.kind === "cannon") {
+            emitExplosion(x, y, 1);
+          } else {
+            const spec = getWeaponSpec(projectile.type);
+            emitExplosion(x, y, 1.35);
+            emitBurst(x, y, spec.impactParticles, spec.impactColor);
+          }
         },
         // 主炮是曲射火力：远距离射击时，出膛后近处那段弹道已从友舰上方越过，
         // 不判定命中近处友舰；目标本身就在近处时炮弹来不及爬升，仍可误伤。
@@ -274,8 +275,13 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         },
         onTerrainHit: (projectile, x, y) => {
           // 鱼雷撞上岛礁：爆炸消失，不穿过地形（炮弹不触发，曲射越过岛屿）
-          const spec = getWeaponSpec(projectile.type);
-          emitBurst(x, y, spec.impactParticles, spec.impactColor);
+          if (projectile.kind === "cannon") {
+            emitExplosion(x, y, 1);
+          } else {
+            const spec = getWeaponSpec(projectile.type);
+            emitExplosion(x, y, 1.35);
+            emitBurst(x, y, spec.impactParticles, spec.impactColor);
+          }
         },
         onLanded: (_projectile, x, y) => {
           // 弹药落海：向斜上方溅起水花并受重力回落，而不是像陆地撞击那样向四周爆开

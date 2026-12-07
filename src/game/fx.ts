@@ -1,6 +1,6 @@
 // 表现事件队列：玩法层只描述「在哪发生了什么」，具体粒子由渲染层用 SolidParticleSystem 播放。
 // 刻意不 import Babylon，保证模拟逻辑和渲染解耦（固定步长 / 回放时粒子不进模拟状态）。
-export type FxKind = "burst" | "smoke" | "darkSmoke" | "flame" | "splash" | "wake";
+export type FxKind = "burst" | "explosion" | "muzzle" | "smoke" | "darkSmoke" | "flame" | "splash" | "wake";
 
 export interface FxEvent {
   kind: FxKind;
@@ -23,6 +23,17 @@ const queue: FxEvent[] = [];
 export function emitBurst(x: number, y: number, count: number, color: string): void {
   if (count <= 0) return;
   queue.push({ kind: "burst", x, y, count, color });
+}
+
+/** 分层爆炸：核心闪光 + 烈焰火球 + 飞溅火花 + 淡出烟团 */
+export function emitExplosion(x: number, y: number, count = 1): void {
+  if (count <= 0) return;
+  queue.push({ kind: "explosion", x, y, count, color: "" });
+}
+
+/** 炮口开火：沿炮口方向喷出轻微火焰闪光与淡白硝烟 */
+export function emitMuzzleBlast(x: number, y: number, angle: number): void {
+  queue.push({ kind: "muzzle", x, y, count: 1, color: "", angle });
 }
 
 /** 受损冒烟：在世界坐标 (x, y) 生成一缕烟 */

@@ -103,7 +103,7 @@
       "torpHitsTaken": "Torpedo hits taken ×{{count}}",
       "damageTaken": "Damage taken ({{count}})",
       "deathPenalty": "Ship sunk",
-      "lowSpeedDeath": "Low-speed sinking",
+      "lowSpeedDeath": "Low-speed torpedo sinking",
       "friendlyFire": "Friendly fire ×{{count}}"
     },
     "teams": {
@@ -123,7 +123,7 @@
       "friendly": "friendly"
     },
     "weapons": {
-      "shell": "main gun",
+      "shell": "gunfire",
       "torp": "torpedo"
     },
     "lines": {

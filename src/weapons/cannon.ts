@@ -1,49 +1,101 @@
-// 主炮（炮弹）的绘制
-// 贴图用 Canvas 2D 矢量笔触画好，再交给 Babylon 的 DynamicTexture 使用。
-import { DynamicTexture, type Scene } from "@babylonjs/core";
-import { getWeaponSpec } from "./spec";
-import { toCanvas2D } from "./texture";
+// 主炮（炮弹）的 3D 极简低模与自发光顶点色材质
+// 弹体沿 +X 轴朝向（弹尖在 +0.5，尾焰在 -0.55），由武器渲染器按 3D 速度方向做 ThinInstance 合批。
+import { Color3, Mesh, StandardMaterial, VertexData, type Scene } from "@babylonjs/core";
 
 const TAU = Math.PI * 2;
+const SEGMENTS = 6;
+
+interface RingSpec {
+  x: number;
+  radius: number;
+  color: [number, number, number];
+}
+
+// 单位长度流线型曳光弹截面：弹头暖金 -> 弹身琥珀橙 -> 尾段暗橙红（整体偏稳重不刺眼）
+const SHELL_RINGS: readonly RingSpec[] = [
+  { x: 0.22, radius: 0.44, color: [0.76, 0.62, 0.3] },
+  { x: -0.1, radius: 0.5, color: [0.68, 0.44, 0.14] },
+  { x: -0.45, radius: 0.22, color: [0.58, 0.22, 0.05] },
+];
+
+const NOSE_COLOR: readonly [number, number, number] = [0.84, 0.78, 0.54];
+const TAIL_COLOR: readonly [number, number, number] = [0.46, 0.12, 0.03];
 
 /**
- * 绘制炮弹贴图
- * @param ctx 2D 上下文
- * @param width 贴图宽度
- * @param height 贴图高度
+ * 创建极简 3D 炮弹低模（6 棱流线型曳光弹，约 36 个三角形）
  */
-export function paintCannon(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  ctx.clearRect(0, 0, width, height);
-  const cx = width / 2;
-  const cy = height / 2;
+export function createCannonShellMesh(name: string, scene: Scene): Mesh {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
 
-  // 外圈光晕
-  ctx.beginPath();
-  ctx.arc(cx, cy, width * 0.25, 0, TAU);
-  ctx.fillStyle = "rgba(255,210,100,.22)";
-  ctx.fill();
+  function pushVertex(x: number, y: number, z: number, color: readonly [number, number, number]): number {
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    colors.push(color[0], color[1], color[2], 1);
+    return idx;
+  }
 
-  // 弹体
-  ctx.beginPath();
-  ctx.arc(cx, cy, width * 0.12, 0, TAU);
-  ctx.fillStyle = "#ffe08a";
-  ctx.fill();
+  const noseIdx = pushVertex(0.5, 0, 0, NOSE_COLOR);
+  const ringIndices: number[][] = [];
+  for (const ring of SHELL_RINGS) {
+    const row: number[] = [];
+    for (let i = 0; i < SEGMENTS; i++) {
+      const a = (i / SEGMENTS) * TAU;
+      row.push(pushVertex(ring.x, Math.cos(a) * ring.radius, Math.sin(a) * ring.radius, ring.color));
+    }
+    ringIndices.push(row);
+  }
+  const tailIdx = pushVertex(-0.56, 0, 0, TAIL_COLOR);
 
-  // 高光
-  ctx.beginPath();
-  ctx.arc(cx - width * 0.04, cy - width * 0.04, width * 0.05, 0, TAU);
-  ctx.fillStyle = "rgba(255,255,255,.75)";
-  ctx.fill();
+  // 弹尖锥面
+  const firstRing = ringIndices[0];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const next = (i + 1) % SEGMENTS;
+    indices.push(noseIdx, firstRing[i], firstRing[next]);
+  }
+
+  // 弹身与尾焰过渡段
+  for (let r = 0; r < ringIndices.length - 1; r++) {
+    const cur = ringIndices[r];
+    const nxt = ringIndices[r + 1];
+    for (let i = 0; i < SEGMENTS; i++) {
+      const next = (i + 1) % SEGMENTS;
+      indices.push(cur[i], cur[next], nxt[next], cur[i], nxt[next], nxt[i]);
+    }
+  }
+
+  // 尾部收尖
+  const lastRing = ringIndices.at(-1)!;
+  for (let i = 0; i < SEGMENTS; i++) {
+    const next = (i + 1) % SEGMENTS;
+    indices.push(tailIdx, lastRing[next], lastRing[i]);
+  }
+
+  const normals: number[] = [];
+  VertexData.ComputeNormals(positions, indices, normals);
+
+  const data = new VertexData();
+  data.positions = positions;
+  data.indices = indices;
+  data.normals = normals;
+  data.colors = colors;
+
+  const mesh = new Mesh(name, scene);
+  data.applyToMesh(mesh, false);
+  mesh.useVertexColors = true;
+  return mesh;
 }
 
 /**
- * 创建炮弹贴图
- * @param scene Babylon 场景
+ * 创建炮弹自发光材质：不透明、无光照衰减、高对比度，保证俯视与透视下都清晰可见
  */
-export function createCannonTexture(scene: Scene): DynamicTexture {
-  const spec = getWeaponSpec("shell");
-  const texture = new DynamicTexture("cannonTexture", { width: spec.textureWidth, height: spec.textureHeight }, scene, true);
-  paintCannon(toCanvas2D(texture), spec.textureWidth, spec.textureHeight);
-  texture.update();
-  return texture;
+export function createCannonShellMaterial(name: string, scene: Scene): StandardMaterial {
+  const material = new StandardMaterial(name, scene);
+  material.emissiveColor = Color3.White();
+  material.diffuseColor = Color3.Black();
+  material.specularColor = Color3.Black();
+  material.disableLighting = true;
+  material.backFaceCulling = true;
+  return material;
 }

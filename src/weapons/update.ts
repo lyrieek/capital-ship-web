@@ -1,11 +1,13 @@
 // 弹药更新：沿弹道推进、记录尾迹、判定命中
-import { curveTangent, sampleCurve } from "./trajectory";
+import { curveTangent, sampleArcZ, sampleArcZTangent, sampleCurve } from "./trajectory";
 import { getWeaponSpec } from "./spec";
 import type { TerrainField } from "../terrain/field";
 import type { Projectile, ProjectileTarget } from "./types";
 
 /** 鱼雷未命中后的淡出时长（秒）：缓慢变暗变透明，而不是直接爆炸消失 */
 const TORPEDO_FADE_TIME = 1.4;
+/** 炮弹命中后的余晖消散时长（秒）：避免命中瞬间突兀消失 */
+const CANNON_IMPACT_FADE_TIME = 0.16;
 
 /** 弹药更新参数 */
 export interface ProjectileUpdateOptions {
@@ -40,12 +42,15 @@ function advance(projectile: Projectile, dt: number): void {
     const point = sampleCurve(arc.curve, arc.t);
     projectile.x = point.x;
     projectile.y = point.y;
+    projectile.z = sampleArcZ(arc.zStart, arc.arcHeight, arc.t);
     const tangent = curveTangent(arc.curve, arc.t);
     projectile.vx = tangent.x / arc.duration;
     projectile.vy = tangent.y / arc.duration;
+    projectile.vz = sampleArcZTangent(arc.zStart, arc.arcHeight, arc.t) / arc.duration;
   } else {
     projectile.x += projectile.vx * dt;
     projectile.y += projectile.vy * dt;
+    projectile.z += projectile.vz * dt;
   }
   projectile.life -= dt;
 }
@@ -125,35 +130,174 @@ function isTorpedoTouchingTarget(projectile: Projectile, target: ProjectileTarge
   return dist <= shipRadius + projectile.r;
 }
 
+/** 3D 线段 (ax,ay,az)->(bx,by,bz) 与轴对齐盒 [minX..maxX, minY..maxY, minZ..maxZ] 求交；返回最小命中参数 t∈[0,1]，未命中返回 null */
+function segmentAabbHit(
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+  maxZ: number,
+): number | null {
+  let tMin = 0;
+  let tMax = 1;
+
+  const axes: readonly [number, number, number, number][] = [
+    [ax, bx - ax, minX, maxX],
+    [ay, by - ay, minY, maxY],
+    [az, bz - az, minZ, maxZ],
+  ];
+
+  for (const [start, delta, minB, maxB] of axes) {
+    if (Math.abs(delta) < 1e-8) {
+      if (start < minB || start > maxB) return null;
+      continue;
+    }
+    const inv = 1 / delta;
+    let t0 = (minB - start) * inv;
+    let t1 = (maxB - start) * inv;
+    if (t0 > t1) {
+      const tmp = t0;
+      t0 = t1;
+      t1 = tmp;
+    }
+    if (t0 > tMin) tMin = t0;
+    if (t1 < tMax) tMax = t1;
+    if (tMin > tMax) return null;
+  }
+
+  return tMin;
+}
+
+/** 炮弹 3D 连续线段与舰船多盒（主船体 + 尖端船体 + 上层建筑）求交，返回命中的局部 t∈[0,1] */
+function intersectCannonWithShip(prevX: number, prevY: number, prevZ: number, projectile: Projectile, target: ProjectileTarget): number | null {
+  const halfLen = target.len * 0.5;
+  const r = projectile.r;
+  // 2D 粗筛：排除不可能相交的远距舰船
+  const midX = (prevX + projectile.x) * 0.5 - target.x;
+  const midY = (prevY + projectile.y) * 0.5 - target.y;
+  const segHalf = Math.hypot(projectile.x - prevX, projectile.y - prevY) * 0.5;
+  const bound = halfLen + target.wid * 0.5 + r + segHalf;
+  if (midX * midX + midY * midY > bound * bound) return null;
+
+  const angle = target.angle ?? 0;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+
+  const dax = prevX - target.x;
+  const day = prevY - target.y;
+  const ax = dax * cos + day * sin;
+  const ay = -dax * sin + day * cos;
+
+  const dbx = projectile.x - target.x;
+  const dby = projectile.y - target.y;
+  const bx = dbx * cos + dby * sin;
+  const by = -dbx * sin + dby * cos;
+
+  const deckH = Math.max(4, target.wid * 0.2);
+  const bridgeH = Math.max(5, target.wid * 0.25);
+  const halfWid = target.wid * 0.5;
+
+  // 1) 主船体中部（贴合船舷宽度）  2) 舰首/舰尾收窄段  3) 上层建筑/舰桥
+  const tMid = segmentAabbHit(
+    ax,
+    ay,
+    prevZ,
+    bx,
+    by,
+    projectile.z,
+    -target.len * 0.36 - r,
+    target.len * 0.32 + r,
+    -halfWid * 0.92 - r,
+    halfWid * 0.92 + r,
+    -deckH - r,
+    0.5 + r,
+  );
+  const tEnds = segmentAabbHit(
+    ax,
+    ay,
+    prevZ,
+    bx,
+    by,
+    projectile.z,
+    -halfLen * 0.96 - r,
+    halfLen * 0.96 + r,
+    -halfWid * 0.48 - r,
+    halfWid * 0.48 + r,
+    -deckH - r,
+    0.5 + r,
+  );
+  const tBridge = segmentAabbHit(
+    ax,
+    ay,
+    prevZ,
+    bx,
+    by,
+    projectile.z,
+    -target.len * 0.16 - r,
+    target.len * 0.24 + r,
+    -halfWid * 0.52 - r,
+    halfWid * 0.52 + r,
+    -(deckH + bridgeH) - r,
+    -deckH + r,
+  );
+
+  let best: number | null = null;
+  for (const t of [tMid, tEnds, tBridge]) {
+    if (t !== null && (best === null || t < best)) best = t;
+  }
+  return best;
+}
+
+interface HitResult {
+  target: ProjectileTarget;
+  x: number;
+  y: number;
+  z: number;
+}
+
 /** 判断弹药是否命中目标 */
 function findHit(
   projectile: Projectile,
+  prevX: number,
+  prevY: number,
+  prevZ: number,
   targets: ProjectileTarget[],
   canHit?: (projectile: Projectile, target: ProjectileTarget) => boolean,
-): ProjectileTarget | null {
+): HitResult | null {
+  let bestT = Number.POSITIVE_INFINITY;
+  let bestHit: HitResult | null = null;
+
   for (const target of targets) {
     if (target === projectile.owner) continue;
     if (target.hp <= 0 && !(projectile.kind === "torpedo" && target.sinking)) continue;
     if (canHit && !canHit(projectile, target)) continue;
 
     if (projectile.kind === "torpedo") {
-      if (isTorpedoTouchingTarget(projectile, target)) return target;
+      if (isTorpedoTouchingTarget(projectile, target)) {
+        return { target, x: projectile.x, y: projectile.y, z: projectile.z };
+      }
       continue;
     }
 
-    // 炮弹按目标朝向旋转后的局部椭圆判定
-    const dx = projectile.x - target.x;
-    const dy = projectile.y - target.y;
-    const angle = target.angle ?? 0;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const lx = dx * cos + dy * sin;
-    const ly = -dx * sin + dy * cos;
-    const rx = target.len / 2 + projectile.r;
-    const ry = target.wid / 2 + projectile.r;
-    if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) return target;
+    const hitT = intersectCannonWithShip(prevX, prevY, prevZ, projectile, target);
+    if (hitT !== null && hitT < bestT) {
+      bestT = hitT;
+      bestHit = {
+        target,
+        x: prevX + (projectile.x - prevX) * hitT,
+        y: prevY + (projectile.y - prevY) * hitT,
+        z: prevZ + (projectile.z - prevZ) * hitT,
+      };
+    }
   }
-  return null;
+  return bestHit;
 }
 
 /**
@@ -165,13 +309,19 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
   const alive: Projectile[] = [];
 
   for (const projectile of projectiles) {
-    // 正在淡出的弹药只做视觉收尾：不再判定命中或地形，
-    // 推进速度随 fade 线性衰减，让鱼雷在变暗变透明的过程中慢慢停下。
+    // 正在淡出的弹药只做视觉收尾：不再判定命中或地形。
+    // 鱼雷在水中随 fade 减速淡出；炮弹命中后原地短暂冷却缩小，避免突兀消失。
     if (projectile.fade !== undefined) {
-      advance(projectile, dt * projectile.fade);
-      projectile.trail.push(projectile.x, projectile.y);
-      if (projectile.trail.length > 24) projectile.trail.splice(0, 2);
-      projectile.fade = Math.max(0, projectile.fade - dt / TORPEDO_FADE_TIME);
+      if (projectile.kind === "cannon") {
+        projectile.x += projectile.vx * dt * 0.04;
+        projectile.y += projectile.vy * dt * 0.04;
+        projectile.fade = Math.max(0, projectile.fade - dt / CANNON_IMPACT_FADE_TIME);
+      } else {
+        advance(projectile, dt * projectile.fade);
+        projectile.trail.push(projectile.x, projectile.y, projectile.z);
+        if (projectile.trail.length > 36) projectile.trail.splice(0, 3);
+        projectile.fade = Math.max(0, projectile.fade - dt / TORPEDO_FADE_TIME);
+      }
       if (projectile.fade <= 0) {
         projectile.dead = true;
         continue;
@@ -180,10 +330,13 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
       continue;
     }
 
+    const prevX = projectile.x;
+    const prevY = projectile.y;
+    const prevZ = projectile.z;
     advance(projectile, dt);
 
-    projectile.trail.push(projectile.x, projectile.y);
-    if (projectile.trail.length > 24) projectile.trail.splice(0, 2);
+    projectile.trail.push(projectile.x, projectile.y, projectile.z);
+    if (projectile.trail.length > 36) projectile.trail.splice(0, 3);
 
     // 只有鱼雷类武器会被岛礁挡住：鱼雷在水面航行，撞上陆地就爆炸。
     // 主炮炮弹是曲射火力，从岛屿上方飞过，不应该被地形拦截。
@@ -193,10 +346,18 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
       continue;
     }
 
-    const target = findHit(projectile, targets, options.canHit);
-    if (target) {
-      projectile.dead = true;
-      options.onHit?.(projectile, target, projectile.x, projectile.y);
+    const hit = findHit(projectile, prevX, prevY, prevZ, targets, options.canHit);
+    if (hit) {
+      projectile.x = hit.x;
+      projectile.y = hit.y;
+      projectile.z = hit.z;
+      options.onHit?.(projectile, hit.target, hit.x, hit.y);
+      if (projectile.kind === "cannon") {
+        projectile.fade = 1;
+        alive.push(projectile);
+      } else {
+        projectile.dead = true;
+      }
       continue;
     }
 

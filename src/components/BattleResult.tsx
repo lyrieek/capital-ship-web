@@ -454,7 +454,7 @@ export default function BattleResult({
       emptyTableLoggedRef.current = false;
       clearedResultsLoggedRef.current = false;
       renderedResultsRef.current = [];
-      setSort({ kind: "default" });
+      setSort((prev) => (prev.kind === "default" ? prev : { kind: "default" }));
       return;
     }
 

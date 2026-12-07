@@ -92,18 +92,18 @@
     "hpChartSunkEvent": "沉没：{{ship}}",
     "scoreItems": {
       "base": "基础分",
-      "shellHitsDealt": "主炮命中 ×{{count}}",
+      "shellHitsDealt": "火炮命中 ×{{count}}",
       "torpHitsDealt": "鱼雷命中 ×{{count}}",
       "kills": "击沉敌舰 ×{{count}}",
       "damageDealt": "造成伤害 ({{count}})",
       "survivalTime": "存活时长 ({{count}}s)",
       "aliveBonus": "终局存活",
       "winBonus": "阵营胜利",
-      "shellHitsTaken": "被主炮命中 ×{{count}}",
+      "shellHitsTaken": "被火炮命中 ×{{count}}",
       "torpHitsTaken": "被鱼雷命中 ×{{count}}",
       "damageTaken": "承受伤害 ({{count}})",
       "deathPenalty": "舰船沉没",
-      "lowSpeedDeath": "低速沉没惩罚",
+      "lowSpeedDeath": "低速被鱼雷击沉",
       "friendlyFire": "友军误击 ×{{count}}"
     },
     "teams": {
@@ -123,7 +123,7 @@
       "friendly": "友舰"
     },
     "weapons": {
-      "shell": "主炮",
+      "shell": "火炮",
       "torp": "鱼雷"
     },
     "lines": {

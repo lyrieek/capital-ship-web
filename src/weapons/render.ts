@@ -14,11 +14,11 @@ import {
   type Scene,
   type StandardMaterial,
 } from "@babylonjs/core";
-import { createCannonTexture } from "./cannon";
+import { createCannonShellMaterial, createCannonShellMesh } from "./cannon";
 import { getWeaponSpec, type WeaponId } from "./spec";
 import { createSpriteMaterial } from "./texture";
 import { createTorpedoTexture, createTorpedoWakeTexture } from "./torpedo";
-import { sampleCurvePoints } from "./trajectory";
+import { sampleArcZ, sampleCurvePoints } from "./trajectory";
 import type { Projectile, WeaponKind } from "./types";
 
 interface PooledLine {
@@ -52,6 +52,8 @@ export interface WeaponRenderOptions {
   worldHeight: number;
   /** 渲染分组 */
   renderingGroupId?: number;
+  /** 主炮炮弹渲染分组（可与舰船/岛屿同组以启用 3D 遮挡，默认同 renderingGroupId） */
+  cannonRenderingGroupId?: number;
   /** 是否绘制曲射弹道预览 */
   showPaths?: boolean;
   /** 是否绘制尾迹 */
@@ -78,6 +80,7 @@ interface RenderContext {
   worldWidth: number;
   worldHeight: number;
   renderingGroupId: number;
+  cannonRenderingGroupId: number;
   /** 弹药所在层：比粒子更靠上，避免烟雾盖住弹体 */
   alphaIndex: number;
 }
@@ -142,6 +145,7 @@ function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
   colorBuffer.fill(1);
   mesh.thinInstanceSetBuffer("instanceColor", colorBuffer, 4, false);
   mesh.thinInstanceCount = 0;
+  mesh.isVisible = false;
 
   const batch: ThinBatch = { mesh, buffer, colorBuffer, capacity: INITIAL_INSTANCE_CAPACITY };
   const activeWakes = new Map<Projectile, TorpedoWakeSnapshot>();
@@ -224,6 +228,7 @@ function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
     const total = liveWakes.length + fadingWakes.length;
     if (total === 0) {
       batch.mesh.thinInstanceCount = 0;
+      batch.mesh.isVisible = false;
       return;
     }
 
@@ -238,6 +243,7 @@ function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
       idx++;
     }
     batch.mesh.thinInstanceCount = total;
+    batch.mesh.isVisible = true;
     batch.mesh.thinInstanceBufferUpdated("matrix");
     batch.mesh.thinInstanceBufferUpdated("instanceColor");
   }
@@ -246,6 +252,7 @@ function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
     activeWakes.clear();
     fadingWakes.length = 0;
     batch.mesh.thinInstanceCount = 0;
+    batch.mesh.isVisible = false;
   }
 
   function dispose(): void {
@@ -291,10 +298,11 @@ function syncPath(context: RenderContext, pool: PooledLine[], projectile: Projec
     const offset = i * 3;
     positions[offset] = point.x - halfW;
     positions[offset + 1] = halfH - point.y;
-    positions[offset + 2] = 0;
+    positions[offset + 2] = sampleArcZ(projectile.arc.zStart, projectile.arc.arcHeight, i / PATH_SAMPLES);
   }
   mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
   mesh.setEnabled(true);
+  mesh.renderingGroupId = projectile.kind === "cannon" ? context.cannonRenderingGroupId : context.renderingGroupId;
   // 未命中的鱼雷进入淡出时，弹道预览也一起变淡
   mesh.alpha = 0.4 * (projectile.fade ?? 1);
   return index + 1;
@@ -308,33 +316,78 @@ function syncTrail(context: RenderContext, pool: PooledLine[], projectile: Proje
     pool[index] = entry;
   }
 
-  const available = Math.min(TRAIL_POINTS, Math.floor(projectile.trail.length / 2));
+  const available = Math.min(TRAIL_POINTS, Math.floor(projectile.trail.length / 3));
   const { positions, mesh } = entry;
   const halfW = context.worldWidth / 2;
   const halfH = context.worldHeight / 2;
   const padCount = TRAIL_POINTS - available;
   const firstX = (projectile.trail[0] ?? projectile.x) - halfW;
   const firstY = halfH - (projectile.trail[1] ?? projectile.y);
+  const firstZ = projectile.trail[2] ?? projectile.z;
 
   for (let i = 0; i < padCount; i++) {
     const offset = i * 3;
     positions[offset] = firstX;
     positions[offset + 1] = firstY;
-    positions[offset + 2] = 0;
+    positions[offset + 2] = firstZ;
   }
   for (let i = 0; i < available; i++) {
-    const x = (projectile.trail[i * 2] ?? projectile.x) - halfW;
-    const y = halfH - (projectile.trail[i * 2 + 1] ?? projectile.y);
+    const x = (projectile.trail[i * 3] ?? projectile.x) - halfW;
+    const y = halfH - (projectile.trail[i * 3 + 1] ?? projectile.y);
+    const z = projectile.trail[i * 3 + 2] ?? projectile.z;
     const offset = (padCount + i) * 3;
     positions[offset] = x;
     positions[offset + 1] = y;
-    positions[offset + 2] = 0;
+    positions[offset + 2] = z;
   }
   mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
   mesh.setEnabled(true);
+  mesh.renderingGroupId = projectile.kind === "cannon" ? context.cannonRenderingGroupId : context.renderingGroupId;
   // 尾迹跟着弹体一起淡出，避免鱼雷消失后还留着一条亮线
   mesh.alpha = 0.5 * (projectile.fade ?? 1);
   return index + 1;
+}
+
+function writeProjectileInstance(
+  context: RenderContext,
+  batch: ThinBatch,
+  index: number,
+  projectile: Projectile,
+  tmpPosition: Vector3,
+  tmpScale: Vector3,
+  tmpYaw: Quaternion,
+  tmpPitch: Quaternion,
+  tmpRotation: Quaternion,
+  tmpMatrix: Matrix,
+): void {
+  const spec = getWeaponSpec(projectile.type);
+  tmpPosition.set(projectile.x - context.worldWidth / 2, context.worldHeight / 2 - projectile.y, projectile.z);
+  const yaw = -Math.atan2(projectile.vy, projectile.vx);
+  if (projectile.kind === "cannon") {
+    // 高空微弱放大，让纯正交俯视下也能看出抛物线高度感；命中后随 fade 收缩消散
+    const altScale = 1 + Math.min(0.25, Math.max(0, -projectile.z) / 320);
+    const impactScale = projectile.fade === undefined ? 1 : 0.25 + 0.75 * projectile.fade;
+    const scaleFactor = altScale * impactScale;
+    tmpScale.set(spec.spriteWidth * scaleFactor, spec.spriteHeight * scaleFactor, spec.spriteHeight * scaleFactor);
+    const horizSpeed = Math.hypot(projectile.vx, projectile.vy);
+    const pitch = horizSpeed > 1e-4 ? Math.atan2(-projectile.vz, horizSpeed) : 0;
+    Quaternion.RotationYawPitchRollToRef(0, 0, yaw, tmpYaw);
+    Quaternion.RotationYawPitchRollToRef(pitch, 0, 0, tmpPitch);
+    tmpYaw.multiplyToRef(tmpPitch, tmpRotation);
+  } else {
+    tmpScale.set(spec.spriteWidth, spec.spriteHeight, 1);
+    Quaternion.RotationYawPitchRollToRef(0, 0, yaw, tmpRotation);
+  }
+  Matrix.ComposeToRef(tmpScale, tmpRotation, tmpPosition, tmpMatrix);
+  tmpMatrix.copyToArray(batch.buffer, index * 16);
+
+  // fade 为 undefined 时完全可见；淡出中同时压暗 RGB 和降低 alpha
+  const fade = projectile.fade ?? 1;
+  const colorOffset = index * 4;
+  batch.colorBuffer[colorOffset] = fade;
+  batch.colorBuffer[colorOffset + 1] = fade;
+  batch.colorBuffer[colorOffset + 2] = fade;
+  batch.colorBuffer[colorOffset + 3] = fade;
 }
 
 /**
@@ -346,6 +399,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     worldWidth: options.worldWidth,
     worldHeight: options.worldHeight,
     renderingGroupId: options.renderingGroupId ?? 0,
+    cannonRenderingGroupId: options.cannonRenderingGroupId ?? options.renderingGroupId ?? 0,
     alphaIndex: 1,
   };
   let showPaths = options.showPaths ?? false;
@@ -362,6 +416,8 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   // 合批时复用的临时对象，避免每发弹药分配 Matrix / Vector3
   const tmpPosition = new Vector3();
   const tmpScale = new Vector3();
+  const tmpYaw = new Quaternion();
+  const tmpPitch = new Quaternion();
   const tmpRotation = new Quaternion();
   const tmpMatrix = new Matrix();
 
@@ -370,7 +426,12 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     const kind = getWeaponSpec(id).kind;
     const existing = materials.get(kind);
     if (existing) return existing;
-    const texture = kind === "torpedo" ? createTorpedoTexture(context.scene) : createCannonTexture(context.scene);
+    if (kind === "cannon") {
+      const material = createCannonShellMaterial(`${kind}Material`, context.scene);
+      materials.set(kind, material);
+      return material;
+    }
+    const texture = createTorpedoTexture(context.scene);
     textures.push(texture);
     const material = createSpriteMaterial(`${kind}Material`, texture, context.scene);
     materials.set(kind, material);
@@ -378,9 +439,13 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   }
 
   function createBatch(id: WeaponId, capacity: number): ThinBatch {
-    const mesh = MeshBuilder.CreatePlane(`weaponBatch_${id}`, { width: 1, height: 1 }, context.scene);
+    const kind = getWeaponSpec(id).kind;
+    const mesh =
+      kind === "cannon"
+        ? createCannonShellMesh(`weaponBatch_${id}`, context.scene)
+        : MeshBuilder.CreatePlane(`weaponBatch_${id}`, { width: 1, height: 1 }, context.scene);
     mesh.material = getMaterial(id);
-    mesh.renderingGroupId = context.renderingGroupId;
+    mesh.renderingGroupId = kind === "cannon" ? context.cannonRenderingGroupId : context.renderingGroupId;
     mesh.isPickable = false;
     // 弹药位置每帧变化，关闭视锥裁剪，避免整批被包围盒剔掉
     mesh.alwaysSelectAsActiveMesh = true;
@@ -393,6 +458,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     colorBuffer.fill(1);
     mesh.thinInstanceSetBuffer("instanceColor", colorBuffer, 4, false);
     mesh.thinInstanceCount = 0;
+    mesh.isVisible = false;
 
     const batch: ThinBatch = { mesh, buffer, colorBuffer, capacity };
     batches.set(id, batch);
@@ -418,22 +484,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   }
 
   function writeProjectile(batch: ThinBatch, index: number, projectile: Projectile): void {
-    const spec = getWeaponSpec(projectile.type);
-    tmpPosition.set(projectile.x - context.worldWidth / 2, context.worldHeight / 2 - projectile.y, 0);
-    tmpScale.set(spec.spriteWidth, spec.spriteHeight, 1);
-    // 与旧版 mesh.rotation.z 完全等价：只绕 Z 滚转
-    const angle = -Math.atan2(projectile.vy, projectile.vx);
-    Quaternion.RotationYawPitchRollToRef(0, 0, angle, tmpRotation);
-    Matrix.ComposeToRef(tmpScale, tmpRotation, tmpPosition, tmpMatrix);
-    tmpMatrix.copyToArray(batch.buffer, index * 16);
-
-    // fade 为 undefined 时完全可见；淡出中同时压暗 RGB 和降低 alpha
-    const fade = projectile.fade ?? 1;
-    const colorOffset = index * 4;
-    batch.colorBuffer[colorOffset] = fade;
-    batch.colorBuffer[colorOffset + 1] = fade;
-    batch.colorBuffer[colorOffset + 2] = fade;
-    batch.colorBuffer[colorOffset + 3] = fade;
+    writeProjectileInstance(context, batch, index, projectile, tmpPosition, tmpScale, tmpYaw, tmpPitch, tmpRotation, tmpMatrix);
   }
 
   function sync(projectiles: Projectile[], dt = 1 / 60): void {
@@ -460,6 +511,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     for (const [id, batch] of batches) {
       const count = counts.get(id) ?? 0;
       batch.mesh.thinInstanceCount = count;
+      batch.mesh.isVisible = count > 0;
       if (count > 0) {
         batch.mesh.thinInstanceBufferUpdated("matrix");
         batch.mesh.thinInstanceBufferUpdated("instanceColor");
@@ -474,6 +526,10 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
 
   function clear(): void {
     torpedoWakes.clear();
+    for (const batch of batches.values()) {
+      batch.mesh.thinInstanceCount = 0;
+      batch.mesh.isVisible = false;
+    }
   }
 
   function dispose(): void {

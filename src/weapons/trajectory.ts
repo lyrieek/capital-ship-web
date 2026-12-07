@@ -85,3 +85,13 @@ export function sampleCurvePoints(curve: Curve2, samples = 24): Point[] {
   for (let i = 0; i <= samples; i++) points.push(sampleCurve(curve, i / samples));
   return points;
 }
+
+/** 计算抛物线在进度 t (0..1) 处的 Z 高度（海平面为 0，负值为上方高度） */
+export function sampleArcZ(zStart: number, arcHeight: number, t: number): number {
+  return zStart * (1 - t) - 4 * arcHeight * t * (1 - t);
+}
+
+/** 计算抛物线在进度 t (0..1) 处 Z 轴对 t 的导数 dz/dt（未除以时长） */
+export function sampleArcZTangent(zStart: number, arcHeight: number, t: number): number {
+  return -zStart - 4 * arcHeight * (1 - 2 * t);
+}
