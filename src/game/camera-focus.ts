@@ -2,7 +2,7 @@
 // 也支持从 minimap / 调试页直接跳转到世界坐标。
 import { Matrix, Plane, Vector3, type FreeCamera, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
-import { applyZoomToCamera, getViewHeight, getViewWidth } from "../babylon";
+import { applyZoomToCamera, cancelIntroZoom, getViewHeight, getViewWidth } from "../babylon";
 import { clamp } from "./utils";
 import { WORLD_H, WORLD_W } from "./world";
 
@@ -14,6 +14,10 @@ export interface CameraFocus {
 // 当前焦点（世界坐标）。手动跳转后保持一段时间，避免立刻被跟随逻辑拉走。
 let focus: CameraFocus = { x: WORLD_W / 2, y: WORLD_H / 2 };
 let manualHold = 0;
+
+// 自动跟随开关：默认关闭，避免手动操作后或未选船时视口自动跳转到舰队质心。
+// 设为 true 时，在手动保持期（MANUAL_HOLD）结束后自动平滑跟随选中舰船或红蓝双方质心中点。
+export const AUTO_CAMERA_FOLLOW = false;
 
 // 手动跳转 / 视口平移后，自动跟随暂停的时长（秒）
 const MANUAL_HOLD = 6;
@@ -43,19 +47,22 @@ export function setCameraFocus(x: number, y: number, hold = 0): void {
 
 // 从 minimap 等 UI 跳转相机：默认保持 6 秒手动视角。
 export function focusCameraAt(x: number, y: number, hold = MANUAL_HOLD): void {
+  cancelIntroZoom();
   setCameraFocus(x, y, hold);
 }
 
 // 按世界坐标增量平移视口（键盘 WASD / 方向键），始终限制在地图范围内。
 export function panCameraBy(dx: number, dy: number, hold = MANUAL_HOLD): void {
+  cancelIntroZoom();
   const next = clampFocus(focus.x + dx, focus.y + dy);
   focus = next;
   manualHold = Math.max(manualHold, hold);
 }
 
-export function resetCameraFocus(): void {
-  focus = { x: WORLD_W / 2, y: WORLD_H / 2 };
-  manualHold = 0;
+export function resetCameraFocus(target?: CameraFocus, holdSec = 0): void {
+  const point = target ?? { x: WORLD_W / 2, y: WORLD_H / 2 };
+  focus = clampFocus(point.x, point.y);
+  manualHold = Math.max(0, holdSec);
 }
 
 // 海平面：世界单位里 z = 0 的平面。所有玩法坐标都落在这里。
@@ -141,20 +148,22 @@ function applyCamera(scene: Scene): void {
   applyZoomToCamera(camera);
 }
 
-// 每帧调用：手动保持期结束后平滑跟随战场，然后把焦点写入相机。
+// 每帧调用：开启 AUTO_CAMERA_FOLLOW 时在手动保持期结束后平滑跟随战场，然后把焦点写入相机。
 export function updateCameraFocus(scene: Scene, ships: readonly Ship[], selected: readonly Ship[], dt: number): void {
-  // 手动操作（minimap 拖动 / 键盘平移）期间暂停自动跟随
-  if (manualHold > 0) {
-    manualHold = Math.max(0, manualHold - dt);
-  } else {
-    const next = followTarget(ships, selected);
-    const target = clampFocus(next.x, next.y);
-    // 指数平滑，帧率无关
-    const k = 1 - Math.exp(-3 * Math.max(0, dt));
-    focus = {
-      x: focus.x + (target.x - focus.x) * k,
-      y: focus.y + (target.y - focus.y) * k,
-    };
+  if (AUTO_CAMERA_FOLLOW) {
+    // 手动操作（minimap 拖动 / 键盘平移）期间暂停自动跟随
+    if (manualHold > 0) {
+      manualHold = Math.max(0, manualHold - dt);
+    } else {
+      const next = followTarget(ships, selected);
+      const target = clampFocus(next.x, next.y);
+      // 指数平滑，帧率无关
+      const k = 1 - Math.exp(-3 * Math.max(0, dt));
+      focus = {
+        x: focus.x + (target.x - focus.x) * k,
+        y: focus.y + (target.y - focus.y) * k,
+      };
+    }
   }
   applyCamera(scene);
 }

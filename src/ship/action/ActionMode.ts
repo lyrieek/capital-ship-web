@@ -3,9 +3,9 @@
 //
 // 控制优先级（从高到低）：
 //   玩家手动航行指令 > 鱼雷规避 > ActionMode > 默认巡航
-import type { Ship } from "../ship";
+import type { CombatTarget, Ship } from "../ship";
 
-export type ActionDisplayState = "search" | "approach" | "engage" | "loop" | "hold" | "retreat" | "wait";
+export type ActionDisplayState = "search" | "approach" | "engage" | "loop" | "hold" | "retreat" | "wait" | "shore";
 
 export interface ActionIntent {
   /** 期望航向（弧度） */
@@ -16,7 +16,7 @@ export interface ActionIntent {
 
 export abstract class ActionMode {
   /** 当前锁定的目标，供开火逻辑复用；由子类维护 */
-  target: Ship | null = null;
+  target: CombatTarget | null = null;
   /** 模式名，调试 / 日志用 */
   abstract readonly name: string;
 

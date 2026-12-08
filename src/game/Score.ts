@@ -8,6 +8,8 @@ export interface ScoreInput {
   shellHitsTaken: number;
   torpHitsTaken: number;
   damageDealt: number;
+  portDamageDealt?: number;
+  portKills?: number;
   damageTaken: number;
   survivalTime: number;
   alive: boolean;
@@ -53,6 +55,8 @@ export type ScoreBreakdownKey =
   | "torpHitsDealt"
   | "kills"
   | "damageDealt"
+  | "portDamageDealt"
+  | "portKills"
   | "survivalTime"
   | "aliveBonus"
   | "winBonus"
@@ -97,6 +101,8 @@ export function computeScoreBreakdown(input: ScoreInput): ScoreBreakdown {
   add("torpHitsDealt", 50 * input.torpHitsDealt, input.torpHitsDealt);
   add("kills", 300 * input.kills, input.kills);
   add("damageDealt", 2 * input.damageDealt, Math.round(input.damageDealt));
+  if (input.portDamageDealt) add("portDamageDealt", 0.3 * input.portDamageDealt, Math.round(input.portDamageDealt));
+  if (input.portKills) add("portKills", 400 * input.portKills, input.portKills);
   add("survivalTime", Math.min(input.survivalTime * 5, 300), Math.round(input.survivalTime));
   if (input.alive) add("aliveBonus", 200);
   if (input.won) add("winBonus", 200);

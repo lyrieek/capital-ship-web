@@ -13,6 +13,7 @@ import {
 } from "../expanse";
 import { createWeaponRender, getWeaponSpec, type WeaponRender } from "../weapons";
 import { createTerrainRender, getTerrainField, type TerrainRender } from "../terrain";
+import { getGameInstance } from "./Game";
 import { attachPerfScene, detachPerfScene, recordRenderBreakdown, recordSceneStats } from "./perf";
 import type { GameState } from "./types";
 import type { Ship } from "../ship/ship";
@@ -29,6 +30,7 @@ import {
   elevateOverviewCamera,
   getShipCameraTarget,
   getViewHeight,
+  INTRO_ZOOM_DURATION_SEC,
   resetCameraViewState,
   setCameraBaseSize,
   setShipCameraTarget,
@@ -39,6 +41,9 @@ import { emitWake } from "./fx";
 import { createParticleFx, type ParticleFx } from "./particle-fx";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
 import { createShipVisual, disposeShipVisual, type ShipVisual, RG_SHIP, syncShipVisual } from "../ship/render-visual";
+import { createPortHudLayer, type PortHudLayer, type PortVisual } from "./port-hud";
+import { createPortBuildVisual, type PortBuildVisual } from "./port-build-visual";
+import type { Port } from "./port";
 
 // 渲染分组（Babylon 最多 4 组 0..3），组间自动清深度，按组顺序层叠：
 // 0 = 海面；1 = 地物 + 舰船/选中圈/炮塔（组内 alphaIndex 排序）；2 = 弹药/粒子/导航线。
@@ -69,6 +74,8 @@ let skyDome: SkyDome | null = null;
 let terrainRender: TerrainRender | null = null;
 // 舰船头顶 HUD：单个全屏 Babylon GUI 层，所有舰船共用
 let shipHudLayer: ShipHudLayer | null = null;
+// 港口悬停 HUD（血条 + 造船进度条，默认隐藏）
+let portHudLayer: PortHudLayer | null = null;
 // 弹药渲染（贴图 / Mesh 池 / 弹道），具体实现在 src/weapons/render.ts
 let weaponRender: WeaponRender | null = null;
 
@@ -159,7 +166,7 @@ function updateTorpedoAimGuides(targetScene: Scene): void {
         const progress = Math.max(0, Math.min(1, 1 - cd / torpSpec.cooldownMax));
         // 冷却中：从灰白 (0.76, 0.79, 0.82) 随 CD 进度渐变为很浅的绿 (0.62, 0.90, 0.72)
         r = 0.76 + (0.62 - 0.76) * progress;
-        g = 0.79 + (0.90 - 0.79) * progress;
+        g = 0.79 + (0.9 - 0.79) * progress;
         b = 0.82 + (0.72 - 0.82) * progress;
         mat.alpha = 0.24;
       }
@@ -198,6 +205,10 @@ function moveSelection(x: number, y: number): void {
 
 // 每艘舰船对应的可视对象（reset 会重建舰船，故按对象身份做增删）
 const shipVisuals = new Map<Ship, ShipVisual>();
+// 每个港口对应的悬停拾取盒与 HUD
+const portVisuals = new Map<Port, PortVisual>();
+// 每个港口船坞内的阶段性造船预览船体
+const portBuildVisuals = new Map<Port, PortBuildVisual>();
 // 行动限制区域：按阵营分别定义，在画船前验证位置并画虚线框
 let restrictAreas: RestrictAreaImpl[] | null = null;
 // 限制区验证错误信息（由 BattleCanvas 读取并弹 modal）
@@ -282,6 +293,42 @@ function syncShips(game: GameState) {
   }
 }
 
+function syncPorts(game: GameState) {
+  terrainRender?.syncPorts(game.ports);
+  const hudLayer = portHudLayer;
+  if (!hudLayer) return;
+
+  const seen = new Set<Port>();
+  for (const port of game.ports) {
+    seen.add(port);
+    let visual = portVisuals.get(port);
+    if (!visual) {
+      visual = hudLayer.create(port);
+      portVisuals.set(port, visual);
+    }
+    const hovered = shipSelection?.isPortHovered(port) ?? false;
+    visual.sync(port, hovered);
+
+    let buildVisual = portBuildVisuals.get(port);
+    if (!buildVisual && scene) {
+      buildVisual = createPortBuildVisual(port, scene);
+      portBuildVisuals.set(port, buildVisual);
+    }
+    buildVisual?.sync(port);
+  }
+
+  for (const [port, visual] of portVisuals) {
+    if (seen.has(port)) continue;
+    visual.dispose();
+    portVisuals.delete(port);
+  }
+  for (const [port, buildVisual] of portBuildVisuals) {
+    if (seen.has(port)) continue;
+    buildVisual.dispose();
+    portBuildVisuals.delete(port);
+  }
+}
+
 export function disposeRender() {
   restrictError = null;
   lastCrosshairCursorActive = false;
@@ -291,6 +338,8 @@ export function disposeRender() {
   }
   torpedoAimBands.length = 0;
   shipVisuals.clear();
+  portVisuals.clear();
+  portBuildVisuals.clear();
   detachPerfScene();
   unbindPointer?.();
   unbindPointer = null;
@@ -299,6 +348,8 @@ export function disposeRender() {
   particleFx = null;
   shipHudLayer?.dispose();
   shipHudLayer = null;
+  portHudLayer?.dispose();
+  portHudLayer = null;
   oceanSurface?.dispose();
   oceanSurface = null;
   skyDome?.dispose();
@@ -318,6 +369,24 @@ export function disposeRender() {
     engine = null;
   }
   scene = null;
+}
+
+function getRedIntroFocusTarget(): { x: number; y: number } | undefined {
+  const game = getGameInstance();
+  if (!game) return undefined;
+  const redPort = game.ports.find((port) => port.team === "red");
+  if (redPort) return { x: redPort.x, y: redPort.y };
+
+  let sumX = 0;
+  let sumY = 0;
+  let count = 0;
+  for (const ship of game.ships) {
+    if (!ship.alive || ship.team !== "red") continue;
+    sumX += ship.x;
+    sumY += ship.y;
+    count += 1;
+  }
+  return count > 0 ? { x: sumX / count, y: sumY / count } : undefined;
 }
 
 export interface InitRenderOptions {
@@ -358,14 +427,17 @@ export function initRender(
     }
   } else {
     cancelTorpedoAim();
-    resetCameraFocus();
     resetCameraViewState();
+    resetCameraFocus(getRedIntroFocusTarget(), INTRO_ZOOM_DURATION_SEC);
+    const activeCamera = scene.activeCamera as FreeCamera | null;
+    if (activeCamera) applyZoomToCamera(activeCamera);
   }
 
   // 场景级指针状态机：选择 / 右键移动 / hover；只绑定一次，不随舰船数量增长
   unbindPointer = bindPointerInput(scene, selection, { onMove: moveSelection });
 
   shipHudLayer = createShipHudLayer(scene, viewport.width);
+  portHudLayer = createPortHudLayer(scene, viewport.width);
   createWater();
   createTerrain();
 
@@ -398,6 +470,7 @@ export function resizeRender(width: number, height: number): void {
   if (camera) applyZoomToCamera(camera);
 
   shipHudLayer?.setViewportWidth(width);
+  portHudLayer?.setViewportWidth(width);
   oceanSurface?.setViewHeight(getViewHeight());
   engine?.resize();
 }
@@ -440,6 +513,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   // 镜头模式（正交 / 自动俯视 / 舰船视角）与轻微倾斜摆动；放在焦点更新之后
   const focus = getCameraFocus();
   updateCameraViewMode(activeCamera, focus.x, focus.y, dt);
+  oceanSurface?.setViewHeight(getViewHeight());
   updateCameraEffect(activeCamera, game.time);
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
   const tOcean0 = performance.now();
@@ -458,6 +532,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
 
   const tShips0 = performance.now();
   syncShips(game);
+  syncPorts(game);
   // 船尾迹：存活且航速超过门槛的船，每走 WAKE_EMIT_SPACING 世界单位才在船尾发一次粒子。
   // 沉船 / 停船后清掉记录，屏上残留粒子按各自生命自然淡出，稳定消失、无残留。
   for (const ship of game.ships) {

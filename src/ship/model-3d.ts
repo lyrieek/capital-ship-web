@@ -382,6 +382,7 @@ function createTorpedoBoatSuperstructure(
   profile: HullHeightProfile,
   bridgeColor: Color3,
   shipSize: number,
+  includeTorpedoTubes = true,
 ): Mesh[] {
   const bridgeX = -0.01 * len;
   const bridgeLen = 0.14 * len;
@@ -432,8 +433,12 @@ function createTorpedoBoatSuperstructure(
       FUNNEL_CAP_COLOR,
     ),
     // 左右舷双联鱼雷发射管
-    ...createTorpedoPodParts(`${name}_torpL`, scene, -0.08 * len, wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, 0.14, shipSize),
-    ...createTorpedoPodParts(`${name}_torpR`, scene, -0.08 * len, -wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, -0.14, shipSize),
+    ...(includeTorpedoTubes
+      ? [
+          ...createTorpedoPodParts(`${name}_torpL`, scene, -0.08 * len, wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, 0.14, shipSize),
+          ...createTorpedoPodParts(`${name}_torpR`, scene, -0.08 * len, -wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, -0.14, shipSize),
+        ]
+      : []),
     // 舰首防浪板 + 舰尾深水炸弹架
     ...createBreakwaterParts(`${name}_bw`, scene, 0.33 * len, wid * 0.24, zDeck, shipSize),
     makeFlatBox(
@@ -570,8 +575,28 @@ function createFrigateSuperstructure(
   ];
 }
 
+export type HullMeshShip = Pick<Ship, "shipClass" | "len" | "wid" | "light" | "dark">;
+
+export interface HullMeshOptions {
+  includeTorpedoTubes?: boolean;
+}
+
+/** 仅构建鱼雷艇双联鱼雷发射管网格（用于港口建造阶段分步显示武器） */
+export function createShipTorpedoTubeMesh(name: string, ship: HullMeshShip, scene: Scene, shipSize: number): Mesh {
+  const profile = HULL_PROFILES[ship.shipClass];
+  const len = ship.len * shipSize;
+  const wid = ship.wid * shipSize;
+  const zDeckTop = -(profile.freeboard + profile.deckThick) * shipSize;
+  const parts = [
+    ...createTorpedoPodParts(`${name}_torpL`, scene, -0.08 * len, wid * 0.35, zDeckTop, 12.5 * shipSize, 1.45 * shipSize, 2, 0.14, shipSize),
+    ...createTorpedoPodParts(`${name}_torpR`, scene, -0.08 * len, -wid * 0.35, zDeckTop, 12.5 * shipSize, 1.45 * shipSize, 2, -0.14, shipSize),
+  ];
+  return mergeParts(name, parts, scene);
+}
+
 /** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 分舰种上层建筑与装备 + 炮圈底座） */
-export function createShipHullMesh(name: string, ship: Ship, scene: Scene, shipSize: number): Mesh {
+export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scene, shipSize: number, options?: HullMeshOptions): Mesh {
+  const includeTorpedoTubes = options?.includeTorpedoTubes ?? true;
   const profile = HULL_PROFILES[ship.shipClass];
   const len = ship.len * shipSize;
   const wid = ship.wid * shipSize;
@@ -593,7 +618,7 @@ export function createShipHullMesh(name: string, ship: Ship, scene: Scene, shipS
   const superstructure =
     ship.shipClass === "frigate"
       ? createFrigateSuperstructure(name, scene, len, wid, zDeckTop, profile, bridgeTeamAccent, shipSize)
-      : createTorpedoBoatSuperstructure(name, scene, len, wid, zDeckTop, profile, bridgeTeamAccent, shipSize);
+      : createTorpedoBoatSuperstructure(name, scene, len, wid, zDeckTop, profile, bridgeTeamAccent, shipSize, includeTorpedoTubes);
 
   const parts: Mesh[] = [
     // 1. 水线以下吃水与防撞暗带（略微内收）
@@ -666,6 +691,6 @@ export function getHullGeometryKey(ship: Ship, shipSize: number): string {
 }
 
 /** 构造炮塔局部位置（挂在 hull 下） */
-export function getTurretPivotOffset(ship: Ship, offsetRatio: number, shipSize: number): Vector3 {
+export function getTurretPivotOffset(ship: Pick<Ship, "shipClass" | "len">, offsetRatio: number, shipSize: number): Vector3 {
   return new Vector3(offsetRatio * ship.len * shipSize, 0, getTurretMountZ(ship.shipClass, shipSize));
 }

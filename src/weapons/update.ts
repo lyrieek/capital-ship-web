@@ -338,14 +338,6 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
     projectile.trail.push(projectile.x, projectile.y, projectile.z);
     if (projectile.trail.length > 36) projectile.trail.splice(0, 3);
 
-    // 只有鱼雷类武器会被岛礁挡住：鱼雷在水面航行，撞上陆地就爆炸。
-    // 主炮炮弹是曲射火力，从岛屿上方飞过，不应该被地形拦截。
-    if (projectile.kind === "torpedo" && field && field.isBlockedCircle(projectile.x, projectile.y, projectile.r)) {
-      projectile.dead = true;
-      options.onTerrainHit?.(projectile, projectile.x, projectile.y);
-      continue;
-    }
-
     const hit = findHit(projectile, prevX, prevY, prevZ, targets, options.canHit);
     if (hit) {
       projectile.x = hit.x;
@@ -358,6 +350,14 @@ export function updateProjectiles(dt: number, options: ProjectileUpdateOptions):
       } else {
         projectile.dead = true;
       }
+      continue;
+    }
+
+    // 只有鱼雷类武器会被岛礁挡住：鱼雷在水面航行，撞上陆地就爆炸。
+    // 主炮炮弹是曲射火力，从岛屿上方飞过，不应该被地形拦截。
+    if (projectile.kind === "torpedo" && field && field.isBlockedCircle(projectile.x, projectile.y, projectile.r)) {
+      projectile.dead = true;
+      options.onTerrainHit?.(projectile, projectile.x, projectile.y);
       continue;
     }
 

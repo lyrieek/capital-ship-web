@@ -1,4 +1,4 @@
-import type { Ship, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolley, Bounds, ShipMotionStep, ShipMotionTarget } from "./ship";
+import type { CombatTarget, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolley, Bounds, ShipMotionStep, ShipMotionTarget } from "./ship";
 import { shipBounds } from "./bounds";
 import { P, rand, clamp, angleDiff, approachAngle, approachValue, shipCapsuleClearance } from "../game/utils";
 import { updateSailOrder } from "../game/movement";
@@ -8,6 +8,8 @@ import {
   getTurretSpec,
   getWeaponSpec,
   isFriendlyFireRisk,
+  isFriendlyPortInDangerArc,
+  isTorpedoTerrainBlocked,
   planTorpedoVolley,
   predictAim,
   scaleScatterByDistance,
@@ -20,7 +22,7 @@ import {
 // 舰种参数：尺寸 / 血量 / 炮塔布局 / 鱼雷齐射数量
 import { DEFAULT_TURRET_HALF_ARC, getShipClassSpec, turretRestAngle } from "./ship-class";
 // 地形场：鱼雷发射前检查航线是否被岛礁挡住
-import { getTerrainField } from "../terrain";
+import { getTerrainField, getTerrainSpec, isInShipyardZone } from "../terrain";
 // 规避行为抽象：不同舰船可替换不同的规避逻辑
 import { DefaultEvasionBehavior, THREAT_WINDOW, type EvasionBehavior } from "./evasion";
 // 行动模式抽象 + 统一运动执行层
@@ -78,7 +80,7 @@ export class ShipImpl implements ShipMotionTarget {
   torpedoSalvoMax: number;
   baseY: number;
   order: SailOrder | null;
-  target: Ship | null;
+  target: CombatTarget | null;
   actionMode: ActionMode;
 
   cruiseFactor: number;
@@ -280,11 +282,11 @@ export class ShipImpl implements ShipMotionTarget {
     return Math.min(1, this.sinkTime / this.sinkDuration);
   }
 
-  findTarget() {
-    // 查找最近的敌方舰船（同阵营或已死亡的舰船不考虑）
+  findTarget(): CombatTarget | null {
+    // 查找最近的敌方舰船（同阵营或已死亡的舰船不考虑）；无敌舰时再索敌敌方港口
     const game = getGameInstance();
     if (!game) return null;
-    let best: Ship | null = null,
+    let best: CombatTarget | null = null,
       bestD = Infinity;
     for (const s of game.ships) {
       if (s.team === this.team || s.hp <= 0) continue;
@@ -292,6 +294,15 @@ export class ShipImpl implements ShipMotionTarget {
       if (d < bestD) {
         bestD = d;
         best = s;
+      }
+    }
+    if (best) return best;
+    for (const port of game.ports) {
+      if (port.team === this.team || port.hp <= 0) continue;
+      const d = (port.x - this.x) ** 2 + (port.y - this.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = port;
       }
     }
     return best;
@@ -396,6 +407,7 @@ export class ShipImpl implements ShipMotionTarget {
         this.smokeTimer = this.hp / this.maxHp < 0.3 ? 0.22 : this.hp / this.maxHp < 0.6 ? 0.4 : 0.75;
       }
     }
+    this.updateDockSupport(dt);
     this.stateT += dt;
 
     // 鱼雷齐射队列：分时发射由舰船自己计时；船沉后 update 不再执行，队列自然作废
@@ -521,14 +533,24 @@ export class ShipImpl implements ShipMotionTarget {
     });
   }
 
-  /** 从本舰朝 (x, y) 的鱼雷航线是否仍安全（齐射期间友舰可能已经切入航线） */
-  private isTorpedoPathClear(x: number, y: number): boolean {
+  /** 从本舰朝 (x, y) 的鱼雷航线是否仍安全（齐射期间友舰/自家港口危险射界/地形阻挡） */
+  private isTorpedoPathClear(x: number, y: number, checkTerrain = true): boolean {
     const game = getGameInstance();
     if (!game) return false;
     const dx = x - this.x;
     const dy = y - this.y;
     const distance = Math.hypot(dx, dy);
     if (distance < 1) return true;
+
+    const field = getTerrainField();
+    if (checkTerrain && field && isTorpedoTerrainBlocked(field, this, x, y, TORPEDO)) {
+      return false;
+    }
+    // 危险射界：自家港口在鱼雷射程与角度范围内时不发射
+    if (isFriendlyPortInDangerArc(this, game.ports, x, y, TORPEDO)) {
+      return false;
+    }
+
     const dirX = dx / distance;
     const dirY = dy / distance;
     // 鱼雷只看近处：更远的友舰有足够时间自行规避，不该让发射舰一直不敢出手
@@ -584,15 +606,15 @@ export class ShipImpl implements ShipMotionTarget {
   /** 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷。 */
   fireManualTorpedo(x: number, y: number, salvo?: number, skipFriendlyCheck = false): boolean {
     if (!this.alive || this.torpCD > 0) return false;
-    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y)) return false;
+    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y, false)) return false;
     this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
-    this.startTorpedoVolley(x, y, salvo ?? this.rollTorpedoSalvo(), skipFriendlyCheck);
+    this.startTorpedoVolley(x, y, salvo ?? this.rollTorpedoSalvo(), skipFriendlyCheck, false);
     this.recoil = 1;
     return true;
   }
 
   // 自动交战：各门炮独立判断装填、射程与射界，各自按对应 TurretSpec 射程/伤害/射速开火
-  private fireAtTarget(target: Ship, aim: number): void {
+  private fireAtTarget(target: CombatTarget, aim: number): void {
     if (!this.isAimedAt(aim)) return;
 
     const game = getGameInstance();
@@ -618,13 +640,15 @@ export class ShipImpl implements ShipMotionTarget {
         this.turretCDs[i] = GUN_RETRY_DELAY;
       }
     }
-    if (getAutoTorpedoEnabled() && !this.manualTorpedoHold && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
+    const canTorpedoTarget = "shipClass" in target || target.hp > target.maxHp * 0.7;
+    if (canTorpedoTarget && getAutoTorpedoEnabled() && !this.manualTorpedoHold && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
       // 先规划齐射：目标横船时按本舰种的完整数量打，否则只打最低 3 枚；
       // 航线附近有友舰或会被岛礁挡住时直接放弃这一轮。
       const plan = planTorpedoVolley({
         shooter: this,
         target,
         ships: game.ships,
+        ports: game.ports,
         field: getTerrainField(),
         spec: { ...TORPEDO, salvoMin: this.torpedoSalvoMin, salvoMax: this.torpedoSalvoMax },
       });
@@ -656,7 +680,7 @@ export class ShipImpl implements ShipMotionTarget {
   }
 
   // 打出一门炮
-  private fireGun(index: number, target: Ship | null, x: number, y: number): boolean {
+  private fireGun(index: number, target: CombatTarget | null, x: number, y: number): boolean {
     const game = getGameInstance();
     if (!game) return false;
 
@@ -684,11 +708,11 @@ export class ShipImpl implements ShipMotionTarget {
    * 开始一轮鱼雷齐射：立刻打出第一发，其余按 salvoInterval 由舰船自己计时逐发发射。
    * 队列挂在舰船上，舰船沉没后 update 不再执行，剩余鱼雷自然取消。
    */
-  private startTorpedoVolley(x: number, y: number, salvo: number, skipFriendlyCheck = false): void {
+  private startTorpedoVolley(x: number, y: number, salvo: number, skipFriendlyCheck = false, checkTerrain = true): void {
     const game = getGameInstance();
     if (!game || salvo <= 0) return;
     // 手动指令也可能把鱼雷打到友舰身上：第一发同样先做安全校验
-    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y)) return;
+    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y, checkTerrain)) return;
     game.fireTorpedoAt(this, x, y, 0);
     // 通知行动模式：鱼雷已经打出去，舰种可以据此进入「打了就跑」阶段
     this.actionMode.onTorpedoLaunched(this);
@@ -722,6 +746,27 @@ export class ShipImpl implements ShipMotionTarget {
     volley.timer += Math.max(0.05, TORPEDO.salvoInterval);
     this.recoil = 1;
     if (volley.remaining <= 0) this.torpVolley = null;
+  }
+
+  /** 停靠己方存活船坞时缓慢回血并加快鱼雷装填 */
+  private updateDockSupport(dt: number): void {
+    const game = getGameInstance();
+    const field = getTerrainField();
+    if (!game || !field || game.ports.length === 0) return;
+
+    if (!field.checkShipyard(this.x, this.y).docked) return;
+    const shipyardRadius = getTerrainSpec("shipyard").radius;
+    for (const port of game.ports) {
+      if (!port.alive || port.team !== this.team) continue;
+      if (!isInShipyardZone(port.item, shipyardRadius, this.x, this.y)) continue;
+      if (this.hp < this.maxHp) {
+        this.hp = Math.min(this.maxHp, this.hp + 15 * dt);
+      }
+      if (this.torpCD > 0) {
+        this.torpCD = Math.max(0, this.torpCD - dt * 0.5);
+      }
+      return;
+    }
   }
 
   private updateWeapons(dt: number): void {

@@ -19,6 +19,8 @@ export interface MapSelectProps {
   selection: FleetSelection;
   fleetScale: FleetScale;
   fleetSize: number;
+  enablePorts: boolean;
+  onEnablePortsChange: (enabled: boolean) => void;
   onFleetScaleChange: (scale: FleetScale) => void;
   onToggleShip: (team: FleetTeam, id: string) => void;
   onSelect: (map: GameMap, fleets: FleetShips) => void;
@@ -106,7 +108,18 @@ function MapPreview({ map }: { map: GameMap }) {
   );
 }
 
-export default function MapSelect({ maps, ships, selection, fleetScale, fleetSize, onFleetScaleChange, onToggleShip, onSelect }: MapSelectProps) {
+export default function MapSelect({
+  maps,
+  ships,
+  selection,
+  fleetScale,
+  fleetSize,
+  enablePorts,
+  onEnablePortsChange,
+  onFleetScaleChange,
+  onToggleShip,
+  onSelect,
+}: MapSelectProps) {
   const { t } = useTranslation();
   const [selectedMapId, setSelectedMapId] = useState<string | null>(() => maps[0]?.id ?? null);
   const selectedMap = maps.find((map) => map.id === selectedMapId) ?? maps[0] ?? null;
@@ -214,18 +227,24 @@ export default function MapSelect({ maps, ships, selection, fleetScale, fleetSiz
           <p className={ready ? "fleet-status is-ready" : "fleet-status is-warning"} role="status">
             {statusText}
           </p>
-          <button
-            type="button"
-            className="map-select-start"
-            onClick={() => selectedMap && startBattle(selectedMap)}
-            disabled={!ready || !selectedMap}
-            title={ready ? undefined : statusText}
-          >
-            <svg className="map-select-start-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path d="M5.5 3.8a1 1 0 0 1 1.52-.85l9.4 6.2a1 1 0 0 1 0 1.7l-9.4 6.2A1 1 0 0 1 5.5 16.2V3.8Z" />
-            </svg>
-            <span>{t("mapSelect.start")}</span>
-          </button>
+          <div className="fleet-select-actions">
+            <label className="map-select-option">
+              <input type="checkbox" checked={enablePorts} onChange={(event) => onEnablePortsChange(event.target.checked)} />
+              <span>{t("mapSelect.enablePorts")}</span>
+            </label>
+            <button
+              type="button"
+              className="map-select-start"
+              onClick={() => selectedMap && startBattle(selectedMap)}
+              disabled={!ready || !selectedMap}
+              title={ready ? undefined : statusText}
+            >
+              <svg className="map-select-start-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                <path d="M5.5 3.8a1 1 0 0 1 1.52-.85l9.4 6.2a1 1 0 0 1 0 1.7l-9.4 6.2A1 1 0 0 1 5.5 16.2V3.8Z" />
+              </svg>
+              <span>{t("mapSelect.start")}</span>
+            </button>
+          </div>
         </div>
       </section>
     </section>

@@ -1,11 +1,19 @@
 // 弹药结构定义在 src/weapons
-import type { Projectile } from "../weapons";
+import type { Projectile, ProjectileTarget } from "../weapons";
 import type { ActionMode } from "./action/ActionMode";
 import type { EvasionBehavior } from "./evasion";
 // 舰种参数表：尺寸 / 血量 / 炮塔布局 / 鱼雷齐射数量
 import type { ShipClassId } from "./ship-class";
 
 export type { ShipClassId } from "./ship-class";
+
+/** 可被舰船索敌与攻击的战斗目标（敌方舰船或敌方港口） */
+export interface CombatTarget extends ProjectileTarget {
+  team: "red" | "blue";
+  alive: boolean;
+  angle: number;
+  maxHp: number;
+}
 
 /**
  * 轴对齐边界（世界像素坐标）。
@@ -120,7 +128,7 @@ export interface Ship extends ShipConfig {
   // 当前航行指令；null 表示按行动模式自动行动
   order: SailOrder | null;
   // 当前行动模式锁定的目标；行动模式每帧维护，供开火逻辑复用
-  target: Ship | null;
+  target: CombatTarget | null;
   // 行动模式实例（决策层），移动由 locomotion 统一执行
   actionMode: ActionMode;
   // 巡航速度系数（相对 P.moveSpeed）
@@ -205,8 +213,8 @@ export interface Ship extends ShipConfig {
   get sinking(): boolean;
   // 下沉进度（0~1，存活时为 0，下沉结束后到达 1）
   get sinkProgress(): number;
-  // 查找最近的敌方舰船
-  findTarget(): Ship | null;
+  // 查找最近的敌方目标（优先敌舰，无敌舰时搜索敌方港口）
+  findTarget(): CombatTarget | null;
   // 查找来袭威胁（炮弹/鱼雷）
   findThreat(): ThreatItem | null;
   // 开始规避机动

@@ -26,6 +26,19 @@ const VIEWPORT_COLOR = "rgba(240, 250, 255, 0.9)";
 // 船坞检测区描边：和 shipyard.ts 里的框同色
 const SHIPYARD_ZONE = "#7fe3ff";
 
+function drawStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, outerR: number, innerR: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? outerR : innerR;
+    const x = cx + Math.cos(angle) * r;
+    const y = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
 function drawGrid(ctx: CanvasRenderingContext2D): void {
   ctx.strokeStyle = GRID;
   ctx.lineWidth = 1;
@@ -94,6 +107,14 @@ function drawTerrain(ctx: CanvasRenderingContext2D): void {
       ctx.lineWidth = 1;
       ctx.strokeRect(zone.minX * SCALE_X, zone.minY * SCALE_Y, (zone.maxX - zone.minX) * SCALE_X, (zone.maxY - zone.minY) * SCALE_Y);
       ctx.restore();
+
+      const teamColor = (item.team ?? (item.x < WORLD_W / 2 ? "red" : "blue")) === "red" ? "#ff7b6b" : "#7cc4ff";
+      drawStar(ctx, item.x * SCALE_X, item.y * SCALE_Y, 5.2, 2.3);
+      ctx.fillStyle = teamColor;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(3, 12, 20, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
       continue;
     }
 
@@ -128,6 +149,57 @@ function drawRestrictAreas(ctx: CanvasRenderingContext2D): void {
     ctx.setLineDash([]);
   }
   ctx.globalAlpha = 1;
+}
+
+function drawPorts(ctx: CanvasRenderingContext2D): void {
+  const game = getGameInstance();
+  if (!game || game.ports.length === 0) return;
+
+  for (const port of game.ports) {
+    const x = port.x * SCALE_X;
+    const y = port.y * SCALE_Y;
+    const teamColor = port.team === "red" ? "#ff7b6b" : "#7cc4ff";
+
+    if (port.alive) {
+      if (port.hitFlash > 0.05) {
+        ctx.beginPath();
+        ctx.arc(x, y, 9 + port.hitFlash * 3, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255, 220, 140, ${Math.min(1, port.hitFlash)})`;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      drawStar(ctx, x, y, 5.8, 2.5);
+      ctx.fillStyle = teamColor;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(3, 12, 20, 0.9)";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // 港口简易血条
+      const ratio = Math.max(0, Math.min(1, port.hp / port.maxHp));
+      const barW = 20;
+      const barH = 3;
+      const bx = x - barW / 2;
+      const by = y - 10;
+      ctx.fillStyle = "rgba(2, 8, 14, 0.75)";
+      ctx.fillRect(bx, by, barW, barH);
+      ctx.fillStyle = ratio > 0.55 ? "#34d399" : ratio > 0.25 ? "#fbbf24" : "#f87171";
+      ctx.fillRect(bx, by, barW * ratio, barH);
+    } else {
+      drawStar(ctx, x, y, 5.2, 2.3);
+      ctx.fillStyle = "#64748b";
+      ctx.fill();
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x - 4.5, y - 4.5);
+      ctx.lineTo(x + 4.5, y + 4.5);
+      ctx.moveTo(x + 4.5, y - 4.5);
+      ctx.lineTo(x - 4.5, y + 4.5);
+      ctx.stroke();
+    }
+  }
 }
 
 function drawShips(ctx: CanvasRenderingContext2D): void {
@@ -217,8 +289,9 @@ function getStaticBackdrop(): HTMLCanvasElement {
 function paintMinimap(ctx: CanvasRenderingContext2D): void {
   ctx.drawImage(getStaticBackdrop(), 0, 0);
 
-  // 动态层：限制区 → 舰船 → 视口框
+  // 动态层：限制区 → 港口 → 舰船 → 视口框
   drawRestrictAreas(ctx);
+  drawPorts(ctx);
   drawShips(ctx);
   drawViewport(ctx);
 }

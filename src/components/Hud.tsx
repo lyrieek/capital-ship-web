@@ -14,6 +14,7 @@ import {
 } from "../babylon";
 import {
   getAutoTorpedoEnabled,
+  getGameInstance,
   getGameSpeed,
   setGameSpeed,
   subscribeAutoTorpedoEnabled,
@@ -295,6 +296,13 @@ function normalizeSpeed(speed: number): SpeedValue {
   if (speed === 1) return "1";
   if (speed === 1.5) return "1.5";
   return "2";
+}
+
+function formatGameTime(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(clamped / 60);
+  const seconds = clamped % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 // 工厂函数：统一创建带对齐样式的 TextBlock
@@ -662,13 +670,44 @@ export default function Hud({ scene, allow2x }: HudProps) {
     const torpedoAimSuffix = makeAimSegment("hudTorpedoAimSuffix");
     root.addControl(torpedoAimBanner);
 
-    // 右上角帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
-    const fpsBlock = makeTextBlock("hudFps", "#8ce0b0", "500", 12, "right", "top", -22, 12, "120px", 18);
+    // 右上角游戏时间与帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
+    const topRightStats = new StackPanel("hudTopRightStats");
+    topRightStats.isVertical = false;
+    topRightStats.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+    topRightStats.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+    topRightStats.left = "-22px";
+    topRightStats.top = "12px";
+    topRightStats.height = "18px";
+    topRightStats.spacing = 12;
+    topRightStats.adaptWidthToChildren = true;
+    topRightStats.isHitTestVisible = false;
+    topRightStats.isPointerBlocker = false;
+    root.addControl(topRightStats);
+
+    const makeStatText = (name: string, color: string, initialText: string): TextBlock => {
+      const tb = new TextBlock(name, initialText);
+      tb.color = color;
+      tb.fontFamily = "system-ui, sans-serif";
+      tb.fontWeight = "500";
+      tb.fontSize = 12;
+      tb.resizeToFit = true;
+      tb.height = "18px";
+      tb.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+      tb.isHitTestVisible = false;
+      tb.isPointerBlocker = false;
+      return tb;
+    };
+
+    const initialGame = getGameInstance();
+    let lastTimeSec = initialGame ? Math.max(0, Math.floor(initialGame.time)) : 0;
+    const timeBlock = makeStatText("hudGameTime", "#bedcf0", formatGameTime(lastTimeSec));
+    topRightStats.addControl(timeBlock);
+
     const engine = scene.getEngine();
     let lastFps = -1;
     let lastTick = 0;
-    fpsBlock.text = `${Math.round(engine.getFps())} FPS`;
-    root.addControl(fpsBlock);
+    const fpsBlock = makeStatText("hudFps", "#8ce0b0", `${Math.round(engine.getFps())} FPS`);
+    topRightStats.addControl(fpsBlock);
 
     const selectionHint = makeTextBlock("hudSelectionHint", "rgba(180,215,245,0.7)", "400", 13, "left", "bottom", 22, -18, "70%", 18);
     root.addControl(selectionHint);
@@ -776,6 +815,13 @@ export default function Hud({ scene, allow2x }: HudProps) {
         if (!torpedoAimBanner.isVisible) torpedoAimBanner.isVisible = true;
       } else if (torpedoAimBanner.isVisible) {
         torpedoAimBanner.isVisible = false;
+      }
+
+      const game = getGameInstance();
+      const timeSec = game ? Math.max(0, Math.floor(game.time)) : 0;
+      if (timeSec !== lastTimeSec) {
+        lastTimeSec = timeSec;
+        timeBlock.text = formatGameTime(timeSec);
       }
 
       if (now - lastTick < 300) return;

@@ -73,6 +73,10 @@ export interface ShipBattleRecord {
   readonly torpHitsTaken: number;
   /** 造成总伤害 */
   readonly damageDealt: number;
+  /** 对港口造成的伤害 */
+  readonly portDamageDealt: number;
+  /** 摧毁港口数 */
+  readonly portKills: number;
   /** 受总伤害 */
   readonly damageTaken: number;
   /** 友军误击次数 */
@@ -108,6 +112,10 @@ interface Entry {
   torpHitsTaken: number;
   /** 造成总伤害 */
   damageDealt: number;
+  /** 对港口造成的伤害 */
+  portDamageDealt: number;
+  /** 摧毁港口数 */
+  portKills: number;
   /** 受总伤害 */
   damageTaken: number;
   /** 被鱼雷击沉瞬间的速度倍率 */
@@ -148,6 +156,8 @@ export class BattleRecord {
       shellHitsTaken: 0,
       torpHitsTaken: 0,
       damageDealt: 0,
+      portDamageDealt: 0,
+      portKills: 0,
       damageTaken: 0,
       deathSpeedFactor: null,
       friendlyFireHits: 0,
@@ -164,6 +174,32 @@ export class BattleRecord {
     this.lastSampleTime = startTime;
     this.samples = [{ time: startTime, redHp: this.initialRedHp, blueHp: this.initialBlueHp }];
     this.killEvents = [];
+  }
+
+  /** 战斗结束前动态加入的新舰船（如港口建造的鱼雷艇） */
+  registerShip(ship: Ship, startTime: number): void {
+    if (this.entries.some((entry) => entry.ship === ship)) return;
+    this.entries.push({
+      ship,
+      name: ship.name,
+      nameKey: ship.nameKey,
+      team: ship.team,
+      spawnTime: startTime,
+      deathTime: null,
+      death: null,
+      kills: 0,
+      shellHitsDealt: 0,
+      torpHitsDealt: 0,
+      shellHitsTaken: 0,
+      torpHitsTaken: 0,
+      damageDealt: 0,
+      portDamageDealt: 0,
+      portKills: 0,
+      damageTaken: 0,
+      deathSpeedFactor: null,
+      friendlyFireHits: 0,
+      friendlyFireDamage: 0,
+    });
   }
 
   /** 按对局时间采集双方当前总血量；击沉或终局时传 force=true 强制补点 */
@@ -254,6 +290,22 @@ export class BattleRecord {
     }
   }
 
+  /** 记录对敌方港口的命中与伤害 */
+  recordPortHit(attacker: Ship | null, portTeam: "red" | "blue", dmg: number): void {
+    if (!attacker || attacker.team === portTeam) return;
+    const attackerEntry = this.entries.find((entry) => entry.ship === attacker);
+    if (!attackerEntry) return;
+    attackerEntry.portDamageDealt += dmg;
+    attackerEntry.damageDealt += dmg;
+  }
+
+  /** 记录摧毁敌方港口 */
+  recordPortKill(killer: Ship | null, portTeam: "red" | "blue"): void {
+    if (!killer || killer.team === portTeam) return;
+    const killerEntry = this.entries.find((entry) => entry.ship === killer);
+    if (killerEntry) killerEntry.portKills += 1;
+  }
+
   /** 记录死亡瞬间的速度倍率（可被 recordKill 覆写，也可单独调用） */
   recordDeathSpeed(ship: Ship, speedFactor: number): void {
     const found = this.entries.find((e) => e.ship === ship);
@@ -280,6 +332,8 @@ export class BattleRecord {
         shellHitsTaken: entry.shellHitsTaken,
         torpHitsTaken: entry.torpHitsTaken,
         damageDealt: entry.damageDealt,
+        portDamageDealt: entry.portDamageDealt,
+        portKills: entry.portKills,
         damageTaken: entry.damageTaken,
         friendlyFireHits: entry.friendlyFireHits,
         friendlyFireDamage: entry.friendlyFireDamage,

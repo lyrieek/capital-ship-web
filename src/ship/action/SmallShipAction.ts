@@ -8,6 +8,7 @@
 //      能浅转就贴着边界平行跑几步，转不到平行才减速掉头。
 // 这样「走过头 → 加速绕圈 → 回来继续开炮」会自然发生。
 import type { Ship } from "../ship";
+import { getGameInstance } from "../../game/Game";
 import { angleDiff, clamp } from "../../game/utils";
 import { getTerrainField } from "../../terrain";
 import { getWeaponSpec } from "../../weapons";
@@ -54,10 +55,12 @@ export class SmallShipAction extends ActionMode {
   protected phase: SmallShipPhase = "search";
   protected orbitSide: 1 | -1 = 1;
   protected loopT = 0;
+  private shoreCheckTimer = 0;
   /** 环绕半径相对舰长的比例；子类可据此调整绕行圈大小 */
   protected orbitRadiusPerLen = ORBIT_RADIUS_PER_LEN;
 
   override getDisplayState(): ActionDisplayState {
+    if (this.target && !("shipClass" in this.target)) return "shore";
     return this.phase;
   }
 
@@ -66,10 +69,25 @@ export class SmallShipAction extends ActionMode {
     this.phase = "search";
     this.orbitSide = 1;
     this.loopT = 0;
+    this.shoreCheckTimer = 0;
   }
 
   update(ship: Ship, dt: number): ActionIntent {
     this.acquireTarget(ship);
+
+    if ((this.phase === "search" || this.phase === "approach") && (!this.target || "shipClass" in this.target)) {
+      this.shoreCheckTimer -= dt;
+      if (this.shoreCheckTimer <= 0) {
+        this.shoreCheckTimer = 1.5;
+        this.trySwitchToShoreRaid(ship);
+      }
+    } else if (this.target && !("shipClass" in this.target)) {
+      this.shoreCheckTimer -= dt;
+      if (this.shoreCheckTimer <= 0) {
+        this.shoreCheckTimer = 1.5;
+        this.checkShoreFallback(ship);
+      }
+    }
 
     const target = this.target;
     if (!target) return SmallShipAction.searchIntent(ship);
@@ -112,6 +130,75 @@ export class SmallShipAction extends ActionMode {
     this.target = next;
     // 只在目标真正发生变化时通知子类，避免每帧重复判定
     if (next !== previous) this.onTargetChanged(ship);
+  }
+
+  /**
+   * 对岸突击判定：处于索敌或接敌循环中，己方船只 > 对方 × 1.5 且对方船厂在 2 倍主炮射程内时，
+   * 有 80% 概率直接前往攻击对方港口。
+   */
+  private trySwitchToShoreRaid(ship: Ship): void {
+    const game = getGameInstance();
+    if (!game || game.ports.length === 0) return;
+
+    let allyCount = 0;
+    let enemyCount = 0;
+    for (const s of game.ships) {
+      if (!s.alive) continue;
+      if (s.team === ship.team) allyCount += 1;
+      else enemyCount += 1;
+    }
+    if (allyCount <= enemyCount * 1.5) return;
+
+    const maxRange = SHELL_RANGE * 2;
+    let bestPort = null;
+    let bestDist = Infinity;
+    for (const port of game.ports) {
+      if (!port.alive || port.team === ship.team) continue;
+      const dist = Math.hypot(port.x - ship.x, port.y - ship.y);
+      if (dist <= maxRange && dist < bestDist) {
+        bestDist = dist;
+        bestPort = port;
+      }
+    }
+    if (!bestPort) return;
+    if (Math.random() < 0.8) {
+      this.target = bestPort;
+      this.phase = "approach";
+      this.loopT = 0;
+      this.onTargetChanged(ship);
+    }
+  }
+
+  /** 对岸途中若己方不再占优且距港口较远，切回迎战最近敌舰 */
+  private checkShoreFallback(ship: Ship): void {
+    const game = getGameInstance();
+    const port = this.target;
+    if (!game || !port || "shipClass" in port) return;
+    if (Math.hypot(port.x - ship.x, port.y - ship.y) <= SHELL_RANGE * ENGAGE_RANGE_FACTOR) return;
+
+    let allyCount = 0;
+    let enemyCount = 0;
+    let nearestShip: Ship | null = null;
+    let bestD = Infinity;
+    for (const s of game.ships) {
+      if (!s.alive) continue;
+      if (s.team === ship.team) {
+        allyCount += 1;
+      } else {
+        enemyCount += 1;
+        const d = (s.x - ship.x) ** 2 + (s.y - ship.y) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          nearestShip = s;
+        }
+      }
+    }
+    if (nearestShip && allyCount <= enemyCount) {
+      this.target = nearestShip;
+      this.phase = "approach";
+      this.loopT = 0;
+      this.onTargetChanged(ship);
+    }
   }
 
   /** 目标发生变化时的钩子；例如护卫舰借此决定是否「观望」新目标 */

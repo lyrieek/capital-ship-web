@@ -18,11 +18,13 @@ import {
   getWeaponSpec,
   predictAim,
   SHELL_ARC_CLEARANCE,
+  type ProjectileTarget,
   type TurretVariant,
   updateProjectiles as updateWeaponProjectiles,
 } from "../weapons";
 // 地物（岛屿 / 礁石 / 建筑）的数据与查询已抽离到 src/terrain
 import { createTerrainItems, getTerrainField, setTerrainField, TerrainField } from "../terrain";
+import { createPortsFromTerrain, spawnPortTorpedoBoat, type Port } from "./port";
 
 const END_DELAY = 3;
 
@@ -143,19 +145,29 @@ function expandProgress(time: number): number {
   return t * t * (3 - 2 * t);
 }
 
+export interface InitializeGameOptions {
+  enablePorts?: boolean;
+}
+
 // oxlint-disable-next-line max-lines-per-function
-export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
+export function initializeGame(map: GameMap, fleets?: FleetShips, options?: InitializeGameOptions): GameState {
   const { red, blue } = prepareMap(map);
   const fleet = fleets ?? defaultFleet();
+  const enablePorts = options?.enablePorts ?? false;
   const record = new BattleRecord();
 
   // 扩张终点取双方限制区的并集：展开后两区完全重合，面积一致。
   const unionMinX = Math.min(red.bounds.minX, blue.bounds.minX);
   const unionMaxX = Math.max(red.bounds.maxX, blue.bounds.maxX);
   let expandDone = false;
+  // 开局舰船出生后的静止准备时长（500ms）：期间舰船不移动、不索敌、不开火
+  const SPAWN_HOLD_DURATION_SEC = 0.5;
+  let startHoldTimer = SPAWN_HOLD_DURATION_SEC;
 
   const game: GameState = {
     ships: [],
+    ports: [],
+    enablePorts,
     projectiles: [],
     time: 0,
     over: false,
@@ -176,12 +188,14 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       red.resetBounds();
       blue.resetBounds();
       expandDone = false;
+      startHoldTimer = SPAWN_HOLD_DURATION_SEC;
 
       this.ships = [...fleet.red.map((config) => red.createShip(config)), ...fleet.blue.map((config) => blue.createShip(config))];
+      this.ports = enablePorts ? createPortsFromTerrain(getTerrainField()?.items ?? []) : [];
       this.record.reset(this.ships, this.time);
     },
 
-    fireShell(ship: Ship, target: Ship, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
+    fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
       const spec = getWeaponSpec("shell");
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
@@ -270,23 +284,32 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       const field = getTerrainField();
       updateWeaponProjectiles(dt, {
         projectiles: this.projectiles,
-        targets: this.ships,
+        targets: this.ports.length > 0 ? [...this.ships, ...this.ports] : this.ships,
         field,
         worldWidth: W,
         worldHeight: H,
         onHit: (projectile, target, x, y) => {
           // 弹药的 owner 就是发射舰船，用对象身份反查，避免再给弹药加一层索引
           const killer = this.ships.find((ship) => ship === projectile.owner) ?? null;
+          const isShipTarget = this.ships.includes(target as Ship);
           // 只在目标尚存活时记录命中与伤害，避免沉船后的残余弹药或挡雷重复计分
           const wasAlive = target.hp > 0;
           if (wasAlive) {
-            this.record.recordHit(killer, target as Ship, projectile.type, projectile.dmg);
+            if (isShipTarget) {
+              this.record.recordHit(killer, target as Ship, projectile.type, projectile.dmg);
+            } else {
+              this.record.recordPortHit(killer, (target as Port).team, projectile.dmg);
+            }
           }
           target.takeDamage(projectile.dmg);
           if (wasAlive && target.hp <= 0) {
-            // target 一定来自 this.ships；ProjectileTarget 只是更新器需要的最小接口
-            this.record.recordKill(killer, target as Ship, projectile.type, projectile.shotDistance, this.time);
-            this.record.sampleHp(this.ships, this.time, true);
+            if (isShipTarget) {
+              // target 一定来自 this.ships；ProjectileTarget 只是更新器需要的最小接口
+              this.record.recordKill(killer, target as Ship, projectile.type, projectile.shotDistance, this.time);
+              this.record.sampleHp(this.ships, this.time, true);
+            } else {
+              this.record.recordPortKill(killer, (target as Port).team);
+            }
           }
           if (projectile.kind === "cannon") {
             emitExplosion(x, y, 1);
@@ -300,10 +323,15 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
         // 不判定命中近处友舰；目标本身就在近处时炮弹来不及爬升，仍可误伤。
         // 鱼雷不考虑距离，碰到任何友舰都算误击。
         canHit: (projectile, target) => {
-          if (projectile.kind !== "cannon") return true;
+          const isPortTarget = !("shipClass" in target);
+          if (projectile.kind === "torpedo") {
+            // 港口血量在 70% 以上时才允许被鱼雷命中，70% 及以下仅能通过火炮攻击
+            if (isPortTarget) return target.hp > (target as Port).maxHp * 0.7;
+            return true;
+          }
           if (projectile.shotDistance <= SHELL_ARC_CLEARANCE) return true;
           const owner = this.ships.find((ship) => ship === projectile.owner);
-          if (!owner || owner.team !== (target as Ship).team) return true;
+          if (!owner || owner.team !== (target as Ship | Port).team) return true;
           // 弹道起点是炮口，用与出膛点的距离判断是否已经爬升到安全高度
           const traveled = Math.hypot(projectile.x - projectile.arc.curve.x0, projectile.y - projectile.arc.curve.y0);
           return traveled >= SHELL_ARC_CLEARANCE;
@@ -328,9 +356,21 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
 
     update(dt: number) {
       this.manualFireCD = Math.max(0, this.manualFireCD - dt);
+      if (!this.over && startHoldTimer > 0) {
+        startHoldTimer = Math.max(0, startHoldTimer - dt);
+        return;
+      }
       if (!this.over) {
         this.time += dt;
         for (const s of this.ships) s.update(dt);
+        for (const port of this.ports) {
+          port.update(dt, (readyPort) => {
+            const area = readyPort.team === "red" ? red : blue;
+            const spawnedShip = spawnPortTorpedoBoat(readyPort, area, this.ships, getTerrainField());
+            this.ships.push(spawnedShip);
+            this.record.registerShip(spawnedShip, this.time);
+          });
+        }
         this.resolveCollisions();
 
         // 限制区扩张：按绝对进度从初始边界插值，避免逐帧在已扩张的边界上叠加。
@@ -350,7 +390,10 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
 
       if (!this.over) {
         this.record.sampleHp(this.ships, this.time);
-        const teams = new Set(this.ships.filter((s) => s.hp > 0).map((s) => s.team));
+        const teams = new Set<"red" | "blue">(this.ships.filter((s) => s.hp > 0).map((s) => s.team));
+        for (const port of this.ports) {
+          if (port.hp > 0) teams.add(port.team);
+        }
         if (teams.size > 1) {
           this.endTimer = null;
         } else if (this.endTimer === null) {

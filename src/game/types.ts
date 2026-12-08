@@ -1,7 +1,8 @@
 import type { Ship } from "../ship/ship";
 // 弹药结构已抽离到 src/weapons（游戏层只引用，不重复定义）
-import type { Projectile, TurretVariant } from "../weapons";
+import type { Projectile, ProjectileTarget, TurretVariant } from "../weapons";
 import type { BattleRecord } from "./BattleRecord";
+import type { Port } from "./port";
 
 // Game types and interfaces
 export interface Vector2 {
@@ -12,6 +13,10 @@ export interface Vector2 {
 export interface GameState {
   // 所有舰船列表
   ships: Ship[];
+  // 所有港口列表（启用港口时由地图 shipyard 生成）
+  ports: Port[];
+  // 是否启用港口特性
+  enablePorts: boolean;
   // 所有炮弹/鱼雷列表
   projectiles: Projectile[];
   // 游戏运行时间（秒）
@@ -34,7 +39,7 @@ export interface GameState {
    * 发射主炮
    * @param ship: 发射舰船, target: 目标舰船, from: 炮口所在舰体位置（缺省船心）, turretVariant: 炮塔型号
    */
-  fireShell(ship: Ship, target: Ship, from?: { x: number; y: number }, turretVariant?: TurretVariant): void;
+  fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant): void;
 
   /**
    * 向世界坐标点发射一发鱼雷

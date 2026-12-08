@@ -9,12 +9,56 @@ export interface OrthoCameraOptions {
   maxZ?: number;
 }
 
-export const MIN_ZOOM = 0.5;
+/**
+ * 最大缩放限制（视口最大可覆盖全地图范围的比例，0.40 = 最多显示全地图的 40%）。
+ * 说明：本模块中 `zoom` 越小，正交视口 `baseWidth / zoom` 越大、看到的地图范围越广；
+ * 因此「限制最大缩放到全地图 40%」等价于动态约束 `zoom >= baseWidth / (WORLD_W * MAX_MAP_VIEW_RATIO)`，
+ * 确保任意分辨率下视口都不会超过全地图的 40%。
+ */
+export const MAX_MAP_VIEW_RATIO = 0.4;
+
+/** 开局初始视口覆盖全地图的比例（60%，仅用于开局过场动画起点，随后 900ms 内自动缩放到目标比例）。 */
+export const INITIAL_MAP_VIEW_RATIO = 0.6;
+
+/** 开局自动缩放动画的目标视口比例（全地图的 30%）。 */
+export const AUTO_ZOOM_TARGET_MAP_RATIO = 0.3;
+
+/** 开局自动缩放动画时长（秒，900ms）。 */
+export const INTRO_ZOOM_DURATION_SEC = 0.9;
+
+/** 最大放大倍率上限（视口缩小时的 zoom 上限）。 */
 export const MAX_ZOOM = 3;
 
-let zoom = 1;
 let baseWidth = MIN_VIEW_W;
 let baseHeight = MIN_VIEW_H;
+let zoom = 1;
+let introZoomActive = false;
+let introZoomElapsed = 0;
+
+/** 根据当前视口基准尺寸计算允许的最小 zoom（对应最大可见全地图比例 MAX_MAP_VIEW_RATIO）。 */
+export function getMinZoom(): number {
+  return Math.max(baseWidth / (WORLD_W * MAX_MAP_VIEW_RATIO), baseHeight / (WORLD_H * MAX_MAP_VIEW_RATIO));
+}
+
+/** 计算使视口恰好覆盖全地图指定比例（如 0.6 / 0.4 / 0.3）所需的 zoom 值。 */
+export function getZoomForMapRatio(ratio: number): number {
+  const safeRatio = Math.min(1, Math.max(0.05, ratio));
+  return Math.max(baseWidth / (WORLD_W * safeRatio), baseHeight / (WORLD_H * safeRatio));
+}
+
+function applyClampedZoom(value: number): number {
+  const minZoom = getMinZoom();
+  const maxZoom = Math.max(MAX_ZOOM, minZoom);
+  zoom = value < minZoom ? minZoom : value > maxZoom ? maxZoom : value;
+  return zoom;
+}
+
+/** 取消开局自动缩放动画，并将当前缩放夹紧到允许的 40% 最大视口范围内。 */
+export function cancelIntroZoom(): void {
+  if (!introZoomActive) return;
+  introZoomActive = false;
+  applyClampedZoom(zoom);
+}
 
 export function getZoom(): number {
   return zoom;
@@ -25,6 +69,9 @@ export function setCameraBaseSize(width: number, height: number): void {
   if (width <= 0 || height <= 0) return;
   baseWidth = width;
   baseHeight = height;
+  if (!introZoomActive) {
+    applyClampedZoom(zoom);
+  }
 }
 
 export function getViewWidth(): number {
@@ -36,8 +83,8 @@ export function getViewHeight(): number {
 }
 
 export function setZoom(value: number): number {
-  zoom = value < MIN_ZOOM ? MIN_ZOOM : value > MAX_ZOOM ? MAX_ZOOM : value;
-  return zoom;
+  introZoomActive = false;
+  return applyClampedZoom(value);
 }
 
 export function zoomBy(factor: number): number {
@@ -109,11 +156,7 @@ function applyPerspectivePosition(camera: FreeCamera, sceneX: number, sceneY: nu
   const localY = -distance * Math.sin(overviewPitch);
   const sinH = Math.sin(cameraHeading);
   const cosH = Math.cos(cameraHeading);
-  camera.position.set(
-    sceneX + localX * cosH + localY * sinH,
-    sceneY - localX * sinH + localY * cosH,
-    -distance * cosPitch * Math.cos(overviewYaw),
-  );
+  camera.position.set(sceneX + localX * cosH + localY * sinH, sceneY - localX * sinH + localY * cosH, -distance * cosPitch * Math.cos(overviewYaw));
   camera.setTarget(new Vector3(sceneX, sceneY, 0));
 }
 
@@ -291,6 +334,9 @@ export function resetCameraTilt(): void {
 }
 
 export function resetCameraViewState(): void {
+  zoom = getZoomForMapRatio(INITIAL_MAP_VIEW_RATIO);
+  introZoomActive = true;
+  introZoomElapsed = 0;
   overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
   overviewYaw = 0;
   cameraHeading = 0;
@@ -348,6 +394,23 @@ export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, 
   const sceneY = WORLD_H / 2 - focusY;
   lastTargetX = sceneX;
   lastTargetY = sceneY;
+
+  if (introZoomActive && dt > 0 && !shipCameraTarget) {
+    introZoomElapsed = Math.min(INTRO_ZOOM_DURATION_SEC, introZoomElapsed + dt);
+    const p = introZoomElapsed / INTRO_ZOOM_DURATION_SEC;
+    const eased = 1 - (1 - p) ** 3;
+    const startZoom = getZoomForMapRatio(INITIAL_MAP_VIEW_RATIO);
+    const targetZoom = getZoomForMapRatio(AUTO_ZOOM_TARGET_MAP_RATIO);
+    if (p >= 1) {
+      applyClampedZoom(targetZoom);
+      introZoomActive = false;
+    } else {
+      zoom = startZoom + (targetZoom - startZoom) * eased;
+    }
+    if (camera.mode === Camera.ORTHOGRAPHIC_CAMERA) {
+      applyZoomToCamera(camera);
+    }
+  }
 
   if (shipCameraTarget && shipCameraTarget.alive) {
     shipYawOffset = dampAngle(shipYawOffset, targetShipYawOffset, dt);

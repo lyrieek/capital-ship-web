@@ -1,6 +1,7 @@
 // 舰船选择、选中圈与手动攻击：主游戏和 playground 共用
 import { Color3, KeyboardEventTypes, MeshBuilder, PointerEventTypes, StandardMaterial, type Mesh, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
+import type { Port } from "./port";
 import { getShipCameraTarget } from "../babylon";
 import { cancelTorpedoAim, isTorpedoAiming, setTorpedoAimPoint, triggerTorpedoCancelHintPulse } from "./torpedo-aim";
 import { scenePointToWorld } from "./camera-focus";
@@ -25,6 +26,7 @@ export interface SelectionRing {
 export class ShipSelection {
   private ships: Ship[] = [];
   private hovered: Ship | null = null;
+  private hoveredPort: Port | null = null;
   private readonly onChange?: (ships: readonly Ship[]) => void;
 
   constructor(onChange?: (ships: readonly Ship[]) => void) {
@@ -51,6 +53,14 @@ export class ShipSelection {
     return this.hovered === ship;
   }
 
+  setHoveredPort(port: Port | null): void {
+    this.hoveredPort = port && port.alive ? port : null;
+  }
+
+  isPortHovered(port: Port): boolean {
+    return this.hoveredPort === port;
+  }
+
   select(ship: Ship, additive = false): void {
     if (!ship.alive) return;
     if (!additive) {
@@ -72,6 +82,9 @@ export class ShipSelection {
   retain(ships: readonly Ship[]): void {
     if (this.hovered && (!this.hovered.alive || !ships.includes(this.hovered))) {
       this.hovered = null;
+    }
+    if (this.hoveredPort && !this.hoveredPort.alive) {
+      this.hoveredPort = null;
     }
     const next = this.ships.filter((ship) => ship.alive && ships.includes(ship));
     if (next.length !== this.ships.length) this.set(next);
@@ -165,7 +178,21 @@ export function createSelectionRing(scene: Scene, ship: Ship, renderingGroupId: 
 // 海面 / 地形 / 炮塔都不参与，避免给每个 Mesh 挂 ActionManager。
 function pickShip(scene: Scene): Ship | null {
   const picked = scene.pick(scene.pointerX, scene.pointerY, (mesh) => mesh.isPickable && mesh.metadata !== null && mesh.metadata !== undefined);
-  return (picked?.pickedMesh?.metadata as Ship | undefined) ?? null;
+  const meta = picked?.pickedMesh?.metadata;
+  if (meta && typeof meta === "object" && "shipClass" in meta) {
+    return meta as Ship;
+  }
+  return null;
+}
+
+function pickPort(scene: Scene): Port | null {
+  const picked = scene.pick(scene.pointerX, scene.pointerY, (mesh) => mesh.isPickable && mesh.metadata !== null && mesh.metadata !== undefined);
+  const meta = picked?.pickedMesh?.metadata;
+  if (meta && typeof meta === "object" && "kind" in meta && meta.kind === "port") {
+    const port = (meta as { kind: "port"; port: Port }).port;
+    return port.alive ? port : null;
+  }
+  return null;
 }
 
 /**
@@ -183,6 +210,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
         scene.defaultCursor = "default";
         scene.hoverCursor = "default";
         selection.setHovered(null);
+        selection.setHoveredPort(null);
       }
       return;
     }
@@ -192,6 +220,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
         scene.defaultCursor = "crosshair";
         scene.hoverCursor = "crosshair";
         selection.setHovered(null);
+        selection.setHoveredPort(null);
         if (isTorpedoAiming()) {
           const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
           if (point) setTorpedoAimPoint(point.x, point.y);
@@ -202,14 +231,17 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
         scene.defaultCursor = "crosshair";
         scene.hoverCursor = "crosshair";
         selection.setHovered(null);
+        selection.setHoveredPort(null);
         const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
         if (point) setTorpedoAimPoint(point.x, point.y);
         return;
       }
       const ship = pickShip(scene);
+      const port = ship ? null : pickPort(scene);
       scene.defaultCursor = "default";
       scene.hoverCursor = ship ? "pointer" : "default";
       selection.setHovered(ship);
+      selection.setHoveredPort(port);
       return;
     }
 
@@ -255,6 +287,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
     scene.defaultCursor = "default";
     scene.hoverCursor = "default";
     selection.setHovered(null);
+    selection.setHoveredPort(null);
   };
 }
 

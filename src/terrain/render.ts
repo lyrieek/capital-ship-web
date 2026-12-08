@@ -43,26 +43,47 @@ export interface TerrainRenderOptions {
   z?: number;
 }
 
+/** 港口运行时渲染状态 */
+export interface TerrainPortState {
+  id: string;
+  alive: boolean;
+  hitFlash: number;
+}
+
 /** 地物渲染句柄 */
 export interface TerrainRender {
   /** 按数据创建 / 更新 / 移除可视对象 */
   sync(items: readonly TerrainItem[]): void;
+  /** 同步港口受击闪白与摧毁状态（停止吊臂、隐藏旗帜、废墟化压暗） */
+  syncPorts(ports: readonly TerrainPortState[]): void;
   /** 释放全部资源 */
   dispose(): void;
 }
 
 interface AnimatedShipyardPart {
+  id: string;
+  kind: "crane" | "flag";
   mesh: Mesh;
   baseRot: number;
   speed: number;
   amp: number;
   phase: number;
+  active: boolean;
+}
+
+interface ShipyardInstance {
+  id: string;
+  mesh: Mesh;
+  material: StandardMaterial;
+  alive: boolean;
+  lastFlash: number;
 }
 
 function createAnimatedShipyardParts(
   scene: Scene,
   items: readonly TerrainItem[],
-  shipyardMat: StandardMaterial,
+  shipyardMaterials: Map<string, StandardMaterial>,
+  fallbackMat: StandardMaterial,
   renderingGroupId: number,
   z: number,
 ): AnimatedShipyardPart[] {
@@ -78,22 +99,33 @@ function createAnimatedShipyardParts(
     const sin = Math.sin(rotZ);
     const base = worldToScene(item.x, item.y, z);
     const phase = (item.seed ?? idx * 17) * 0.7;
+    const mat = shipyardMaterials.get(item.id) ?? fallbackMat;
 
-    const placePart = (mesh: Mesh, localX: number, localY: number, localZ: number, baseRot: number, speed: number, amp: number, p: number) => {
-      mesh.material = shipyardMat;
+    const placePart = (
+      kind: "crane" | "flag",
+      mesh: Mesh,
+      localX: number,
+      localY: number,
+      localZ: number,
+      baseRot: number,
+      speed: number,
+      amp: number,
+      p: number,
+    ) => {
+      mesh.material = mat;
       mesh.renderingGroupId = renderingGroupId;
       mesh.isPickable = false;
       mesh.position.set(base.x + (localX * cos - localY * sin) * scale, base.y + (localX * sin + localY * cos) * scale, base.z + localZ * scale);
       mesh.rotation.z = baseRot;
       mesh.scaling.set(scale, scale, scale);
-      result.push({ mesh, baseRot, speed, amp, phase: p });
+      result.push({ id: item.id, kind, mesh, baseRot, speed, amp, phase: p, active: true });
     };
 
-    const crane = createShipyardCraneMesh(`shipyardCrane_${item.id}`, scene, spec);
-    placePart(crane.mesh, crane.localX, crane.localY, crane.localZ, rotZ, 0.65, 0.34, phase);
+    const crane = createShipyardCraneMesh(`shipyardCrane_${item.id}`, scene, spec, item);
+    placePart("crane", crane.mesh, crane.localX, crane.localY, crane.localZ, rotZ, 0.65, 0.34, phase);
 
     const flag = createShipyardFlagMesh(`shipyardFlag_${item.id}`, scene, spec, item);
-    placePart(flag.mesh, flag.localX, flag.localY, flag.localZ, rotZ, 2.6, 0.16, phase + 1.1);
+    placePart("flag", flag.mesh, flag.localX, flag.localY, flag.localZ, rotZ, 2.6, 0.16, phase + 1.1);
 
     idx += 1;
   }
@@ -121,6 +153,8 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
   let bushForest: Mesh | null = null;
   let rockBatch: Mesh | null = null;
   let moundBatch: Mesh | null = null;
+  // 船厂独立实例（支持每座港口独立的受击闪白与摧毁压暗）
+  const shipyardEntries = new Map<string, ShipyardInstance>();
   // 船厂长期动画部件（龙门吊臂左右晃动 + 阵营旗帜飘动）
   let animatedParts: AnimatedShipyardPart[] = [];
   let animObserver: Observer<Scene> | null = null;
@@ -344,14 +378,69 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
 
   function buildAnimatedShipyardParts(items: readonly TerrainItem[]): void {
     disposeAnimatedShipyardParts();
-    animatedParts = createAnimatedShipyardParts(scene, items, getMaterial("shipyard"), renderingGroupId, z);
+    const shipyardMaterials = new Map<string, StandardMaterial>();
+    for (const [id, entry] of shipyardEntries) {
+      shipyardMaterials.set(id, entry.material);
+    }
+    animatedParts = createAnimatedShipyardParts(scene, items, shipyardMaterials, getMaterial("shipyard"), renderingGroupId, z);
     if (animatedParts.length > 0) {
       animObserver = scene.onBeforeRenderObservable.add(() => {
         const t = performance.now() * 0.001;
         for (const part of animatedParts) {
+          if (!part.active) continue;
           part.mesh.rotation.z = part.baseRot + Math.sin(t * part.speed + part.phase) * part.amp;
         }
       });
+    }
+  }
+
+  function disposeShipyards(): void {
+    for (const entry of shipyardEntries.values()) {
+      entry.mesh.dispose();
+      entry.material.dispose();
+    }
+    shipyardEntries.clear();
+  }
+
+  function buildShipyards(items: readonly TerrainItem[]): void {
+    disposeShipyards();
+    const spec = getTerrainSpec("shipyard");
+    for (const item of items) {
+      if (item.kind !== "shipyard") continue;
+      const mat = createShipyardMaterial(`shipyardMat_${item.id}`, scene);
+      const mesh = createShipyardMesh(`terrain_${item.id}`, scene, spec, item);
+      mesh.material = mat;
+      mesh.renderingGroupId = renderingGroupId;
+      mesh.isPickable = false;
+      applyTransform(mesh, item);
+      shipyardEntries.set(item.id, { id: item.id, mesh, material: mat, alive: true, lastFlash: 0 });
+    }
+  }
+
+  function markPortDestroyed(entry: ShipyardInstance, portId: string): void {
+    entry.material.diffuseColor.set(0.32, 0.34, 0.36);
+    for (const part of animatedParts) {
+      if (part.id !== portId) continue;
+      part.active = false;
+      if (part.kind === "flag") part.mesh.setEnabled(false);
+    }
+  }
+
+  function syncPorts(ports: readonly TerrainPortState[]): void {
+    for (const port of ports) {
+      const entry = shipyardEntries.get(port.id);
+      if (!entry) continue;
+
+      if (entry.alive !== port.alive) {
+        entry.alive = port.alive;
+        if (!port.alive) markPortDestroyed(entry, port.id);
+      }
+
+      if (Math.abs(port.hitFlash - entry.lastFlash) > 0.01) {
+        entry.lastFlash = port.hitFlash;
+        const flash = Math.max(0, Math.min(1, port.hitFlash));
+        entry.material.emissiveColor.set(flash * 0.72, flash * 0.62, flash * 0.52);
+      }
     }
   }
 
@@ -359,12 +448,14 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     // 释放旧合批
     for (const batch of batches.values()) batch.dispose();
     batches.clear();
-    // 每类地物重建一份合批（地物静态，sync 只在初始化时调用；如需动态增删，这里重建即可）
+    // 岛屿与礁石静态合批；船厂保留每座独立实例以支持受击闪白与摧毁态
     for (const kind of TERRAIN_KINDS) {
+      if (kind === "shipyard") continue;
       const batch = buildBatch(kind, items);
       if (batch) batches.set(kind, batch);
     }
 
+    buildShipyards(items);
     buildShoalBatch(items);
     buildIslandDecorations(items);
     buildAnimatedShipyardParts(items);
@@ -372,6 +463,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
 
   function dispose(): void {
     disposeAnimatedShipyardParts();
+    disposeShipyards();
     for (const batch of batches.values()) batch.dispose();
     batches.clear();
     shoalBatch?.dispose();
@@ -383,5 +475,5 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     materials.clear();
   }
 
-  return { sync, dispose };
+  return { sync, syncPorts, dispose };
 }

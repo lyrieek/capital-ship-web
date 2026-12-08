@@ -38,6 +38,7 @@
     "fleetIncomplete": "双方各需 {{size}} 艘才能开战：红方 {{red}}/{{size}}，蓝方 {{blue}}/{{size}}",
     "fleetShortage": "舰船数量不足：当前 {{count}} 艘，至少需要 {{need}} 艘",
     "start": "开始战斗",
+    "enablePorts": "启用港口",
     "islandCount": "岛屿 {{count}}",
     "reefCount": "礁石 {{count}}",
     "zoneCount": "限制区 {{count}}",
@@ -55,6 +56,10 @@
         "description": "岛屿与礁石错落分布，水道曲折，需要更多绕行与地形利用。"
       }
     }
+  },
+  "portHud": {
+    "red": "红方港口",
+    "blue": "蓝方港口"
   },
   "hud": {
     "speed": "游戏速率",
@@ -106,6 +111,8 @@
       "torpHitsDealt": "鱼雷命中 ×{{count}}",
       "kills": "击沉敌舰 ×{{count}}",
       "damageDealt": "造成伤害 ({{count}})",
+      "portDamageDealt": "对港伤害 ({{count}})",
+      "portKills": "摧毁港口 ×{{count}}",
       "survivalTime": "存活时长 ({{count}}s)",
       "aliveBonus": "终局存活",
       "winBonus": "阵营胜利",
@@ -273,6 +280,7 @@
       "approach": "接敌",
       "loop": "绕回",
       "search": "索敌",
+      "shore": "对岸",
       "manual": "手动航行"
     },
     "panel": {

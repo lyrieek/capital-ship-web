@@ -26,7 +26,7 @@ const BROADSIDE_TOLERANCE = (35 * Math.PI) / 180;
 const FRIENDLY_SAFETY_MARGIN = 24;
 
 /** 地形遮挡检测的采样步长 */
-const TERRAIN_SAMPLE_STEP = 32;
+const TERRAIN_SAMPLE_STEP = 24;
 
 /** 鱼雷规划需要的舰船信息（Ship 结构天然满足） */
 export interface TorpedoVolleyShip {
@@ -41,6 +41,16 @@ export interface TorpedoVolleyShip {
   alive: boolean;
 }
 
+/** 鱼雷危险射界检查需要的港口信息（Port 结构天然满足） */
+export interface TorpedoVolleyPort {
+  x: number;
+  y: number;
+  len: number;
+  wid: number;
+  team: "red" | "blue";
+  alive: boolean;
+}
+
 export interface TorpedoVolleyParams {
   /** 发射舰船 */
   shooter: TorpedoVolleyShip;
@@ -48,6 +58,8 @@ export interface TorpedoVolleyParams {
   target: TorpedoVolleyShip;
   /** 战场上的全部舰船，用于友舰误伤检查 */
   ships: readonly TorpedoVolleyShip[];
+  /** 战场上的全部港口，用于检查自家港口是否处于危险射界 */
+  ports?: readonly TorpedoVolleyPort[];
   /** 地形场；null 表示没有地形遮挡 */
   field: TerrainField | null;
   /** 武器参数，缺省用鱼雷预设 */
@@ -71,29 +83,104 @@ function isBroadside(shooter: TorpedoVolleyShip, target: TorpedoVolleyShip): boo
   return Math.abs(offset - Math.PI / 2) <= BROADSIDE_TOLERANCE;
 }
 
-/** 沿鱼雷直线航向按固定步长采样，判断是否会撞上地形 */
-function isPathBlockedByTerrain(
+/** 沿线段按固定步长采样，判断是否会撞上岛屿或礁石（含可选的扇形散布宽度） */
+function isSegmentBlockedByTerrain(
   field: TerrainField,
   from: { x: number; y: number },
-  dx: number,
-  dy: number,
-  distance: number,
+  toX: number,
+  toY: number,
   radius: number,
+  endSpread = 0,
 ): boolean {
-  const steps = Math.max(1, Math.ceil(distance / TERRAIN_SAMPLE_STEP));
+  const dx = toX - from.x;
+  const dy = toY - from.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance <= 0.001) return false;
+  const dirX = dx / distance;
+  const dirY = dy / distance;
+  const perpX = -dirY;
+  const perpY = dirX;
+  const totalDist = distance + radius;
+  const steps = Math.max(1, Math.ceil(totalDist / TERRAIN_SAMPLE_STEP));
+
   for (let i = 0; i <= steps; i++) {
-    const travel = (i / steps) * distance;
-    if (field.isBlockedCircle(from.x + dx * travel, from.y + dy * travel, radius)) return true;
+    const travel = (i / steps) * totalDist;
+    const cx = from.x + dirX * travel;
+    const cy = from.y + dirY * travel;
+    if (field.isBlockedCircle(cx, cy, radius)) return true;
+
+    if (endSpread > 0) {
+      const lateral = endSpread * Math.min(1, travel / distance);
+      if (lateral > 1) {
+        if (field.isBlockedCircle(cx + perpX * lateral, cy + perpY * lateral, radius)) return true;
+        if (field.isBlockedCircle(cx - perpX * lateral, cy - perpY * lateral, radius)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 检查船体与目标/瞄准点之间是否有岛屿或礁石阻挡。
+ * 从船体中心出发并考虑齐射散布宽度，避免近岸或隔岛发射鱼雷撞岛。
+ */
+export function isTorpedoTerrainBlocked(
+  field: TerrainField,
+  shooter: { x: number; y: number },
+  aimX: number,
+  aimY: number,
+  spec: WeaponSpec,
+  target?: { x: number; y: number },
+): boolean {
+  const aimDist = Math.hypot(aimX - shooter.x, aimY - shooter.y);
+  const spread = scaleScatterByDistance(spec.scatter, aimDist);
+  if (isSegmentBlockedByTerrain(field, shooter, aimX, aimY, spec.radius, spread)) return true;
+  if (target && isSegmentBlockedByTerrain(field, shooter, target.x, target.y, spec.radius, 0)) return true;
+  return false;
+}
+
+/**
+ * 危险射界检查：如果自家港口在鱼雷射程内，并且位于本次鱼雷发射的角度范围内，
+ * 则判定为处于危险射界，禁止自动发射鱼雷，避免误伤或浪费鱼雷。
+ */
+export function isFriendlyPortInDangerArc(
+  shooter: { x: number; y: number; team: "red" | "blue" },
+  ports: readonly TorpedoVolleyPort[],
+  aimX: number,
+  aimY: number,
+  spec: WeaponSpec,
+): boolean {
+  if (ports.length === 0) return false;
+  const aimDx = aimX - shooter.x;
+  const aimDy = aimY - shooter.y;
+  const aimDist = Math.hypot(aimDx, aimDy);
+  if (aimDist <= 0.001) return false;
+
+  const aimAngle = Math.atan2(aimDy, aimDx);
+  const spread = scaleScatterByDistance(spec.scatter, aimDist);
+  const spreadHalfAngle = Math.atan2(spread + spec.radius, aimDist);
+
+  for (const port of ports) {
+    if (!port.alive || port.team !== shooter.team) continue;
+    const portRadius = Math.max(port.len, port.wid) * 0.5;
+    const distToPort = Math.hypot(port.x - shooter.x, port.y - shooter.y);
+    if (distToPort > spec.range + portRadius) continue;
+
+    const angleToPort = Math.atan2(port.y - shooter.y, port.x - shooter.x);
+    const portHalfAngle = Math.atan2(portRadius + spec.radius + FRIENDLY_SAFETY_MARGIN, Math.max(1, distToPort));
+    if (Math.abs(angleDiff(aimAngle, angleToPort)) <= spreadHalfAngle + portHalfAngle) {
+      return true;
+    }
   }
   return false;
 }
 
 /**
  * 规划一轮鱼雷齐射。
- * @returns 可以发射时返回齐射数量；风险太高（友舰 / 地形）时返回 null
+ * @returns 可以发射时返回齐射数量；风险太高（友舰 / 自家港口危险射界 / 地形）时返回 null
  */
 export function planTorpedoVolley(params: TorpedoVolleyParams): TorpedoVolleyPlan | null {
-  const { shooter, target, ships, field } = params;
+  const { shooter, target, ships, ports = [], field } = params;
   const spec = params.spec ?? getWeaponSpec("torp");
   const random = params.random ?? Math.random;
 
@@ -106,13 +193,16 @@ export function planTorpedoVolley(params: TorpedoVolleyParams): TorpedoVolleyPla
   const dirX = dx / distance;
   const dirY = dy / distance;
 
-  // 鱼雷从炮口射出，而不是船心；地形与友舰检查都从炮口开始
+  // 鱼雷从炮口射出，而不是船心；友舰检查从炮口开始
   const muzzle = muzzlePoint(shooter, Math.atan2(dy, dx), spec.muzzleOffset);
 
-  // 1) 地形遮挡：鱼雷是直线航行，中间隔一座岛就必然打不中
-  if (field && isPathBlockedByTerrain(field, muzzle, dirX, dirY, distance + spec.radius, spec.radius)) return null;
+  // 1) 地形遮挡：船体与目标/瞄准点之间有岛屿或礁石时不发射
+  if (field && isTorpedoTerrainBlocked(field, shooter, aim.x, aim.y, spec, target)) return null;
 
-  // 2) 友舰误伤：只看近处航线，远处的友舰会在鱼雷接近时自行规避
+  // 2) 危险射界：自家港口在鱼雷射程与发射角度范围内时不发射
+  if (isFriendlyPortInDangerArc(shooter, ports, aim.x, aim.y, spec)) return null;
+
+  // 3) 友舰误伤：只看近处航线，远处的友舰会在鱼雷接近时自行规避
   const checkDistance = Math.min(spec.range, TORPEDO_NEAR_FRIENDLY_DISTANCE);
   const pathEnd = { x: muzzle.x + dirX * checkDistance, y: muzzle.y + dirY * checkDistance };
   const friendlyRisk = isFriendlyFireRisk({

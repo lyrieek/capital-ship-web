@@ -1219,6 +1219,40 @@
   color: rgba(255, 200, 130, 0.9);
 }
 
+.fleet-select-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.map-select-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(125, 180, 220, 0.22);
+  background: rgba(14, 34, 54, 0.65);
+  color: #d8ecfc;
+  font-size: 0.92rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+.map-select-option:hover {
+  border-color: rgba(125, 196, 255, 0.45);
+  background: rgba(20, 48, 76, 0.78);
+}
+
+.map-select-option input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #3a8acc;
+  cursor: pointer;
+}
+
 .map-select-start {
   display: inline-flex;
   align-items: center;

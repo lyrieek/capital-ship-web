@@ -267,13 +267,14 @@ function attachKeyboardControls(
 interface BattleStageProps {
   map: GameMap;
   fleets: FleetShips;
+  enablePorts: boolean;
   onRematch: () => void;
   onChangeMap: () => void;
 }
 
 // 一场战斗：创建 Babylon 场景、驱动主循环，并在结束时提供再来一局与回港的入口。
 // oxlint-disable-next-line max-lines-per-function
-function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) {
+function BattleStage({ map, fleets, enablePorts, onRematch, onChangeMap }: BattleStageProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [scene, setScene] = useState<Scene | null>(null);
@@ -357,14 +358,14 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
     setHpTimeline(null);
 
     // 地图决定地形摆位与限制区；initializeGame 必须在 initRender 之前完成。
-    initializeGame(map, fleets);
+    initializeGame(map, fleets, { enablePorts });
 
     return () => {
       renderedGameRef.current = null;
       clearGameInstance();
       setTerrainField(null);
     };
-  }, [map, fleets]);
+  }, [map, fleets, enablePorts]);
 
   // 渲染生命周期：首次拿到合法视口时创建 Babylon 场景；切换 MSAA 时只重建画布上下文并保留相机与对局。
   useEffect(() => {
@@ -664,6 +665,7 @@ export interface BattleCanvasProps {
 export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps) {
   const [battle, setBattle] = useState<{ map: GameMap; fleets: FleetShips } | null>(null);
   const [rematchSeq, setRematchSeq] = useState(0);
+  const [enablePorts, setEnablePorts] = useState(false);
   const [ships] = useState(() => shipManager.export());
   const [fleetScale, setFleetScale] = useState<FleetScale>(DEFAULT_FLEET_SCALE);
   const fleetSize = getFleetSize(fleetScale);
@@ -705,6 +707,8 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
         selection={selection}
         fleetScale={fleetScale}
         fleetSize={fleetSize}
+        enablePorts={enablePorts}
+        onEnablePortsChange={setEnablePorts}
         onFleetScaleChange={changeFleetScale}
         onToggleShip={toggleShip}
         onSelect={(map, fleets) => {
@@ -720,6 +724,7 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
       key={`${battle.map.id}-${rematchSeq}`}
       map={battle.map}
       fleets={battle.fleets}
+      enablePorts={enablePorts}
       onRematch={() => setRematchSeq((seq) => seq + 1)}
       onChangeMap={() => {
         setBattle(null);

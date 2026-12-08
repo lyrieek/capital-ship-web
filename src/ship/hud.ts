@@ -23,6 +23,7 @@ const STATE_KEYS: Record<ShipDisplayState, string> = {
   approach: "shipHud.state.approach",
   loop: "shipHud.state.loop",
   search: "shipHud.state.search",
+  shore: "shipHud.state.shore",
 };
 
 const STATE_COLORS: Record<ShipDisplayState, string> = {
@@ -34,6 +35,7 @@ const STATE_COLORS: Record<ShipDisplayState, string> = {
   approach: "#7dd3fc",
   loop: "#a5b4fc",
   search: "#e2e8f0",
+  shore: "#f97316",
 };
 
 function resolveDisplayState(ship: Ship): ShipDisplayState | null {

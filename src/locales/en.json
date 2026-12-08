@@ -38,6 +38,7 @@
     "fleetIncomplete": "Each side needs {{size}} ships: Red {{red}}/{{size}}, Blue {{blue}}/{{size}}",
     "fleetShortage": "Not enough ships: {{count}} available, {{need}} required",
     "start": "Start Battle",
+    "enablePorts": "Enable Ports",
     "islandCount": "Islands {{count}}",
     "reefCount": "Reefs {{count}}",
     "zoneCount": "Zones {{count}}",
@@ -55,6 +56,10 @@
         "description": "Scattered islands and reefs split the sea into winding channels that reward detours and terrain use."
       }
     }
+  },
+  "portHud": {
+    "red": "Red Port",
+    "blue": "Blue Port"
   },
   "hud": {
     "speed": "Game Speed",
@@ -106,6 +111,8 @@
       "torpHitsDealt": "Torpedo hits ×{{count}}",
       "kills": "Kills ×{{count}}",
       "damageDealt": "Damage dealt ({{count}})",
+      "portDamageDealt": "Port damage ({{count}})",
+      "portKills": "Ports destroyed ×{{count}}",
       "survivalTime": "Survival ({{count}}s)",
       "aliveBonus": "Survived battle",
       "winBonus": "Team victory",
@@ -273,6 +280,7 @@
       "approach": "Approach",
       "loop": "Loop",
       "search": "Search",
+      "shore": "Shore",
       "manual": "Manual"
     },
     "panel": {
