@@ -70,14 +70,21 @@ const MIN_SHIP_PITCH_OFFSET_RAD = (-15 * Math.PI) / 180;
 const MAX_SHIP_PITCH_OFFSET_RAD = (35 * Math.PI) / 180;
 const MIN_SHIP_DISTANCE_SCALE = 0.65;
 const MAX_SHIP_DISTANCE_SCALE = 1.8;
+const TILT_DAMPING = 18;
 
 let cameraViewMode: CameraViewMode = "ortho";
 let overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
 let overviewYaw = 0;
+let cameraHeading = 0;
+let targetOverviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
+let targetOverviewYaw = 0;
+let targetCameraHeading = 0;
 let shipCameraTarget: ShipCameraTarget | null = null;
 let shipCameraHeadingMode: ShipCameraHeadingMode = "muzzle";
 let shipYawOffset = 0;
 let shipPitchOffset = 0;
+let targetShipYawOffset = 0;
+let targetShipPitchOffset = 0;
 let shipDistanceScale = 1;
 let lastTargetX = 0;
 let lastTargetY = 0;
@@ -89,12 +96,23 @@ function clampAngle(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
 }
 
+function dampAngle(current: number, target: number, dt: number): number {
+  if (dt <= 0) return target;
+  const k = 1 - Math.exp(-TILT_DAMPING * dt);
+  return current + (target - current) * k;
+}
+
 function applyPerspectivePosition(camera: FreeCamera, sceneX: number, sceneY: number): void {
   const distance = getViewHeight() / 2 / Math.tan(camera.fov / 2);
+  const cosPitch = Math.cos(overviewPitch);
+  const localX = -distance * cosPitch * Math.sin(overviewYaw);
+  const localY = -distance * Math.sin(overviewPitch);
+  const sinH = Math.sin(cameraHeading);
+  const cosH = Math.cos(cameraHeading);
   camera.position.set(
-    sceneX - distance * Math.sin(overviewYaw),
-    sceneY - distance * Math.sin(overviewPitch),
-    -distance * Math.cos(overviewYaw) * Math.cos(overviewPitch),
+    sceneX + localX * cosH + localY * sinH,
+    sceneY - localX * sinH + localY * cosH,
+    -distance * cosPitch * Math.cos(overviewYaw),
   );
   camera.setTarget(new Vector3(sceneX, sceneY, 0));
 }
@@ -189,11 +207,13 @@ export function getShipCameraHeadingMode(): ShipCameraHeadingMode {
 export function setShipCameraHeadingMode(mode: ShipCameraHeadingMode): void {
   shipCameraHeadingMode = mode;
   shipYawOffset = 0;
+  targetShipYawOffset = 0;
 }
 
 export function toggleShipCameraHeadingMode(): ShipCameraHeadingMode {
   shipCameraHeadingMode = shipCameraHeadingMode === "muzzle" ? "hull" : "muzzle";
   shipYawOffset = 0;
+  targetShipYawOffset = 0;
   return shipCameraHeadingMode;
 }
 
@@ -206,6 +226,8 @@ export function setShipCameraTarget(target: ShipCameraTarget | null): void {
   shipCameraHeadingMode = "muzzle";
   shipYawOffset = 0;
   shipPitchOffset = 0;
+  targetShipYawOffset = 0;
+  targetShipPitchOffset = 0;
   shipDistanceScale = 1;
   if (target && cameraViewMode !== "autoOverview") {
     cameraViewMode = "autoOverview";
@@ -217,6 +239,8 @@ export function elevateOverviewCamera(): void {
   shipCameraTarget = null;
   overviewYaw = 0;
   overviewPitch = ELEVATED_OVERVIEW_PITCH_RAD;
+  targetOverviewYaw = 0;
+  targetOverviewPitch = ELEVATED_OVERVIEW_PITCH_RAD;
   setZoom(Math.min(zoom, ELEVATED_OVERVIEW_ZOOM));
   if (cameraViewMode !== "autoOverview") {
     cameraViewMode = "autoOverview";
@@ -231,23 +255,54 @@ export function subscribeCameraViewMode(listener: CameraViewModeListener): () =>
   };
 }
 
-export function adjustCameraTilt(deltaYawRad: number, deltaPitchRad: number): void {
+export function getCameraHeading(): number {
+  return cameraHeading;
+}
+
+/** 围绕海平面法线（Z 轴）旋转镜头 Y 轴朝向，使画面向左 / 向右旋转。 */
+export function adjustCameraHeading(deltaRad: number): void {
   if (shipCameraTarget) {
-    shipYawOffset = clampAngle(shipYawOffset + deltaYawRad, -MAX_SHIP_YAW_OFFSET_RAD, MAX_SHIP_YAW_OFFSET_RAD);
-    shipPitchOffset = clampAngle(shipPitchOffset + deltaPitchRad, MIN_SHIP_PITCH_OFFSET_RAD, MAX_SHIP_PITCH_OFFSET_RAD);
+    targetShipYawOffset = clampAngle(targetShipYawOffset + deltaRad, -MAX_SHIP_YAW_OFFSET_RAD, MAX_SHIP_YAW_OFFSET_RAD);
     return;
   }
-  overviewYaw = clampAngle(overviewYaw + deltaYawRad, -MAX_OVERVIEW_YAW_RAD, MAX_OVERVIEW_YAW_RAD);
-  overviewPitch = clampAngle(overviewPitch + deltaPitchRad, MIN_OVERVIEW_PITCH_RAD, MAX_OVERVIEW_PITCH_RAD);
+  targetCameraHeading += deltaRad;
+}
+
+export function adjustCameraTilt(deltaYawRad: number, deltaPitchRad: number): void {
+  if (shipCameraTarget) {
+    targetShipYawOffset = clampAngle(targetShipYawOffset + deltaYawRad, -MAX_SHIP_YAW_OFFSET_RAD, MAX_SHIP_YAW_OFFSET_RAD);
+    targetShipPitchOffset = clampAngle(targetShipPitchOffset + deltaPitchRad, MIN_SHIP_PITCH_OFFSET_RAD, MAX_SHIP_PITCH_OFFSET_RAD);
+    return;
+  }
+  targetOverviewYaw = clampAngle(targetOverviewYaw + deltaYawRad, -MAX_OVERVIEW_YAW_RAD, MAX_OVERVIEW_YAW_RAD);
+  targetOverviewPitch = clampAngle(targetOverviewPitch + deltaPitchRad, MIN_OVERVIEW_PITCH_RAD, MAX_OVERVIEW_PITCH_RAD);
+}
+
+/** 复位当前视角的偏航与俯仰角（舰船视角复位偏移，全局俯视复位到默认角度）。 */
+export function resetCameraTilt(): void {
+  if (shipCameraTarget) {
+    targetShipYawOffset = 0;
+    targetShipPitchOffset = 0;
+    return;
+  }
+  targetOverviewYaw = 0;
+  targetOverviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
+  targetCameraHeading = 0;
 }
 
 export function resetCameraViewState(): void {
   overviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
   overviewYaw = 0;
+  cameraHeading = 0;
+  targetOverviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
+  targetOverviewYaw = 0;
+  targetCameraHeading = 0;
   shipCameraTarget = null;
   shipCameraHeadingMode = "muzzle";
   shipYawOffset = 0;
   shipPitchOffset = 0;
+  targetShipYawOffset = 0;
+  targetShipPitchOffset = 0;
   shipDistanceScale = 1;
   lastTargetX = 0;
   lastTargetY = 0;
@@ -287,7 +342,7 @@ function applyShipPerspective(camera: FreeCamera, target: ShipCameraTarget): voi
 }
 
 /** 每帧调用：在正交俯视、舰船视角与透视俯视之间切换，并基于焦点坐标定位相机。 */
-export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, focusY: number): void {
+export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, focusY: number, dt = 0): void {
   if (!camera) return;
   const sceneX = focusX - WORLD_W / 2;
   const sceneY = WORLD_H / 2 - focusY;
@@ -295,11 +350,14 @@ export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, 
   lastTargetY = sceneY;
 
   if (shipCameraTarget && shipCameraTarget.alive) {
+    shipYawOffset = dampAngle(shipYawOffset, targetShipYawOffset, dt);
+    shipPitchOffset = dampAngle(shipPitchOffset, targetShipPitchOffset, dt);
     applyShipPerspective(camera, shipCameraTarget);
     return;
   }
 
-  camera.upVector.set(0, 1, 0);
+  cameraHeading = dampAngle(cameraHeading, targetCameraHeading, dt);
+  camera.upVector.set(Math.sin(cameraHeading), Math.cos(cameraHeading), 0);
 
   if (cameraViewMode === "ortho") {
     if (camera.mode !== Camera.ORTHOGRAPHIC_CAMERA) {
@@ -313,6 +371,8 @@ export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, 
     return;
   }
 
+  overviewYaw = dampAngle(overviewYaw, targetOverviewYaw, dt);
+  overviewPitch = dampAngle(overviewPitch, targetOverviewPitch, dt);
   if (camera.mode !== Camera.PERSPECTIVE_CAMERA) {
     camera.mode = Camera.PERSPECTIVE_CAMERA;
   }
@@ -330,7 +390,9 @@ export function updateCameraEffect(camera: FreeCamera | null, time: number): voi
   if (!eff.enabled) {
     if (cameraViewMode === "ortho") {
       camera.rotation.x = 0;
-      camera.rotation.z = 0;
+      if (cameraHeading === 0) {
+        camera.rotation.z = 0;
+      }
     }
     return;
   }

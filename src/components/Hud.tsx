@@ -12,7 +12,13 @@ import {
   subscribeMsaaEnabled,
   type CameraViewMode,
 } from "../babylon";
-import { getGameSpeed, setGameSpeed } from "../game/Game";
+import {
+  getAutoTorpedoEnabled,
+  getGameSpeed,
+  setGameSpeed,
+  subscribeAutoTorpedoEnabled,
+  toggleAutoTorpedoEnabled,
+} from "../game/Game";
 import { acquireGuiLayer } from "../babylon/gui";
 import { createShipViewHud, type ShipViewHud } from "../ship/view-hud";
 import type { Ship } from "../ship/ship";
@@ -105,6 +111,181 @@ function buildClockIcon(name: string): Rectangle {
   box.addControl(makeIconPart(`${name}_clockMin`, 1.5, 4, 0, -1.5));
   box.addControl(makeIconPart(`${name}_clockHour`, 3.5, 1.5, 1.2, 0.5));
   return box;
+}
+
+function buildTorpedoIcon(name: string): { root: Rectangle; setColor: (color: string) => void } {
+  const box = new Rectangle(`${name}_iconBox`);
+  box.width = "16px";
+  box.height = "14px";
+  box.thickness = 0;
+  box.background = "transparent";
+  box.isHitTestVisible = false;
+  box.isPointerBlocker = false;
+  box.rotation = -0.44;
+
+  const body = new Rectangle(`${name}_torpBody`);
+  body.width = "10px";
+  body.height = "3.5px";
+  body.cornerRadius = 1.5;
+  body.thickness = 0;
+  body.background = ICON_COLOR;
+  body.left = "0px";
+  body.isHitTestVisible = false;
+  body.isPointerBlocker = false;
+  box.addControl(body);
+
+  const head = new Rectangle(`${name}_torpHead`);
+  head.width = "3px";
+  head.height = "2.5px";
+  head.cornerRadius = 1.2;
+  head.thickness = 0;
+  head.background = ICON_COLOR;
+  head.left = "5.5px";
+  head.isHitTestVisible = false;
+  head.isPointerBlocker = false;
+  box.addControl(head);
+
+  const fin = new Rectangle(`${name}_torpFin`);
+  fin.width = "2px";
+  fin.height = "6.5px";
+  fin.cornerRadius = 0.5;
+  fin.thickness = 0;
+  fin.background = ICON_COLOR;
+  fin.left = "-5.5px";
+  fin.isHitTestVisible = false;
+  fin.isPointerBlocker = false;
+  box.addControl(fin);
+
+  return {
+    root: box,
+    setColor(color: string) {
+      body.background = color;
+      head.background = color;
+      fin.background = color;
+    },
+  };
+}
+
+interface AutoTorpedoButtonHandle {
+  button: Rectangle;
+  tooltip: Rectangle;
+  setEnabled: (enabled: boolean) => void;
+  refreshText: () => void;
+}
+
+function createAutoTorpedoButton(
+  initialEnabled: boolean,
+  getLabel: () => string,
+  getTooltip: (enabled: boolean) => string,
+  onToggle: () => void,
+): AutoTorpedoButtonHandle {
+  let enabled = initialEnabled;
+  let hovered = false;
+
+  const button = new Rectangle("hudAutoTorpedoBtn");
+  button.adaptWidthToChildren = true;
+  button.height = "30px";
+  button.cornerRadius = 6;
+  button.thickness = 1;
+  button.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  button.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+  button.left = "22px";
+  button.top = "14px";
+  button.isPointerBlocker = true;
+
+  const row = new StackPanel("hudAutoTorpedoRow");
+  row.isVertical = false;
+  row.height = "30px";
+  row.adaptWidthToChildren = true;
+  row.paddingLeft = "10px";
+  row.paddingRight = "10px";
+  row.spacing = 6;
+  row.isHitTestVisible = false;
+  button.addControl(row);
+
+  const icon = buildTorpedoIcon("hudAutoTorpedo");
+  row.addControl(icon.root);
+
+  const label = new TextBlock("hudAutoTorpedoLabel", getLabel());
+  label.fontFamily = "system-ui, sans-serif";
+  label.fontSize = 12;
+  label.fontWeight = "500";
+  label.resizeToFit = true;
+  label.height = "30px";
+  label.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  label.isHitTestVisible = false;
+  row.addControl(label);
+
+  const tooltip = new Rectangle("hudAutoTorpedoTooltip");
+  tooltip.adaptWidthToChildren = true;
+  tooltip.height = "26px";
+  tooltip.cornerRadius = 5;
+  tooltip.thickness = 1;
+  tooltip.color = "rgba(155, 210, 245, 0.25)";
+  tooltip.background = "rgba(8, 18, 30, 0.92)";
+  tooltip.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  tooltip.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+  tooltip.left = "22px";
+  tooltip.top = "49px";
+  tooltip.paddingLeft = "9px";
+  tooltip.paddingRight = "9px";
+  tooltip.isVisible = false;
+  tooltip.isHitTestVisible = false;
+  tooltip.isPointerBlocker = false;
+
+  const tooltipText = new TextBlock("hudAutoTorpedoTooltipText", getTooltip(enabled));
+  tooltipText.color = "#cfe6f8";
+  tooltipText.fontFamily = "system-ui, sans-serif";
+  tooltipText.fontSize = 11.5;
+  tooltipText.resizeToFit = true;
+  tooltipText.height = "26px";
+  tooltipText.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  tooltipText.isHitTestVisible = false;
+  tooltip.addControl(tooltipText);
+
+  const syncVisuals = () => {
+    if (enabled) {
+      button.color = hovered ? "rgba(175, 225, 255, 0.52)" : "rgba(155, 210, 245, 0.3)";
+      button.background = hovered ? "rgba(26, 56, 86, 0.72)" : "rgba(18, 40, 62, 0.52)";
+      label.color = "#d4ecff";
+      icon.setColor("#9bd7ff");
+    } else {
+      button.color = hovered ? "rgba(180, 200, 220, 0.36)" : "rgba(150, 175, 198, 0.2)";
+      button.background = hovered ? "rgba(22, 34, 48, 0.68)" : "rgba(12, 22, 34, 0.45)";
+      label.color = "#8ea6bc";
+      icon.setColor("#7d95aa");
+    }
+    tooltipText.text = getTooltip(enabled);
+  };
+
+  syncVisuals();
+
+  button.onPointerEnterObservable.add(() => {
+    hovered = true;
+    tooltip.isVisible = true;
+    syncVisuals();
+  });
+  button.onPointerOutObservable.add(() => {
+    hovered = false;
+    tooltip.isVisible = false;
+    syncVisuals();
+  });
+  button.onPointerClickObservable.add(() => {
+    onToggle();
+  });
+
+  return {
+    button,
+    tooltip,
+    setEnabled(next: boolean) {
+      enabled = next;
+      syncVisuals();
+    },
+    refreshText() {
+      label.text = getLabel();
+      tooltipText.text = getTooltip(enabled);
+    },
+  };
 }
 
 function normalizeSpeed(speed: number): SpeedValue {
@@ -415,11 +596,25 @@ export default function Hud({ scene, allow2x }: HudProps) {
   const cameraSliderRef = useRef<SegmentedSliderHandle<CameraViewMode> | null>(null);
   const speedPillRef = useRef<Rectangle | null>(null);
   const shipViewHudRef = useRef<ShipViewHud | null>(null);
+  const autoTorpedoRef = useRef<AutoTorpedoButtonHandle | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     if (!scene) return;
     const layer = acquireGuiLayer(scene, "hud");
     const root = layer.container;
+
+    // 左上角自动鱼雷开关按钮 + 悬浮提示
+    const autoTorpedoBtn = createAutoTorpedoButton(
+      getAutoTorpedoEnabled(),
+      () => tRef.current("hud.autoTorpedo"),
+      (enabled) => tRef.current(enabled ? "hud.autoTorpedoTooltipOn" : "hud.autoTorpedoTooltipOff"),
+      () => toggleAutoTorpedoEnabled(),
+    );
+    root.addControl(autoTorpedoBtn.button);
+    root.addControl(autoTorpedoBtn.tooltip);
+    autoTorpedoRef.current = autoTorpedoBtn;
 
     // 右上角帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
     const fpsBlock = makeTextBlock("hudFps", "#8ce0b0", "500", 12, "right", "top", -22, 12, "120px", 18);
@@ -517,8 +712,12 @@ export default function Hud({ scene, allow2x }: HudProps) {
     const unsubscribeMsaa = subscribeMsaaEnabled((enabled) => {
       msaaCheckbox.setChecked(enabled);
     });
+    const unsubscribeAutoTorpedo = subscribeAutoTorpedoEnabled((enabled) => {
+      autoTorpedoBtn.setEnabled(enabled);
+    });
 
     return () => {
+      unsubscribeAutoTorpedo();
       unsubscribeMsaa();
       unsubscribeViewMode();
       scene.onAfterRenderObservable.remove(renderObserver);
@@ -527,6 +726,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
       cameraSliderRef.current = null;
       speedPillRef.current = null;
       shipViewHudRef.current = null;
+      autoTorpedoRef.current = null;
     };
   }, [scene]);
 
@@ -546,6 +746,9 @@ export default function Hud({ scene, allow2x }: HudProps) {
     if (shipViewHudRef.current) {
       shipViewHudRef.current.refreshLabels();
       shipViewHudRef.current.sync((getShipCameraTarget() as Ship | null) ?? null);
+    }
+    if (autoTorpedoRef.current) {
+      autoTorpedoRef.current.refreshText();
     }
   }, [t]);
 

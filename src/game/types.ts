@@ -55,6 +55,12 @@ export interface GameState {
   focusFireAt(ships: readonly Ship[], x: number, y: number): void;
 
   /**
+   * 命令选中舰船向世界坐标点手动发射鱼雷
+   * @param ships: 选中的舰船列表, x: 目标点 X 坐标, y: 目标点 Y 坐标
+   */
+  fireTorpedoesAt(ships: readonly Ship[], x: number, y: number): void;
+
+  /**
    * 产生爆炸效果
    * @param x, y: 爆炸中心坐标, n: 粒子数量, color: 粒子颜色
    */

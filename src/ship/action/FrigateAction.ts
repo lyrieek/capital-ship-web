@@ -33,11 +33,14 @@ const LOITER_RADIUS = 400;
 const LOITER_SPEED = 0.9;
 // 与友舰距离修正最多占航向权重的比例
 const SPACING_BLEND = 0.7;
+// 远距离向友舰靠拢时的切换迟滞（px）：避免两艘友舰等距时来回切换追随目标
+const ALLY_SWITCH_HYSTERESIS = 40;
 
 export class FrigateAction extends SmallShipAction {
   readonly name = "frigate";
 
   private holdT = 0;
+  private spacingAlly: Ship | null = null;
   /** 护卫舰保持更远的炮战距离；用实例字段满足覆写方法的 this 使用约定 */
   private readonly engageOrbitRadius = ENGAGE_ORBIT_RADIUS;
 
@@ -48,6 +51,7 @@ export class FrigateAction extends SmallShipAction {
   reset(): void {
     super.reset();
     this.holdT = 0;
+    this.spacingAlly = null;
   }
 
   protected override orbitRadius(_ship: Ship): number {
@@ -77,7 +81,7 @@ export class FrigateAction extends SmallShipAction {
     const intent = super.update(ship, dt);
     // 基类本帧刚锁定一个远处目标并进入观望时，直接改用观望意图
     if (this.holdT > 0) return this.holdIntent(ship);
-    return FrigateAction.applyAllySpacing(ship, intent);
+    return this.applyAllySpacing(ship, intent);
   }
 
   /** 观望的提前解除条件：目标逼近、友舰走散、队友被咬 */
@@ -122,24 +126,69 @@ export class FrigateAction extends SmallShipAction {
   }
 
   /** 正常交战时，把越界的友舰间距修正混入行动模式的航向 */
-  private static applyAllySpacing(ship: Ship, intent: ActionIntent): ActionIntent {
-    const ally = FrigateAction.nearestAlly(ship);
-    if (!ally) return intent;
+  private applyAllySpacing(ship: Ship, intent: ActionIntent): ActionIntent {
+    const game = getGameInstance();
+    if (!game) return intent;
 
-    const distance = Math.hypot(ally.x - ship.x, ally.y - ship.y);
-    let desired = intent.heading;
-    let deviation = 0;
-    if (distance < ALLY_MIN) {
-      desired = Math.atan2(ship.y - ally.y, ship.x - ally.x);
-      deviation = (ALLY_MIN - distance) / ALLY_MIN;
-    } else if (distance > ALLY_MAX) {
-      desired = Math.atan2(ally.y - ship.y, ally.x - ship.x);
-      deviation = (distance - ALLY_MAX) / ALLY_MAX;
-    } else {
+    let nearest: Ship | null = null;
+    let nearestDistance = Infinity;
+    let repelX = 0;
+    let repelY = 0;
+    let hasTooClose = false;
+
+    for (const other of game.ships) {
+      if (!other.alive || other === ship || other.team !== ship.team) continue;
+      const dx = ship.x - other.x;
+      const dy = ship.y - other.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = other;
+      }
+      if (distance < ALLY_MIN && distance > 1e-3) {
+        hasTooClose = true;
+        const strength = (ALLY_MIN - distance) / ALLY_MIN;
+        repelX += (dx / distance) * strength;
+        repelY += (dy / distance) * strength;
+      }
+    }
+
+    if (!nearest) {
+      this.spacingAlly = null;
       return intent;
     }
 
+    // 过近时用所有过近友舰的斥力合力，避免两船交替成为「最近邻」时左右抽头
+    if (hasTooClose) {
+      this.spacingAlly = null;
+      const repelMag = Math.hypot(repelX, repelY);
+      if (repelMag <= 1e-4) return intent;
+      const weight = Math.min(SPACING_BLEND, repelMag * SPACING_BLEND);
+      const hx = Math.cos(intent.heading) * (1 - weight) + (repelX / repelMag) * weight;
+      const hy = Math.sin(intent.heading) * (1 - weight) + (repelY / repelMag) * weight;
+      return { heading: Math.atan2(hy, hx), speedFactor: intent.speedFactor };
+    }
+
+    if (nearestDistance <= ALLY_MAX) {
+      this.spacingAlly = null;
+      return intent;
+    }
+
+    // 过远靠拢时对当前追随友舰保留距离迟滞，避免等距时来回换目标
+    let targetAlly = nearest;
+    let targetDistance = nearestDistance;
+    if (this.spacingAlly?.alive && this.spacingAlly !== ship && this.spacingAlly.team === ship.team) {
+      const prevDistance = Math.hypot(this.spacingAlly.x - ship.x, this.spacingAlly.y - ship.y);
+      if (prevDistance <= nearestDistance + ALLY_SWITCH_HYSTERESIS) {
+        targetAlly = this.spacingAlly;
+        targetDistance = prevDistance;
+      }
+    }
+    this.spacingAlly = targetAlly;
+
+    const deviation = (targetDistance - ALLY_MAX) / ALLY_MAX;
     const weight = Math.min(SPACING_BLEND, deviation * SPACING_BLEND);
+    const desired = Math.atan2(targetAlly.y - ship.y, targetAlly.x - ship.x);
     const hx = Math.cos(intent.heading) * (1 - weight) + Math.cos(desired) * weight;
     const hy = Math.sin(intent.heading) * (1 - weight) + Math.sin(desired) * weight;
     return { heading: Math.atan2(hy, hx), speedFactor: intent.speedFactor };

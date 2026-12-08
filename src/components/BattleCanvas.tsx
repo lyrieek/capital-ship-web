@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PointerEventTypes, type Scene, type FreeCamera } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
-import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultiplier, clearGameInstance } from "../game/Game";
+import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultiplier, clearGameInstance, toggleAutoTorpedoEnabled } from "../game/Game";
 import { endPerfFrame, recordSimSample } from "../game/perf";
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
 import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
 import { setTerrainField } from "../terrain";
 import {
+  adjustCameraHeading,
   adjustCameraTilt,
   adjustShipCameraDistance,
   applyZoomToCamera,
+  getCameraHeading,
   getCameraViewMode,
   getMsaaEnabled,
   getShipCameraTarget,
   getZoom,
+  resetCameraTilt,
   setCameraViewMode,
   setShipCameraTarget,
   subscribeMsaaEnabled,
@@ -49,50 +52,83 @@ import Model from "./Model";
 // Keyboard viewport panning: WASD and arrow keys, in world units per second.
 const PAN_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
 const PAN_SPEED = 760;
+const KEY_ROTATE_SPEED = 1.2;
+const MIDDLE_TILT_SENSITIVITY = 0.0018;
+const MIDDLE_DRAG_DEADZONE_PX = 4;
+const MIDDLE_DBLCLICK_MS = 320;
 
 function preventMiddleMouseDown(event: MouseEvent): void {
   if (event.button === 1) event.preventDefault();
 }
 
 function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
-  let dragging = false;
+  let pointerDown = false;
+  let dragActive = false;
+  let startX = 0;
+  let startY = 0;
   let lastX = 0;
   let lastY = 0;
+  let lastMiddleClickAt = 0;
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 1 || isUiBlocking()) return;
     if (event.cancelable) event.preventDefault();
-    if (getCameraViewMode() === "ortho") {
-      setCameraViewMode("autoOverview");
-    }
-    dragging = true;
+    pointerDown = true;
+    dragActive = false;
+    startX = event.clientX;
+    startY = event.clientY;
     lastX = event.clientX;
     lastY = event.clientY;
   };
   const onPointerMove = (event: PointerEvent) => {
-    if (!dragging) return;
+    if (!pointerDown) return;
+    if (!dragActive) {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) < MIDDLE_DRAG_DEADZONE_PX) return;
+      dragActive = true;
+      if (getCameraViewMode() === "ortho") {
+        setCameraViewMode("autoOverview");
+      }
+      lastX = event.clientX;
+      lastY = event.clientY;
+      return;
+    }
     const dx = event.clientX - lastX;
     const dy = event.clientY - lastY;
     lastX = event.clientX;
     lastY = event.clientY;
-    adjustCameraTilt(-dx * 0.005, -dy * 0.005);
+    adjustCameraTilt(dx * MIDDLE_TILT_SENSITIVITY, -dy * MIDDLE_TILT_SENSITIVITY);
   };
-  const onPointerUp = () => {
-    dragging = false;
+  const onPointerUp = (event: PointerEvent) => {
+    if (!pointerDown || event.button !== 1) return;
+    if (!dragActive) {
+      const now = performance.now();
+      if (now - lastMiddleClickAt <= MIDDLE_DBLCLICK_MS) {
+        resetCameraTilt();
+        lastMiddleClickAt = 0;
+      } else {
+        lastMiddleClickAt = now;
+      }
+    }
+    pointerDown = false;
+    dragActive = false;
+  };
+  const onBlur = () => {
+    pointerDown = false;
+    dragActive = false;
   };
 
   canvas.addEventListener("mousedown", preventMiddleMouseDown);
   canvas.addEventListener("pointerdown", onPointerDown);
   globalThis.addEventListener("pointermove", onPointerMove);
   globalThis.addEventListener("pointerup", onPointerUp);
-  globalThis.addEventListener("blur", onPointerUp);
+  globalThis.addEventListener("blur", onBlur);
 
   return () => {
     canvas.removeEventListener("mousedown", preventMiddleMouseDown);
     canvas.removeEventListener("pointerdown", onPointerDown);
     globalThis.removeEventListener("pointermove", onPointerMove);
     globalThis.removeEventListener("pointerup", onPointerUp);
-    globalThis.removeEventListener("blur", onPointerUp);
+    globalThis.removeEventListener("blur", onBlur);
   };
 }
 
@@ -131,7 +167,17 @@ function handleSelectTeamAll(event: KeyboardEvent): void {
   activeSelection?.selectMany(game.ships.filter((ship) => ship.alive && ship.team === team));
 }
 
-function attachKeyboardControls(panKeys: Set<string>, onTogglePause: (event: KeyboardEvent) => void): () => void {
+interface RotateKeyState {
+  left: boolean;
+  right: boolean;
+}
+
+function attachKeyboardControls(
+  panKeys: Set<string>,
+  rotateState: RotateKeyState,
+  onTogglePause: (event: KeyboardEvent) => void,
+  onManualTorpedo: () => void,
+): () => void {
   const handleKeyDown = (event: KeyboardEvent) => {
     const key = event.key.toLowerCase();
     if (isEditableTarget(event.target)) return;
@@ -141,6 +187,19 @@ function attachKeyboardControls(panKeys: Set<string>, onTogglePause: (event: Key
     if (!event.repeat && (key === "escape" || key === "pause" || event.code === "Pause")) {
       onTogglePause(event);
       return;
+    }
+
+    if (!isUiBlocking()) {
+      if (key === "shift") {
+        if (panKeys.delete("a")) rotateState.left = true;
+        if (panKeys.delete("d")) rotateState.right = true;
+      } else if (event.shiftKey && (key === "a" || key === "d")) {
+        event.preventDefault();
+        panKeys.delete(key);
+        if (key === "a") rotateState.left = true;
+        else rotateState.right = true;
+        return;
+      }
     }
 
     if (!event.repeat && !isUiBlocking()) {
@@ -155,6 +214,15 @@ function attachKeyboardControls(panKeys: Set<string>, onTogglePause: (event: Key
         }
         return;
       }
+      if (key === "t") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          toggleAutoTorpedoEnabled();
+        } else if (!getShipCameraTarget()) {
+          onManualTorpedo();
+        }
+        return;
+      }
       if (key === "f2") {
         handleSelectTeamAll(event);
         return;
@@ -166,9 +234,20 @@ function attachKeyboardControls(panKeys: Set<string>, onTogglePause: (event: Key
     panKeys.add(key);
   };
   const handleKeyUp = (event: KeyboardEvent) => {
-    panKeys.delete(event.key.toLowerCase());
+    const key = event.key.toLowerCase();
+    panKeys.delete(key);
+    if (key === "a") rotateState.left = false;
+    if (key === "d") rotateState.right = false;
+    if (key === "shift") {
+      rotateState.left = false;
+      rotateState.right = false;
+    }
   };
-  const handleBlur = () => panKeys.clear();
+  const handleBlur = () => {
+    panKeys.clear();
+    rotateState.left = false;
+    rotateState.right = false;
+  };
 
   globalThis.addEventListener("keydown", handleKeyDown);
   globalThis.addEventListener("keyup", handleKeyUp);
@@ -347,28 +426,41 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
       }
     });
 
-    // WASD / arrow keys + E / Esc / Pause / V camera & pause shortcuts.
+    // WASD / arrow keys + Shift+A/D + T / Shift+T + E / Esc / Pause / V camera & pause shortcuts.
     const panKeys = panKeysRef.current;
-    const detachKeyboard = attachKeyboardControls(panKeys, (event) => {
-      if (gameOverRef.current || showRestrictErrorRef.current) return;
-      if (pausedRef.current) {
+    const rotateState: RotateKeyState = { left: false, right: false };
+    const detachKeyboard = attachKeyboardControls(
+      panKeys,
+      rotateState,
+      (event) => {
+        if (gameOverRef.current || showRestrictErrorRef.current) return;
+        if (pausedRef.current) {
+          event.preventDefault();
+          pausedRef.current = false;
+          setPaused(false);
+          return;
+        }
+        if (isUiBlocking()) return;
+        if (event.key.toLowerCase() === "escape" && getShipCameraTarget()) {
+          event.preventDefault();
+          setShipCameraTarget(null);
+          setCameraViewMode("autoOverview");
+          return;
+        }
         event.preventDefault();
-        pausedRef.current = false;
-        setPaused(false);
-        return;
-      }
-      if (isUiBlocking()) return;
-      if (event.key.toLowerCase() === "escape" && getShipCameraTarget()) {
-        event.preventDefault();
-        setShipCameraTarget(null);
-        setCameraViewMode("autoOverview");
-        return;
-      }
-      event.preventDefault();
-      panKeys.clear();
-      pausedRef.current = true;
-      setPaused(true);
-    });
+        panKeys.clear();
+        pausedRef.current = true;
+        setPaused(true);
+      },
+      () => {
+        const game = getGameInstance();
+        const activeSelection = getShipSelection();
+        if (!game || !activeSelection || !nextScene) return;
+        const aim = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY) ?? mouseRef.current;
+        mouseRef.current = aim;
+        game.fireTorpedoesAt(activeSelection.list, aim.x, aim.y);
+      },
+    );
 
     let last = performance.now();
     engine.runRenderLoop(() => {
@@ -395,14 +487,21 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
       game.update(dt);
       recordSimSample(performance.now() - simStart);
 
-      // Keyboard panning uses real time and is not affected by 2x game speed.
+      // Keyboard panning & Shift+A/D rotation use real time and are not affected by 2x game speed.
+      const rotateDir = (rotateState.right ? 1 : 0) - (rotateState.left ? 1 : 0);
+      if (rotateDir !== 0) {
+        adjustCameraHeading(rotateDir * KEY_ROTATE_SPEED * rawDt);
+      }
       if (!getShipCameraTarget()) {
         const dx = (panKeys.has("d") || panKeys.has("arrowright") ? 1 : 0) - (panKeys.has("a") || panKeys.has("arrowleft") ? 1 : 0);
         const dy = (panKeys.has("s") || panKeys.has("arrowdown") ? 1 : 0) - (panKeys.has("w") || panKeys.has("arrowup") ? 1 : 0);
         if (dx !== 0 || dy !== 0) {
           const length = Math.hypot(dx, dy);
           const step = (PAN_SPEED * rawDt) / length;
-          panCameraBy(dx * step, dy * step);
+          const heading = getCameraHeading();
+          const cosH = Math.cos(heading);
+          const sinH = Math.sin(heading);
+          panCameraBy((dx * cosH - dy * sinH) * step, (dx * sinH + dy * cosH) * step);
         }
       }
 

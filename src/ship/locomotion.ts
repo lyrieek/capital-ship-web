@@ -30,7 +30,12 @@ const TURN_EPSILON = 1e-4;
 const STUCK_WINDOW = 1.5;
 const STUCK_MIN_PROGRESS = 24;
 const STUCK_PROGRESS_RATIO = 0.2;
+// 卡位检测与脱困日志节流
 const STUCK_LOG_INTERVAL = 2;
+// 左右摇摆诊断：在固定时间窗内转向符号交替达到阈值时输出一次诊断日志
+const OSCILLATION_WINDOW = 0.8;
+const OSCILLATION_MIN_FLIPS = 4;
+const OSCILLATION_LOG_INTERVAL = 1.5;
 // 脱困时向四周试探的航向数量与前视距离
 const ESCAPE_DIRECTIONS = 16;
 const ESCAPE_LOOK_AHEAD = 200;
@@ -41,6 +46,9 @@ const ESCAPE_SPEED_FACTOR = 0.7;
 const SHIP_AVOID_MAGS = [25, 50, 75, 100, 130].map((deg) => (deg * Math.PI) / 180);
 const SHIP_AVOID_LATERAL_MARGIN = 22;
 const SHIP_AVOID_FORWARD_MARGIN = 40;
+// 触发舰船互避后的侧向锁边与迟滞余量，避免在阻挡边界上高频来回抽头
+const SHIP_AVOID_HOLD = 0.6;
+const SHIP_AVOID_HYSTERESIS_MARGIN = 14;
 
 // ---- 边界贴边平行 ----
 // 靠近边界时，如果转不到 30° 以内就能顺着边界走，就优先平行航行而不是掉头。
@@ -88,6 +96,17 @@ interface DriveMemory {
   parallelSide: 1 | -1;
   // 连平行都摆不到时必须减速：标记会一直保持到降到最低速
   brake: boolean;
+  // 舰船互避迟滞：锁定绕行侧向与保持时间，避免在碰撞走廊边缘反复跳变
+  shipAvoidT: number;
+  shipAvoidSign: 1 | -1;
+  // 左右摇摆诊断：上一帧有效转向符号、窗口内翻转次数、窗口计时、日志节流计时
+  lastTurnSign: -1 | 0 | 1;
+  oscillationFlips: number;
+  oscillationT: number;
+  oscillationLogT: number;
+  shipAvoidFrames: number;
+  reqCrossFlips: number;
+  lastReqSign: -1 | 0 | 1;
 }
 
 // 卡位检测是运动层的内部状态，不塞进 Ship，避免污染存档 / 网络同步字段
@@ -106,6 +125,15 @@ function getDriveMemory(ship: Ship): DriveMemory {
       parallelAxis: "x",
       parallelSide: 1,
       brake: false,
+      shipAvoidT: 0,
+      shipAvoidSign: 1,
+      lastTurnSign: 0,
+      oscillationFlips: 0,
+      oscillationT: 0,
+      oscillationLogT: 0,
+      shipAvoidFrames: 0,
+      reqCrossFlips: 0,
+      lastReqSign: 0,
     };
     driveMemory.set(ship, memory);
   }
@@ -246,8 +274,65 @@ function updateStuck(ship: Ship, memory: DriveMemory, dt: number): void {
   }
 }
 
+interface OscillationSnapshot {
+  requestedHeading: number;
+  terrainHeading: number;
+  boundaryHeading: number;
+  finalHeading: number;
+  terrainAvoided: boolean;
+  shipAvoided: boolean;
+  boundarySlow: boolean;
+  shipAvoidSlow: boolean;
+}
+
+function toDeg(rad: number): string {
+  return ((rad * 180) / Math.PI).toFixed(1);
+}
+
+/** 诊断左右摇摆：记录转向符号在短时间窗内的交替次数，超过阈值时打印各阶段航向 */
+function updateOscillationLog(ship: ShipMotionTarget, memory: DriveMemory, dt: number, signedTurn: number, snap: OscillationSnapshot): void {
+  memory.oscillationLogT = Math.max(0, memory.oscillationLogT - dt);
+  if (snap.shipAvoided) memory.shipAvoidFrames += 1;
+  const reqDiff = angleDiff(ship.angle, snap.requestedHeading);
+  if (Math.abs(reqDiff) > TURN_EPSILON) {
+    const reqSign: -1 | 1 = reqDiff > 0 ? 1 : -1;
+    if (memory.lastReqSign !== 0 && reqSign !== memory.lastReqSign) {
+      memory.reqCrossFlips += 1;
+    }
+    memory.lastReqSign = reqSign;
+  }
+  if (Math.abs(signedTurn) > TURN_EPSILON) {
+    const sign: -1 | 1 = signedTurn > 0 ? 1 : -1;
+    if (memory.lastTurnSign !== 0 && sign !== memory.lastTurnSign) {
+      memory.oscillationFlips += 1;
+    }
+    memory.lastTurnSign = sign;
+  }
+
+  memory.oscillationT += dt;
+  if (memory.oscillationT < OSCILLATION_WINDOW) return;
+
+  if (memory.oscillationFlips >= OSCILLATION_MIN_FLIPS && memory.oscillationLogT <= 0) {
+    const action = ship.actionMode.getDisplayState();
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[ship-osc] ${ship.name} flips=${memory.oscillationFlips} reqFlips=${memory.reqCrossFlips} avoidFrames=${memory.shipAvoidFrames} state=${ship.state}/${action} ` +
+        `pos=(${ship.x.toFixed(0)},${ship.y.toFixed(0)}) angle=${toDeg(ship.angle)} dir=${ship.dir} spd=${ship.speedFactor.toFixed(2)} | ` +
+        `req=${toDeg(snap.requestedHeading)} terrain=${toDeg(snap.terrainHeading)}(${snap.terrainAvoided}) ` +
+        `bound=${toDeg(snap.boundaryHeading)}(par=${memory.parallelT.toFixed(1)},brk=${memory.brake},slow=${snap.boundarySlow}) ` +
+        `final=${toDeg(snap.finalHeading)}(shipAvoid=${snap.shipAvoided},slow=${snap.shipAvoidSlow})`,
+    );
+    memory.oscillationLogT = OSCILLATION_LOG_INTERVAL;
+  }
+
+  memory.oscillationFlips = 0;
+  memory.oscillationT = 0;
+  memory.shipAvoidFrames = 0;
+  memory.reqCrossFlips = 0;
+}
+
 /** 判断沿 heading 前方是否会撞到其他存活舰船 */
-function isShipPathBlocked(ship: Ship, heading: number, ships: readonly Ship[]): boolean {
+function isShipPathBlocked(ship: Ship, heading: number, ships: readonly Ship[], extraLateralMargin = 0): boolean {
   const cos = Math.cos(heading);
   const sin = Math.sin(heading);
   for (const other of ships) {
@@ -258,7 +343,7 @@ function isShipPathBlocked(ship: Ship, heading: number, ships: readonly Ship[]):
     const maxForward = ship.len * 0.75 + other.len * 0.5 + SHIP_AVOID_FORWARD_MARGIN;
     if (forward < -other.len * 0.25 || forward > maxForward) continue;
     const lateral = Math.abs(-dx * sin + dy * cos);
-    const minLateral = ship.wid * 0.5 + other.wid * 0.5 + SHIP_AVOID_LATERAL_MARGIN;
+    const minLateral = ship.wid * 0.5 + other.wid * 0.5 + SHIP_AVOID_LATERAL_MARGIN + extraLateralMargin;
     if (lateral < minLateral) return true;
   }
   return false;
@@ -270,9 +355,11 @@ function avoidNearbyShips(
   desired: number,
   field: TerrainField | null,
   terrainRadius: number,
+  memory: DriveMemory,
 ): { heading: number; avoided: boolean; slowDown: boolean } {
   const ships = getGameInstance()?.ships;
-  if (!ships || !isShipPathBlocked(ship, desired, ships)) {
+  const extraMargin = memory.shipAvoidT > 0 ? SHIP_AVOID_HYSTERESIS_MARGIN : 0;
+  if (!ships || !isShipPathBlocked(ship, desired, ships, extraMargin)) {
     return { heading: desired, avoided: false, slowDown: false };
   }
 
@@ -292,13 +379,15 @@ function avoidNearbyShips(
     }
   }
 
-  const preferSign = angleDiff(desired, ship.angle) >= 0 ? 1 : -1;
+  const preferSign: 1 | -1 = memory.shipAvoidT > 0 ? memory.shipAvoidSign : angleDiff(desired, ship.angle) >= 0 ? 1 : -1;
   for (const mag of SHIP_AVOID_MAGS) {
-    for (const sign of [preferSign, -preferSign] as const) {
+    for (const sign of [preferSign, -preferSign as 1 | -1] as const) {
       const candidate = desired + sign * mag;
       if (isShipPathBlocked(ship, candidate, ships)) continue;
       if (field?.isPathBlocked(ship.x, ship.y, candidate, 110, terrainRadius)) continue;
       if (isHeadingOutOfBounds(ship, candidate, 120)) continue;
+      memory.shipAvoidSign = sign;
+      memory.shipAvoidT = SHIP_AVOID_HOLD;
       return { heading: candidate, avoided: true, slowDown: closeAhead };
     }
   }
@@ -319,6 +408,7 @@ function avoidNearbyShips(
     }
   }
   if (Math.hypot(rx, ry) > 1e-3) {
+    memory.shipAvoidT = SHIP_AVOID_HOLD;
     return { heading: Math.atan2(ry, rx), avoided: true, slowDown: true };
   }
   return { heading: desired, avoided: false, slowDown: closeAhead };
@@ -376,9 +466,13 @@ function integrateSteering(
   let desired = requestedHeading;
   // forced = 地形 / 边界 / 脱困要求「必须转」，不受转向疲劳限制
   let forced = false;
+  let terrainAvoided = false;
   if (avoidTerrain) {
     const avoided = field.avoidAngle(ship.x, ship.y, desired, terrainRadius, undefined, ship.angle);
-    if (Math.abs(angleDiff(avoided, desired)) > 1e-3) forced = true;
+    if (Math.abs(angleDiff(avoided, desired)) > 1e-3) {
+      forced = true;
+      terrainAvoided = true;
+    }
     desired = avoided;
   }
   // 行动模式的原始意图（已做地形避让）：贴边但离边界还远时，用它作为「索敌」方向把航向拉回来
@@ -432,13 +526,17 @@ function integrateSteering(
       forced = true;
     }
   }
+  const boundaryHeading = desired;
+  memory.shipAvoidT = Math.max(0, memory.shipAvoidT - dt);
   let shipAvoidSlow = false;
+  let shipAvoided = false;
   if (escaping) {
     desired = findEscapeHeading(ship, field);
     forced = true;
   } else {
-    const shipAvoid = avoidNearbyShips(ship, desired, avoidTerrain ? field : null, terrainRadius);
+    const shipAvoid = avoidNearbyShips(ship, desired, avoidTerrain ? field : null, terrainRadius, memory);
     shipAvoidSlow = shipAvoid.slowDown;
+    shipAvoided = shipAvoid.avoided;
     if (shipAvoid.avoided) {
       desired = shipAvoid.heading;
       forced = true;
@@ -462,7 +560,18 @@ function integrateSteering(
 
   const prevAngle = ship.angle;
   let nextAngle = turnStep > 0 ? approachAngle(ship.angle, desired, turnStep) : ship.angle;
-  const turned = Math.abs(angleDiff(prevAngle, nextAngle));
+  const signedTurn = angleDiff(prevAngle, nextAngle);
+  const turned = Math.abs(signedTurn);
+  updateOscillationLog(ship, memory, dt, signedTurn, {
+    requestedHeading,
+    terrainHeading: intentHeading,
+    boundaryHeading,
+    finalHeading: desired,
+    terrainAvoided,
+    shipAvoided,
+    boundarySlow,
+    shipAvoidSlow,
+  });
 
   if (options.useTurnFatigue) {
     // 实际转过 180° 累计到 1

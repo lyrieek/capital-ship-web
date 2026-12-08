@@ -73,6 +73,33 @@ export function toggleGameSpeed(): number {
   return gameSpeed;
 }
 
+// 是否允许舰船自动发射鱼雷（默认开启，关闭后仅通过 T 键手动发射）
+let autoTorpedoEnabled = true;
+type AutoTorpedoListener = (enabled: boolean) => void;
+const autoTorpedoListeners = new Set<AutoTorpedoListener>();
+
+export function getAutoTorpedoEnabled(): boolean {
+  return autoTorpedoEnabled;
+}
+
+export function setAutoTorpedoEnabled(enabled: boolean): void {
+  if (autoTorpedoEnabled === enabled) return;
+  autoTorpedoEnabled = enabled;
+  for (const listener of autoTorpedoListeners) listener(enabled);
+}
+
+export function toggleAutoTorpedoEnabled(): boolean {
+  setAutoTorpedoEnabled(!autoTorpedoEnabled);
+  return autoTorpedoEnabled;
+}
+
+export function subscribeAutoTorpedoEnabled(listener: AutoTorpedoListener): () => void {
+  autoTorpedoListeners.add(listener);
+  return () => {
+    autoTorpedoListeners.delete(listener);
+  };
+}
+
 /** 按地图重建限制区与地物表；返回当前红蓝两方的限制区 */
 function prepareMap(map: GameMap): { red: RestrictAreaImpl; blue: RestrictAreaImpl } {
   for (const area of restrictAreas) area.dispose();
@@ -181,6 +208,14 @@ export function initializeGame(map: GameMap, fleets?: FleetShips): GameState {
       }
 
       if (anyOrdered) this.manualFireCD = MANUAL_FIRE_COOLDOWN;
+    },
+
+    fireTorpedoesAt(ships: readonly Ship[], x: number, y: number): void {
+      if (this.over) return;
+      for (const ship of ships) {
+        if (!ship.alive) continue;
+        ship.fireManualTorpedo(x, y);
+      }
     },
 
     // 向世界坐标点开火主炮（不预测目标，直取给定点）

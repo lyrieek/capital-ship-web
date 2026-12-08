@@ -1,7 +1,7 @@
 // 舰船选择、选中圈与手动攻击：主游戏和 playground 共用
 import { Color3, KeyboardEventTypes, MeshBuilder, PointerEventTypes, StandardMaterial, type Mesh, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
-import { getShipCameraTarget, setShipCameraTarget } from "../babylon";
+import { getShipCameraTarget } from "../babylon";
 import { scenePointToWorld } from "./camera-focus";
 import { isUiBlocking } from "./ui-state";
 
@@ -187,7 +187,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
 
     if (info.type === PointerEventTypes.POINTERMOVE) {
       if (getShipCameraTarget()) {
-        scene.hoverCursor = "default";
+        scene.hoverCursor = "crosshair";
         selection.setHovered(null);
         return;
       }
@@ -200,12 +200,13 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
     if (info.type !== PointerEventTypes.POINTERDOWN) return;
     const event = info.event as PointerEvent;
 
-    const currentShipTarget = getShipCameraTarget();
+    const currentShipTarget = getShipCameraTarget() as Ship | null;
     if (currentShipTarget) {
-      if (event.button === 0) {
-        const ship = pickShip(scene);
-        if (ship && ship.alive && ship !== currentShipTarget) {
-          setShipCameraTarget(ship);
+      if (event.button === 0 && currentShipTarget.alive) {
+        const hasReadyGun = currentShipTarget.turretCDs.some((cd) => cd <= 0);
+        if (hasReadyGun) {
+          const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+          if (point) currentShipTarget.aimOrder = point;
         }
       }
       return;

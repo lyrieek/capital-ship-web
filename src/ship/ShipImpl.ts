@@ -2,7 +2,7 @@ import type { Ship, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolle
 import { shipBounds } from "./bounds";
 import { P, rand, clamp, angleDiff, approachAngle, approachValue, shipCapsuleClearance } from "../game/utils";
 import { updateSailOrder } from "../game/movement";
-import { getGameInstance } from "../game/Game";
+import { getAutoTorpedoEnabled, getGameInstance } from "../game/Game";
 // 武器参数集中在 src/weapons
 import {
   getTurretSpec,
@@ -562,7 +562,7 @@ export class ShipImpl implements ShipMotionTarget {
   // 手动指定点：所有已装填且对准目标的炮塔各自开火；冷却中则保持瞄准继续等待
   private fireManualVolley(point: SailOrder): void {
     const hasReadyGun = this.turretCDs.some((cd) => cd <= 0);
-    if (!hasReadyGun && this.torpCD > 0) return;
+    if (!hasReadyGun) return;
 
     if (!getGameInstance()) return;
 
@@ -574,15 +574,19 @@ export class ShipImpl implements ShipMotionTarget {
         fired = true;
       }
     }
-    if (this.torpCD <= 0) {
-      this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
-      // 手动指定点：先按本舰种的齐射数量决定发数，再由舰船分时逐发打出
-      this.startTorpedoVolley(point.x, point.y, this.rollTorpedoSalvo());
-      fired = true;
-    }
     if (fired) {
       this.aimOrder = null;
     }
+  }
+
+  /** 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷。 */
+  fireManualTorpedo(x: number, y: number): boolean {
+    if (!this.alive || this.torpCD > 0) return false;
+    if (!this.isTorpedoPathClear(x, y)) return false;
+    this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
+    this.startTorpedoVolley(x, y, this.rollTorpedoSalvo());
+    this.recoil = 1;
+    return true;
   }
 
   // 自动交战：各门炮独立判断装填、射程与射界，各自按对应 TurretSpec 射程/伤害/射速开火
@@ -612,7 +616,7 @@ export class ShipImpl implements ShipMotionTarget {
         this.turretCDs[i] = GUN_RETRY_DELAY;
       }
     }
-    if (this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
+    if (getAutoTorpedoEnabled() && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
       // 先规划齐射：目标横船时按本舰种的完整数量打，否则只打最低 3 枚；
       // 航线附近有友舰或会被岛礁挡住时直接放弃这一轮。
       const plan = planTorpedoVolley({

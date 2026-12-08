@@ -61,6 +61,9 @@
     "cameraMode": "Camera Mode",
     "cameraOrtho": "Ortho",
     "cameraAutoOverview": "Auto Tilt",
+    "autoTorpedo": "Auto Torpedo",
+    "autoTorpedoTooltipOn": "Disable auto-fire, manual torpedoes (Shift+T)",
+    "autoTorpedoTooltipOff": "Enable automatic torpedo fire (Shift+T)",
     "selectionHint": "Press Esc to pause and view controls",
     "winnerRed": "Red Victory",
     "winnerBlue": "Blue Victory",
@@ -269,6 +272,7 @@
     "panel": {
       "hp": "HP",
       "speed": "Speed",
+      "torpCd": "Torp CD",
       "gunCd": "Gun CD",
       "ready": "Ready"
     }
@@ -340,7 +344,7 @@
     "shortcuts": {
       "select": {
         "key": "Left Click",
-        "desc": "Select a ship (or switch target in ship view)"
+        "desc": "Select a ship (or fire main guns in ship view)"
       },
       "multiSelect": {
         "key": "Shift + Click",
@@ -352,7 +356,15 @@
       },
       "attack": {
         "key": "F",
-        "desc": "Focus fire selected ships at cursor (2.5s cooldown)"
+        "desc": "Focus fire main guns of selected ships at cursor (2.5s cooldown)"
+      },
+      "torpedo": {
+        "key": "T",
+        "desc": "Launch torpedoes from selected ships toward cursor"
+      },
+      "autoTorpedo": {
+        "key": "Shift + T",
+        "desc": "Toggle automatic torpedo fire (manual torpedo mode)"
       },
       "selectTeam": {
         "key": "F2",
@@ -367,8 +379,12 @@
         "desc": "Zoom camera (or adjust ship follow distance)"
       },
       "tilt": {
-        "key": "Middle Drag",
-        "desc": "Tilt and orbit camera view"
+        "key": "Middle Drag / DblClick",
+        "desc": "Tilt and orbit camera view (double-click to reset)"
+      },
+      "rotate": {
+        "key": "Shift + A / D",
+        "desc": "Rotate camera view left / right"
       },
       "shipCam": {
         "key": "E",

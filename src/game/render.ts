@@ -314,7 +314,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   updateCameraFocus(scene, game.ships, shipSelection?.list ?? [], dt);
   // 镜头模式（正交 / 自动俯视 / 舰船视角）与轻微倾斜摆动；放在焦点更新之后
   const focus = getCameraFocus();
-  updateCameraViewMode(activeCamera, focus.x, focus.y);
+  updateCameraViewMode(activeCamera, focus.x, focus.y, dt);
   updateCameraEffect(activeCamera, game.time);
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
   const tOcean0 = performance.now();

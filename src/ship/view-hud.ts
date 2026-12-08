@@ -7,18 +7,18 @@ import { getShipDisplayStateInfo, hpColor } from "./hud";
 import type { Ship } from "./ship";
 
 const FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
-const PANEL_WIDTH = 244;
+const PANEL_WIDTH = 276;
 const PANEL_HEIGHT = 118;
-const INNER_WIDTH = 216;
+const INNER_WIDTH = 248;
 const PAD_X = 14;
-const GUN_READY_EPSILON = 0.05;
+const READY_EPSILON = 0.05;
 
 function resolveMainGunCooldown(ship: Ship): number {
   const cds = ship.turretCDs;
   if (!cds || cds.length === 0) return Math.max(0, ship.gunCD);
   const activeIdx = ship.gunMode === "aftOnly" ? cds.length - 1 : 0;
   const primary = Math.max(0, cds[activeIdx] ?? 0);
-  if (primary > GUN_READY_EPSILON) return primary;
+  if (primary > READY_EPSILON) return primary;
   let maxCd = 0;
   for (const cd of cds) {
     if (cd > maxCd) maxCd = cd;
@@ -67,7 +67,7 @@ function createHeader(panel: Rectangle): {
   panel.addControl(teamDot);
 
   const nameText = makeText("shipViewHudName", 14, "600", "#f2f8ff");
-  placeTopLeft(nameText, PAD_X + 14, 9, 132, 20);
+  placeTopLeft(nameText, PAD_X + 14, 9, 160, 20);
   nameText.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
   nameText.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
   panel.addControl(nameText);
@@ -141,6 +141,8 @@ function createHpSection(panel: Rectangle): {
 function createStatsSection(panel: Rectangle): {
   speedLabel: TextBlock;
   speedValue: TextBlock;
+  torpCdLabel: TextBlock;
+  torpCdValue: TextBlock;
   gunCdLabel: TextBlock;
   gunCdValue: TextBlock;
 } {
@@ -152,26 +154,36 @@ function createStatsSection(panel: Rectangle): {
   panel.addControl(divider);
 
   const speedLabel = makeText("shipViewHudSpeedLabel", 11, "500", "rgba(180,215,245,0.72)");
-  placeTopLeft(speedLabel, PAD_X, 77, 100, 15);
+  placeTopLeft(speedLabel, PAD_X, 77, 68, 15);
   speedLabel.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
   panel.addControl(speedLabel);
 
   const speedValue = makeText("shipViewHudSpeedValue", 13, "600", "#e2f1ff");
-  placeTopLeft(speedValue, PAD_X, 94, 100, 18);
+  placeTopLeft(speedValue, PAD_X, 94, 68, 18);
   speedValue.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
   panel.addControl(speedValue);
 
+  const torpCdLabel = makeText("shipViewHudTorpCdLabel", 11, "500", "rgba(180,215,245,0.72)");
+  placeTopLeft(torpCdLabel, PAD_X + 78, 77, 82, 15);
+  torpCdLabel.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  panel.addControl(torpCdLabel);
+
+  const torpCdValue = makeText("shipViewHudTorpCdValue", 13, "600", "#34d399");
+  placeTopLeft(torpCdValue, PAD_X + 78, 94, 82, 18);
+  torpCdValue.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  panel.addControl(torpCdValue);
+
   const gunCdLabel = makeText("shipViewHudGunCdLabel", 11, "500", "rgba(180,215,245,0.72)");
-  placeTopLeft(gunCdLabel, PAD_X + 114, 77, 102, 15);
+  placeTopLeft(gunCdLabel, PAD_X + 166, 77, 82, 15);
   gunCdLabel.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
   panel.addControl(gunCdLabel);
 
   const gunCdValue = makeText("shipViewHudGunCdValue", 13, "600", "#34d399");
-  placeTopLeft(gunCdValue, PAD_X + 114, 94, 102, 18);
+  placeTopLeft(gunCdValue, PAD_X + 166, 94, 82, 18);
   gunCdValue.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
   panel.addControl(gunCdValue);
 
-  return { speedLabel, speedValue, gunCdLabel, gunCdValue };
+  return { speedLabel, speedValue, torpCdLabel, torpCdValue, gunCdLabel, gunCdValue };
 }
 
 export function createShipViewHud(): ShipViewHud {
@@ -192,11 +204,12 @@ export function createShipViewHud(): ShipViewHud {
 
   const { teamDot, nameText, stateBadge, stateText } = createHeader(panel);
   const { hpLabel, hpValue, hpFill } = createHpSection(panel);
-  const { speedLabel, speedValue, gunCdLabel, gunCdValue } = createStatsSection(panel);
+  const { speedLabel, speedValue, torpCdLabel, torpCdValue, gunCdLabel, gunCdValue } = createStatsSection(panel);
 
   const refreshLabels = () => {
     hpLabel.text = i18n.t("shipHud.panel.hp");
     speedLabel.text = i18n.t("shipHud.panel.speed");
+    torpCdLabel.text = i18n.t("shipHud.panel.torpCd");
     gunCdLabel.text = i18n.t("shipHud.panel.gunCd");
   };
   refreshLabels();
@@ -209,6 +222,8 @@ export function createShipViewHud(): ShipViewHud {
   let lastHpPct = -1;
   let lastHpColor = "";
   let lastSpeedText = "";
+  let lastTorpCdText = "";
+  let lastTorpCdColor = "";
   let lastGunCdText = "";
   let lastGunCdColor = "";
 
@@ -271,8 +286,21 @@ export function createShipViewHud(): ShipViewHud {
         speedValue.text = speedText;
       }
 
+      const torpCd = Math.max(0, ship.torpCD);
+      const torpReady = torpCd <= READY_EPSILON;
+      const torpCdText = torpReady ? i18n.t("shipHud.panel.ready") : `${torpCd.toFixed(1)}s`;
+      const torpCdColor = torpReady ? "#34d399" : "#fbbf24";
+      if (torpCdText !== lastTorpCdText) {
+        lastTorpCdText = torpCdText;
+        torpCdValue.text = torpCdText;
+      }
+      if (torpCdColor !== lastTorpCdColor) {
+        lastTorpCdColor = torpCdColor;
+        torpCdValue.color = torpCdColor;
+      }
+
       const gunCd = resolveMainGunCooldown(ship);
-      const ready = gunCd <= GUN_READY_EPSILON;
+      const ready = gunCd <= READY_EPSILON;
       const gunCdText = ready ? i18n.t("shipHud.panel.ready") : `${gunCd.toFixed(1)}s`;
       const gunCdColor = ready ? "#34d399" : "#fbbf24";
       if (gunCdText !== lastGunCdText) {

@@ -61,6 +61,9 @@
     "cameraMode": "镜头模式",
     "cameraOrtho": "正交镜头",
     "cameraAutoOverview": "自动俯视",
+    "autoTorpedo": "自动鱼雷",
+    "autoTorpedoTooltipOn": "关闭自动，手操鱼雷（Shift+T）",
+    "autoTorpedoTooltipOff": "开启自动发射鱼雷（Shift+T）",
     "selectionHint": "按 Esc 暂停并查看操作帮助",
     "winnerRed": "红方胜利",
     "winnerBlue": "蓝方胜利",
@@ -269,6 +272,7 @@
     "panel": {
       "hp": "血量",
       "speed": "航速",
+      "torpCd": "鱼雷冷却",
       "gunCd": "主炮冷却",
       "ready": "就绪"
     }
@@ -338,7 +342,7 @@
     "shortcuts": {
       "select": {
         "key": "左键点击",
-        "desc": "选择单艘舰船（单船视角下可切换跟随目标）"
+        "desc": "选择单艘舰船（单船视角下向鼠标位置开火）"
       },
       "multiSelect": {
         "key": "Shift + 左键",
@@ -350,7 +354,15 @@
       },
       "attack": {
         "key": "F",
-        "desc": "命令选中舰船向鼠标位置集火（2.5 秒冷却）"
+        "desc": "命令选中舰船向鼠标位置主炮集火（2.5 秒冷却）"
+      },
+      "torpedo": {
+        "key": "T",
+        "desc": "命令选中舰船向鼠标位置发射鱼雷"
+      },
+      "autoTorpedo": {
+        "key": "Shift + T",
+        "desc": "开启 / 关闭自动发射鱼雷（切换手操鱼雷）"
       },
       "selectTeam": {
         "key": "F2",
@@ -365,8 +377,12 @@
         "desc": "缩放镜头（单船视角下调节跟随距离）"
       },
       "tilt": {
-        "key": "中键拖拽",
-        "desc": "倾斜与旋转战场镜头"
+        "key": "中键拖拽 / 双击",
+        "desc": "倾斜与旋转战场镜头（双击复位）"
+      },
+      "rotate": {
+        "key": "Shift + A / D",
+        "desc": "向左 / 向右旋转镜头方向"
       },
       "shipCam": {
         "key": "E",
