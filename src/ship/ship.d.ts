@@ -194,8 +194,10 @@ export interface Ship extends ShipConfig {
   aimAngle: number;
   // 手动指定的射击点：炮管先转向该点，对准后才开火；null 表示没有手动指令
   aimOrder: SailOrder | null;
+  // E 模式鱼雷瞄准期间临时暂停本船自动发射鱼雷
+  manualTorpedoHold: boolean;
   // 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷
-  fireManualTorpedo(x: number, y: number): boolean;
+  fireManualTorpedo(x: number, y: number, salvo?: number, skipFriendlyCheck?: boolean): boolean;
 
   // 是否存活（hp>0）
   get alive(): boolean;

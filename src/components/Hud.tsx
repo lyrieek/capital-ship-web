@@ -19,6 +19,7 @@ import {
   subscribeAutoTorpedoEnabled,
   toggleAutoTorpedoEnabled,
 } from "../game/Game";
+import { getTorpedoAimShips, isTorpedoAiming, isTorpedoCancelHintPulsing } from "../game/torpedo-aim";
 import { acquireGuiLayer } from "../babylon/gui";
 import { createShipViewHud, type ShipViewHud } from "../ship/view-hud";
 import type { Ship } from "../ship/ship";
@@ -175,7 +176,7 @@ interface AutoTorpedoButtonHandle {
 
 function createAutoTorpedoButton(
   initialEnabled: boolean,
-  getLabel: () => string,
+  getLabel: (enabled: boolean) => string,
   getTooltip: (enabled: boolean) => string,
   onToggle: () => void,
 ): AutoTorpedoButtonHandle {
@@ -191,6 +192,7 @@ function createAutoTorpedoButton(
   button.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
   button.left = "22px";
   button.top = "14px";
+  button.hoverCursor = "pointer";
   button.isPointerBlocker = true;
 
   const row = new StackPanel("hudAutoTorpedoRow");
@@ -206,7 +208,7 @@ function createAutoTorpedoButton(
   const icon = buildTorpedoIcon("hudAutoTorpedo");
   row.addControl(icon.root);
 
-  const label = new TextBlock("hudAutoTorpedoLabel", getLabel());
+  const label = new TextBlock("hudAutoTorpedoLabel", getLabel(enabled));
   label.fontFamily = "system-ui, sans-serif";
   label.fontSize = 12;
   label.fontWeight = "500";
@@ -255,6 +257,7 @@ function createAutoTorpedoButton(
       label.color = "#8ea6bc";
       icon.setColor("#7d95aa");
     }
+    label.text = getLabel(enabled);
     tooltipText.text = getTooltip(enabled);
   };
 
@@ -282,7 +285,7 @@ function createAutoTorpedoButton(
       syncVisuals();
     },
     refreshText() {
-      label.text = getLabel();
+      label.text = getLabel(enabled);
       tooltipText.text = getTooltip(enabled);
     },
   };
@@ -608,13 +611,56 @@ export default function Hud({ scene, allow2x }: HudProps) {
     // 左上角自动鱼雷开关按钮 + 悬浮提示
     const autoTorpedoBtn = createAutoTorpedoButton(
       getAutoTorpedoEnabled(),
-      () => tRef.current("hud.autoTorpedo"),
+      (enabled) => tRef.current(enabled ? "hud.autoTorpedo" : "hud.manualTorpedo"),
       (enabled) => tRef.current(enabled ? "hud.autoTorpedoTooltipOn" : "hud.autoTorpedoTooltipOff"),
       () => toggleAutoTorpedoEnabled(),
     );
     root.addControl(autoTorpedoBtn.button);
     root.addControl(autoTorpedoBtn.tooltip);
     autoTorpedoRef.current = autoTorpedoBtn;
+
+    // 中间上方鱼雷瞄准提示（文字加大、左右内边距加宽，分段支持「右键取消」闪烁加粗动画）
+    const torpedoAimBanner = new Rectangle("hudTorpedoAimBanner");
+    torpedoAimBanner.adaptWidthToChildren = true;
+    torpedoAimBanner.height = "36px";
+    torpedoAimBanner.cornerRadius = 7;
+    torpedoAimBanner.thickness = 1;
+    torpedoAimBanner.color = "rgba(82, 224, 255, 0.42)";
+    torpedoAimBanner.background = "rgba(8, 22, 36, 0.86)";
+    torpedoAimBanner.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+    torpedoAimBanner.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+    torpedoAimBanner.top = "14px";
+    torpedoAimBanner.paddingLeft = "22px";
+    torpedoAimBanner.paddingRight = "22px";
+    torpedoAimBanner.isVisible = false;
+    torpedoAimBanner.isHitTestVisible = false;
+    torpedoAimBanner.isPointerBlocker = false;
+
+    const torpedoAimRow = new StackPanel("hudTorpedoAimRow");
+    torpedoAimRow.isVertical = false;
+    torpedoAimRow.adaptWidthToChildren = true;
+    torpedoAimRow.height = "36px";
+    torpedoAimRow.isHitTestVisible = false;
+    torpedoAimBanner.addControl(torpedoAimRow);
+
+    const makeAimSegment = (name: string) => {
+      const tb = new TextBlock(name, "");
+      tb.color = "#d4f4ff";
+      tb.fontFamily = "system-ui, sans-serif";
+      tb.fontSize = 14.5;
+      tb.fontWeight = "600";
+      tb.resizeToFit = true;
+      tb.height = "36px";
+      tb.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+      tb.isHitTestVisible = false;
+      torpedoAimRow.addControl(tb);
+      return tb;
+    };
+
+    const torpedoAimPrefix = makeAimSegment("hudTorpedoAimPrefix");
+    const torpedoAimCancel = makeAimSegment("hudTorpedoAimCancel");
+    const torpedoAimSuffix = makeAimSegment("hudTorpedoAimSuffix");
+    root.addControl(torpedoAimBanner);
 
     // 右上角帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
     const fpsBlock = makeTextBlock("hudFps", "#8ce0b0", "500", 12, "right", "top", -22, 12, "120px", 18);
@@ -695,6 +741,41 @@ export default function Hud({ scene, allow2x }: HudProps) {
         lastShipTarget = shipTarget;
         lastShipHudTick = now;
         shipViewHud.sync((shipTarget as Ship | null) ?? null);
+      }
+
+      const aimShips = isTorpedoAiming() ? getTorpedoAimShips() : [];
+      if (aimShips.length > 0) {
+        let readyCount = 0;
+        let minCd = Infinity;
+        for (const ship of aimShips) {
+          if (!ship.alive) continue;
+          const cd = Math.max(0, ship.torpCD);
+          if (cd <= 0.05) readyCount += 1;
+          else if (cd < minCd) minCd = cd;
+        }
+        const ready = readyCount > 0;
+        torpedoAimPrefix.text = tRef.current("hud.torpedoAimPrefix");
+        torpedoAimCancel.text = tRef.current("hud.torpedoAimCancel");
+        if (aimShips.length === 1) {
+          torpedoAimSuffix.text = ready
+            ? tRef.current("hud.torpedoAimSuffixReady")
+            : tRef.current("hud.torpedoAimSuffixCooldown", { time: minCd.toFixed(1) });
+        } else {
+          torpedoAimSuffix.text = ready
+            ? tRef.current("hud.torpedoAimSuffixMultiReady", { ready: readyCount, total: aimShips.length })
+            : tRef.current("hud.torpedoAimSuffixCooldown", { time: minCd.toFixed(1) });
+        }
+        const baseColor = ready ? "#6ee7b7" : "#fde68a";
+        const pulsing = isTorpedoCancelHintPulsing();
+        torpedoAimPrefix.color = baseColor;
+        torpedoAimSuffix.color = baseColor;
+        torpedoAimCancel.color = pulsing ? "#ffffff" : baseColor;
+        torpedoAimCancel.fontWeight = pulsing ? "900" : "600";
+        torpedoAimCancel.fontSize = pulsing ? 16.5 : 14.5;
+        torpedoAimBanner.color = ready ? "rgba(52, 211, 153, 0.55)" : "rgba(251, 191, 36, 0.45)";
+        if (!torpedoAimBanner.isVisible) torpedoAimBanner.isVisible = true;
+      } else if (torpedoAimBanner.isVisible) {
+        torpedoAimBanner.isVisible = false;
       }
 
       if (now - lastTick < 300) return;

@@ -5,6 +5,8 @@ import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultipli
 import { endPerfFrame, recordSimSample } from "../game/perf";
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
 import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
+import { cancelTorpedoAim, confirmTorpedoAim, enterTorpedoAim, isTorpedoAiming } from "../game/torpedo-aim";
+import type { Ship } from "../ship/ship";
 import { setTerrainField } from "../terrain";
 import {
   adjustCameraHeading,
@@ -140,6 +142,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function handleShipCameraToggle(event: KeyboardEvent, panKeys: Set<string>): void {
   if (getShipCameraTarget()) {
     event.preventDefault();
+    cancelTorpedoAim();
     setShipCameraTarget(null);
     setCameraViewMode("autoOverview");
     return;
@@ -218,7 +221,7 @@ function attachKeyboardControls(
         event.preventDefault();
         if (event.shiftKey) {
           toggleAutoTorpedoEnabled();
-        } else if (!getShipCameraTarget()) {
+        } else {
           onManualTorpedo();
         }
         return;
@@ -443,6 +446,7 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
         if (isUiBlocking()) return;
         if (event.key.toLowerCase() === "escape" && getShipCameraTarget()) {
           event.preventDefault();
+          cancelTorpedoAim();
           setShipCameraTarget(null);
           setCameraViewMode("autoOverview");
           return;
@@ -454,11 +458,21 @@ function BattleStage({ map, fleets, onRematch, onChangeMap }: BattleStageProps) 
       },
       () => {
         const game = getGameInstance();
-        const activeSelection = getShipSelection();
-        if (!game || !activeSelection || !nextScene) return;
+        if (!game || game.over || !nextScene) return;
         const aim = scenePointToWorld(nextScene, nextScene.pointerX, nextScene.pointerY) ?? mouseRef.current;
         mouseRef.current = aim;
-        game.fireTorpedoesAt(activeSelection.list, aim.x, aim.y);
+        if (isTorpedoAiming()) {
+          confirmTorpedoAim(aim.x, aim.y);
+          return;
+        }
+        const shipTarget = getShipCameraTarget() as Ship | null;
+        if (shipTarget) {
+          enterTorpedoAim([shipTarget], aim.x, aim.y);
+          return;
+        }
+        const activeSelection = getShipSelection();
+        if (!activeSelection) return;
+        enterTorpedoAim(activeSelection.list, aim.x, aim.y);
       },
     );
 

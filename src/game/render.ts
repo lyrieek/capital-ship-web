@@ -1,7 +1,7 @@
 // Babylon.js 渲染层：把 2D 海战状态同步到「正交俯视」场景
 // 相机固定在 -Z 方向俯视 XY 平面，世界单位与游戏像素坐标一一对应。
 // 舰船仍是独立 Mesh；炮弹已用 thin instance 合批，粒子用 SolidParticleSystem。
-import { Camera, type Engine, type FreeCamera, type Scene } from "@babylonjs/core";
+import { Camera, Color3, MeshBuilder, StandardMaterial, type Engine, type FreeCamera, type Mesh, type Scene } from "@babylonjs/core";
 import {
   createOceanSurface,
   createSkyDome,
@@ -11,7 +11,7 @@ import {
   type OceanSurface,
   type SkyDome,
 } from "../expanse";
-import { createWeaponRender, type WeaponRender } from "../weapons";
+import { createWeaponRender, getWeaponSpec, type WeaponRender } from "../weapons";
 import { createTerrainRender, getTerrainField, type TerrainRender } from "../terrain";
 import { attachPerfScene, detachPerfScene, recordRenderBreakdown, recordSceneStats } from "./perf";
 import type { GameState } from "./types";
@@ -21,6 +21,7 @@ import type { ViewportSize } from "./viewport";
 import { getCameraFocus, resetCameraFocus, setCameraFocus, updateCameraFocus } from "./camera-focus";
 import { bindPointerInput, ShipSelection } from "./selection";
 import { issueSelectionSail } from "./movement";
+import { cancelTorpedoAim, getTorpedoAimPoint, getTorpedoAimShips, isTorpedoAiming, syncTorpedoAim } from "./torpedo-aim";
 import type { RestrictAreaImpl } from "./RestrictAreaImpl";
 import {
   applyZoomToCamera,
@@ -75,6 +76,110 @@ let weaponRender: WeaponRender | null = null;
 let shipSelection: ShipSelection | null = null;
 // 场景级指针输入的解绑函数
 let unbindPointer: (() => void) | null = null;
+const torpedoAimBands: { band: Mesh; mat: StandardMaterial }[] = [];
+let lastCrosshairCursorActive = false;
+
+const TORP_GUIDE_WIDTH = 18;
+const TORP_GUIDE_HEIGHT = 4.5;
+const TORP_GUIDE_Z = -TORP_GUIDE_HEIGHT * 0.5 - 0.02;
+const TORP_GUIDE_STEP = 8;
+const TORP_READY_EPSILON = 0.05;
+
+function computeTorpedoGuideLength(startX: number, startY: number, angle: number, maxRange: number, radius: number): number {
+  const field = getTerrainField();
+  if (!field) return maxRange;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  for (let d = TORP_GUIDE_STEP; d <= maxRange; d += TORP_GUIDE_STEP) {
+    const px = startX + cos * d;
+    const py = startY + sin * d;
+    if (field.isBlockedCircle(px, py, radius)) {
+      let lo = Math.max(0, d - TORP_GUIDE_STEP);
+      let hi = d;
+      for (let k = 0; k < 4; k++) {
+        const mid = (lo + hi) * 0.5;
+        if (field.isBlockedCircle(startX + cos * mid, startY + sin * mid, radius)) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      return lo;
+    }
+  }
+  return maxRange;
+}
+
+function getOrCreateTorpedoGuideBand(targetScene: Scene, index: number): { band: Mesh; mat: StandardMaterial } {
+  if (index < torpedoAimBands.length) return torpedoAimBands[index];
+
+  const mat = new StandardMaterial(`torpedoAimGuideMat_${index}`, targetScene);
+  mat.disableLighting = false;
+  mat.backFaceCulling = false;
+  mat.specularColor = Color3.Black();
+
+  const band = MeshBuilder.CreateBox(`torpedoAimGuideBox_${index}`, { width: 1, height: 1, depth: 1 }, targetScene);
+  band.material = mat;
+  band.renderingGroupId = RG_SHIP;
+  band.alphaIndex = -10;
+  band.isPickable = false;
+  band.alwaysSelectAsActiveMesh = true;
+
+  const entry = { band, mat };
+  torpedoAimBands.push(entry);
+  return entry;
+}
+
+function updateTorpedoAimGuides(targetScene: Scene): void {
+  const aim = isTorpedoAiming() ? getTorpedoAimPoint() : null;
+  const ships = aim ? getTorpedoAimShips() : [];
+  const torpSpec = getWeaponSpec("torp");
+
+  let activeCount = 0;
+  if (aim) {
+    for (const ship of ships) {
+      if (!ship.alive) continue;
+      const dx = aim.x - ship.x;
+      const dy = aim.y - ship.y;
+      const dist = Math.hypot(dx, dy);
+      const angle = dist > 1 ? Math.atan2(dy, dx) : ship.angle;
+      const length = computeTorpedoGuideLength(ship.x, ship.y, angle, torpSpec.range, torpSpec.radius);
+      if (length <= 1) continue;
+
+      const { band, mat } = getOrCreateTorpedoGuideBand(targetScene, activeCount);
+      activeCount += 1;
+
+      const cd = Math.max(0, ship.torpCD);
+      let r = 0.22;
+      let g = 0.88;
+      let b = 0.48;
+      if (cd <= TORP_READY_EPSILON) {
+        mat.alpha = 0.34;
+      } else {
+        const progress = Math.max(0, Math.min(1, 1 - cd / torpSpec.cooldownMax));
+        // 冷却中：从灰白 (0.76, 0.79, 0.82) 随 CD 进度渐变为很浅的绿 (0.62, 0.90, 0.72)
+        r = 0.76 + (0.62 - 0.76) * progress;
+        g = 0.79 + (0.90 - 0.79) * progress;
+        b = 0.82 + (0.72 - 0.82) * progress;
+        mat.alpha = 0.24;
+      }
+      mat.emissiveColor.set(r * 0.55, g * 0.55, b * 0.55);
+      mat.diffuseColor.set(r * 0.65, g * 0.65, b * 0.65);
+
+      const midDist = length * 0.5;
+      const centerX = ship.x + Math.cos(angle) * midDist - W / 2;
+      const centerY = H / 2 - (ship.y + Math.sin(angle) * midDist);
+      band.position.set(centerX, centerY, TORP_GUIDE_Z);
+      band.rotation.z = -angle;
+      band.scaling.set(length, TORP_GUIDE_WIDTH, TORP_GUIDE_HEIGHT);
+      band.setEnabled(true);
+    }
+  }
+
+  for (let i = activeCount; i < torpedoAimBands.length; i++) {
+    torpedoAimBands[i].band.setEnabled(false);
+  }
+}
 
 export function getShipSelection(): ShipSelection | null {
   return shipSelection;
@@ -179,6 +284,12 @@ function syncShips(game: GameState) {
 
 export function disposeRender() {
   restrictError = null;
+  lastCrosshairCursorActive = false;
+  for (const { band, mat } of torpedoAimBands) {
+    band.dispose();
+    mat.dispose();
+  }
+  torpedoAimBands.length = 0;
   shipVisuals.clear();
   detachPerfScene();
   unbindPointer?.();
@@ -246,6 +357,7 @@ export function initRender(
       updateCameraViewMode(activeCamera, focus.x, focus.y);
     }
   } else {
+    cancelTorpedoAim();
     resetCameraFocus();
     resetCameraViewState();
   }
@@ -310,6 +422,19 @@ export function renderGame(game: GameState, dt = 1 / 60) {
       oceanSurface?.setViewHeight(getViewHeight());
     }
   }
+  const activeShipTarget = getShipCameraTarget() as Ship | null;
+  if (game.over) {
+    cancelTorpedoAim();
+  } else {
+    syncTorpedoAim(activeShipTarget ? [activeShipTarget] : (shipSelection?.list ?? []));
+  }
+  const cursorActive = Boolean((activeShipTarget && activeShipTarget.alive) || isTorpedoAiming());
+  if (cursorActive !== lastCrosshairCursorActive) {
+    lastCrosshairCursorActive = cursorActive;
+    scene.defaultCursor = cursorActive ? "crosshair" : "default";
+    scene.hoverCursor = cursorActive ? "crosshair" : "default";
+  }
+  updateTorpedoAimGuides(scene);
   // 大地图视口：跟随选中舰队或交战双方质心；minimap 跳转后短暂保持手动视角
   updateCameraFocus(scene, game.ships, shipSelection?.list ?? [], dt);
   // 镜头模式（正交 / 自动俯视 / 舰船视角）与轻微倾斜摆动；放在焦点更新之后

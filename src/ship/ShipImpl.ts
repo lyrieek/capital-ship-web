@@ -130,6 +130,7 @@ export class ShipImpl implements ShipMotionTarget {
   recoil: number;
   aimAngle: number;
   aimOrder: SailOrder | null;
+  manualTorpedoHold: boolean;
 
   // 规避行为（可按舰船类型替换）与本次规避的参数
   evasionBehavior: EvasionBehavior;
@@ -200,6 +201,7 @@ export class ShipImpl implements ShipMotionTarget {
     this.recoil = 0;
     this.aimAngle = this.baseAngle;
     this.aimOrder = null;
+    this.manualTorpedoHold = false;
 
     this.evasionBehavior = cfg.evasionBehavior ?? new DefaultEvasionBehavior();
     this.evasionSpeedFactor = 0.65;
@@ -580,11 +582,11 @@ export class ShipImpl implements ShipMotionTarget {
   }
 
   /** 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷。 */
-  fireManualTorpedo(x: number, y: number): boolean {
+  fireManualTorpedo(x: number, y: number, salvo?: number, skipFriendlyCheck = false): boolean {
     if (!this.alive || this.torpCD > 0) return false;
-    if (!this.isTorpedoPathClear(x, y)) return false;
+    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y)) return false;
     this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
-    this.startTorpedoVolley(x, y, this.rollTorpedoSalvo());
+    this.startTorpedoVolley(x, y, salvo ?? this.rollTorpedoSalvo(), skipFriendlyCheck);
     this.recoil = 1;
     return true;
   }
@@ -616,7 +618,7 @@ export class ShipImpl implements ShipMotionTarget {
         this.turretCDs[i] = GUN_RETRY_DELAY;
       }
     }
-    if (getAutoTorpedoEnabled() && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
+    if (getAutoTorpedoEnabled() && !this.manualTorpedoHold && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
       // 先规划齐射：目标横船时按本舰种的完整数量打，否则只打最低 3 枚；
       // 航线附近有友舰或会被岛礁挡住时直接放弃这一轮。
       const plan = planTorpedoVolley({
@@ -682,11 +684,11 @@ export class ShipImpl implements ShipMotionTarget {
    * 开始一轮鱼雷齐射：立刻打出第一发，其余按 salvoInterval 由舰船自己计时逐发发射。
    * 队列挂在舰船上，舰船沉没后 update 不再执行，剩余鱼雷自然取消。
    */
-  private startTorpedoVolley(x: number, y: number, salvo: number): void {
+  private startTorpedoVolley(x: number, y: number, salvo: number, skipFriendlyCheck = false): void {
     const game = getGameInstance();
     if (!game || salvo <= 0) return;
     // 手动指令也可能把鱼雷打到友舰身上：第一发同样先做安全校验
-    if (!this.isTorpedoPathClear(x, y)) return;
+    if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y)) return;
     game.fireTorpedoAt(this, x, y, 0);
     // 通知行动模式：鱼雷已经打出去，舰种可以据此进入「打了就跑」阶段
     this.actionMode.onTorpedoLaunched(this);

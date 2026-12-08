@@ -2,6 +2,7 @@
 import { Color3, KeyboardEventTypes, MeshBuilder, PointerEventTypes, StandardMaterial, type Mesh, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
 import { getShipCameraTarget } from "../babylon";
+import { cancelTorpedoAim, isTorpedoAiming, setTorpedoAimPoint, triggerTorpedoCancelHintPulse } from "./torpedo-aim";
 import { scenePointToWorld } from "./camera-focus";
 import { isUiBlocking } from "./ui-state";
 
@@ -179,6 +180,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
     // Modal / 遮罩打开时暂停场景输入
     if (isUiBlocking()) {
       if (info.type === PointerEventTypes.POINTERMOVE) {
+        scene.defaultCursor = "default";
         scene.hoverCursor = "default";
         selection.setHovered(null);
       }
@@ -187,11 +189,25 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
 
     if (info.type === PointerEventTypes.POINTERMOVE) {
       if (getShipCameraTarget()) {
+        scene.defaultCursor = "crosshair";
         scene.hoverCursor = "crosshair";
         selection.setHovered(null);
+        if (isTorpedoAiming()) {
+          const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+          if (point) setTorpedoAimPoint(point.x, point.y);
+        }
+        return;
+      }
+      if (isTorpedoAiming()) {
+        scene.defaultCursor = "crosshair";
+        scene.hoverCursor = "crosshair";
+        selection.setHovered(null);
+        const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+        if (point) setTorpedoAimPoint(point.x, point.y);
         return;
       }
       const ship = pickShip(scene);
+      scene.defaultCursor = "default";
       scene.hoverCursor = ship ? "pointer" : "default";
       selection.setHovered(ship);
       return;
@@ -199,6 +215,11 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
 
     if (info.type !== PointerEventTypes.POINTERDOWN) return;
     const event = info.event as PointerEvent;
+
+    if (event.button === 2 && isTorpedoAiming()) {
+      cancelTorpedoAim();
+      return;
+    }
 
     const currentShipTarget = getShipCameraTarget() as Ship | null;
     if (currentShipTarget) {
@@ -213,6 +234,10 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
     }
 
     if (event.button === 0) {
+      if (isTorpedoAiming()) {
+        triggerTorpedoCancelHintPulse();
+        return;
+      }
       const ship = pickShip(scene);
       if (ship) selection.select(ship, event.shiftKey);
       else selection.clear();
@@ -227,6 +252,7 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
 
   return () => {
     scene.onPointerObservable.remove(observer);
+    scene.defaultCursor = "default";
     scene.hoverCursor = "default";
     selection.setHovered(null);
   };
