@@ -132,6 +132,7 @@ export function endPerfFrame(frameMs: number, now: number): void {
   };
 
   (globalThis as Record<string, unknown>).gamePerf = snapshot;
+  // oxlint-disable-next-line no-console
   console.info(
     `[Perf] FPS=${snapshot.fps} | frame=${snapshot.frameMs}ms (sim=${snapshot.simMs}ms, sync=${snapshot.renderSyncMs}ms [ocean=${snapshot.oceanMs}, ships=${snapshot.shipsMs}, fx=${snapshot.weaponsFxMs}], bjs=${snapshot.bjsRenderMs}ms, gpu=${snapshot.gpuMs}ms, minimap=${snapshot.minimapMs}ms) | dc=${snapshot.drawCalls}, res=${snapshot.renderSize}, meshes=${snapshot.activeMeshes}, verts=${snapshot.totalVertices}`,
   );

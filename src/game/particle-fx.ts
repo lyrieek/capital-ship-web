@@ -120,6 +120,8 @@ interface ParticleMotion {
   gravity?: number;
   drag?: number;
   alpha?: number;
+  halfW?: number;
+  halfH?: number;
 }
 
 // 激活一个池内粒子：写入世界坐标状态，并换算到场景坐标
@@ -134,18 +136,48 @@ function activate(
   tint: Color4,
   motion: ParticleMotion = {},
 ): void {
-  const { gravity = 0, drag = DRAG, alpha = 1 } = motion;
+  const { gravity = 0, drag = DRAG, alpha = 1, halfW = W / 2, halfH = H / 2 } = motion;
   particle.props = { x, y, vx, vy, life, maxLife: life, size, gravity, drag, alpha } satisfies FxParticleProps;
   const color = ensureColor(particle);
   color.r = tint.r;
   color.g = tint.g;
   color.b = tint.b;
   color.a = alpha;
-  particle.position.x = x - W / 2;
-  particle.position.y = H / 2 - y;
+  particle.position.x = x - halfW;
+  particle.position.y = halfH - y;
   particle.position.z = 0;
   particle.scaling.setAll(size * 2);
   particle.isVisible = true;
+}
+
+function updatePhysicsParticle(particle: SolidParticle, dt: number, halfW: number, halfH: number): SolidParticle {
+  if (!particle.isVisible) return particle;
+
+  const props = particle.props as FxParticleProps | null;
+  if (!props) return particle;
+  // 先施加重力，再按各自阻尼衰减；爆炸 / 烟雾的 gravity 为 0，行为与旧版一致
+  props.vy += props.gravity * dt;
+  props.x += props.vx * dt;
+  props.y += props.vy * dt;
+  const damping = Math.max(0, 1 - props.drag * dt);
+  props.vx *= damping;
+  props.vy *= damping;
+  props.life -= dt;
+
+  if (props.life <= 0) {
+    particle.isVisible = false;
+    ensureColor(particle).a = 0;
+    particle.scaling.setAll(0);
+    return particle;
+  }
+
+  const ratio = Math.max(0, props.life / props.maxLife);
+  particle.position.x = props.x - halfW;
+  particle.position.y = halfH - props.y;
+  particle.position.z = 0;
+  particle.scaling.setAll(props.size * 2 * ratio);
+  ensureColor(particle).a = props.alpha * ratio;
+  return particle;
 }
 
 function createFxMaterial(scene: Scene): ShaderMaterial {
@@ -165,7 +197,12 @@ function createFxMaterial(scene: Scene): ShaderMaterial {
 }
 
 // 炮口开火：沿炮口方向喷出轻微火焰闪光与淡白硝烟
-function createMuzzleSpawner(acquire: () => SolidParticle | null, tintOf: (hex: string) => Color4): (event: FxEvent) => void {
+function createMuzzleSpawner(
+  acquire: () => SolidParticle | null,
+  tintOf: (hex: string) => Color4,
+  halfW: number,
+  halfH: number,
+): (event: FxEvent) => void {
   return (event: FxEvent): void => {
     const baseAngle = event.angle ?? 0;
     // 1) 轻微火焰闪光：沿炮口方向短促喷射
@@ -184,7 +221,7 @@ function createMuzzleSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         0.11 + Math.random() * 0.08,
         2.5 + Math.random() * 2.2,
         tintOf(color),
-        { drag: 6.5, alpha: 0.92 },
+        { drag: 6.5, alpha: 0.92, halfW, halfH },
       );
     }
 
@@ -204,14 +241,19 @@ function createMuzzleSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         0.42 + Math.random() * 0.3,
         4.5 + Math.random() * 3.5,
         tintOf(color),
-        { drag: 2.2, alpha: 0.45 },
+        { drag: 2.2, alpha: 0.45, halfW, halfH },
       );
     }
   };
 }
 
 // 分层爆炸：中心闪光 + 烈焰火球 + 飞溅火花 + 淡出烟团
-function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (hex: string) => Color4): (event: FxEvent) => void {
+function createExplosionSpawner(
+  acquire: () => SolidParticle | null,
+  tintOf: (hex: string) => Color4,
+  halfW: number,
+  halfH: number,
+): (event: FxEvent) => void {
   return (event: FxEvent): void => {
     const scale = Math.max(0.6, Math.min(2, event.count));
     // 1) 中心闪光
@@ -230,7 +272,7 @@ function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (he
         0.12 + Math.random() * 0.08,
         (6.5 + Math.random() * 3.5) * scale,
         tintOf(color),
-        { drag: 5.0, alpha: 0.98 },
+        { drag: 5.0, alpha: 0.98, halfW, halfH },
       );
     }
 
@@ -250,7 +292,7 @@ function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (he
         0.24 + Math.random() * 0.18,
         (4.0 + Math.random() * 3.0) * scale,
         tintOf(color),
-        { drag: 3.2, alpha: 0.92 },
+        { drag: 3.2, alpha: 0.92, halfW, halfH },
       );
     }
 
@@ -270,7 +312,7 @@ function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (he
         0.22 + Math.random() * 0.18,
         (1.6 + Math.random() * 1.4) * scale,
         tintOf(color),
-        { gravity: 160, drag: 1.8, alpha: 0.95 },
+        { gravity: 160, drag: 1.8, alpha: 0.95, halfW, halfH },
       );
     }
 
@@ -290,7 +332,7 @@ function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (he
         0.55 + Math.random() * 0.35,
         (6.0 + Math.random() * 4.5) * scale,
         tintOf(color),
-        { drag: 1.8, alpha: 0.65 },
+        { drag: 1.8, alpha: 0.65, halfW, halfH },
       );
     }
   };
@@ -298,7 +340,12 @@ function createExplosionSpawner(acquire: () => SolidParticle | null, tintOf: (he
 
 // 落海水花：中间一束水柱 + 外围飞沫 + 贴水面的扩散涟漪，
 // 与陆地爆炸的径向迸发区分开。
-function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: string) => Color4): (event: FxEvent) => void {
+function createSplashSpawner(
+  acquire: () => SolidParticle | null,
+  tintOf: (hex: string) => Color4,
+  halfW: number,
+  halfH: number,
+): (event: FxEvent) => void {
   return (event: FxEvent): void => {
     // 1) 中央水柱：少量较大的水团垂直向上喷起，再由重力拉回
     for (let i = 0; i < 4; i++) {
@@ -313,7 +360,7 @@ function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         Math.random() * 0.4 + 0.6,
         Math.random() * 2.5 + 4.0,
         tintOf(event.color),
-        { gravity: 520, drag: 0.6 },
+        { gravity: 520, drag: 0.6, halfW, halfH },
       );
     }
 
@@ -333,7 +380,7 @@ function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         Math.random() * 0.48 + 0.45,
         Math.random() * 2.2 + 1.8,
         tintOf(color),
-        { gravity: 480, drag: 0.9 },
+        { gravity: 480, drag: 0.9, halfW, halfH },
       );
     }
 
@@ -353,9 +400,88 @@ function createSplashSpawner(acquire: () => SolidParticle | null, tintOf: (hex: 
         Math.random() * 0.2 + 0.45,
         2.4,
         tintOf("#9fdcff"),
-        { drag: 3.2, alpha: 0.45 },
+        { drag: 3.2, alpha: 0.45, halfW, halfH },
       );
     }
+  };
+}
+
+interface SplashFx {
+  spawn(event: FxEvent): void;
+  setParticles(): void;
+  clear(): void;
+  dispose(): void;
+}
+
+// 落海水花独立粒子池：与舰船同渲染分组（RG_SHIP=1）、z=0、alphaIndex=0，
+// 压在海面之上但接受舰船与岛屿的深度遮挡，避免水花浮在舰船甲板之上。
+function createSplashFx(
+  scene: Scene,
+  material: ShaderMaterial,
+  surfaceRenderingGroupId: number,
+  getDt: () => number,
+  halfW: number,
+  halfH: number,
+  tintOf: (hex: string) => Color4,
+): SplashFx {
+  const SPLASH_CAPACITY = 1024;
+
+  const splashModel = MeshBuilder.CreatePlane("splashModel", { size: 1 }, scene);
+  const splashSps = new SolidParticleSystem("splashFx", scene, { updatable: true });
+  splashSps.addShape(splashModel, SPLASH_CAPACITY);
+  splashModel.dispose();
+
+  let splashCursor = 0;
+  const acquire = (): SolidParticle | null => {
+    const particles = splashSps.particles;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[(splashCursor + i) % particles.length];
+      if (!p.isVisible) {
+        splashCursor = (splashCursor + i + 1) % particles.length;
+        return p;
+      }
+    }
+    return null;
+  };
+
+  const spawn = createSplashSpawner(acquire, tintOf, halfW, halfH);
+
+  splashSps.initParticles = () => {
+    for (const particle of splashSps.particles) {
+      particle.props = { x: 0, y: 0, vx: 0, vy: 0, life: 0, maxLife: 1, size: 1, gravity: 0, drag: DRAG, alpha: 1 } satisfies FxParticleProps;
+      particle.color = new Color4(0, 0, 0, 0);
+      particle.scaling.setAll(0);
+      particle.isVisible = false;
+    }
+  };
+
+  splashSps.updateParticle = (particle) => updatePhysicsParticle(particle, getDt(), halfW, halfH);
+
+  const splashMesh = splashSps.buildMesh();
+  splashMesh.material = material;
+  splashMesh.renderingGroupId = surfaceRenderingGroupId;
+  splashMesh.isPickable = false;
+  splashMesh.alphaIndex = 0;
+  splashMesh.hasVertexAlpha = true;
+  splashMesh.alwaysSelectAsActiveMesh = true;
+
+  splashSps.initParticles();
+  splashSps.setParticles();
+
+  return {
+    spawn,
+    setParticles: () => splashSps.setParticles(),
+    clear() {
+      for (const particle of splashSps.particles) {
+        particle.isVisible = false;
+        ensureColor(particle).a = 0;
+        particle.scaling.setAll(0);
+      }
+      splashSps.setParticles();
+    },
+    dispose() {
+      splashMesh.dispose();
+    },
   };
 }
 
@@ -372,11 +498,18 @@ interface WakeFx {
   dispose(): void;
 }
 
-// 渲染分组取 renderingGroupId - 1，即与舰船同组（RG_SHIP=1）、alphaIndex=0：
+// 渲染分组与舰船同组（RG_SHIP=1）、alphaIndex=0：
 // 压在海面之上、排在舰体之前，船不被尾流遮挡；共用主粒子 ShaderMaterial，
 // needAlphaBlending=true、disableDepthWrite=true、backFaceCulling=false，
 // 与海面融合、不写深度、不遮挡其他物体。
-function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: number, getDt: () => number, halfW: number, halfH: number): WakeFx {
+function createWakeFx(
+  scene: Scene,
+  material: ShaderMaterial,
+  surfaceRenderingGroupId: number,
+  getDt: () => number,
+  halfW: number,
+  halfH: number,
+): WakeFx {
   // 粒子池容量：独立于爆炸/水花。提高到 768 避免多船混战时新发射的船尾粒子被挤掉
   const WAKE_CAPACITY = 768;
   // 单粒子生命范围（秒）：收窄随机区间，保证更早发射的尾端粒子先消失、晚发射的船尾粒子后消失，
@@ -405,7 +538,7 @@ function createWakeFx(scene: Scene, material: ShaderMaterial, renderingGroupId: 
 
   const wakeMesh = wakeSps.buildMesh();
   wakeMesh.material = material;
-  wakeMesh.renderingGroupId = renderingGroupId - 1;
+  wakeMesh.renderingGroupId = surfaceRenderingGroupId;
   wakeMesh.isPickable = false;
   wakeMesh.alphaIndex = 0;
   wakeMesh.hasVertexAlpha = true;
@@ -537,8 +670,8 @@ interface RippleFx {
   dispose(): void;
 }
 
-/** 落水同心扩散波纹（thin instances 合批，主游戏与武器调试页共用） */
-function createRippleFx(scene: Scene, renderingGroupId: number, halfW: number, halfH: number): RippleFx {
+/** 落水同心扩散波纹（thin instances 合批，与舰船同组，位于水面不被船遮挡误盖） */
+function createRippleFx(scene: Scene, surfaceRenderingGroupId: number, halfW: number, halfH: number): RippleFx {
   const RIPPLE_CAPACITY = 96;
   const RIPPLE_LIFE = 1.4;
   const RIPPLE_BASE_SIZE = 28;
@@ -578,7 +711,7 @@ function createRippleFx(scene: Scene, renderingGroupId: number, halfW: number, h
 
   const mesh = MeshBuilder.CreatePlane("splashRippleMesh", { size: 1 }, scene);
   mesh.material = material;
-  mesh.renderingGroupId = renderingGroupId;
+  mesh.renderingGroupId = surfaceRenderingGroupId;
   mesh.alphaIndex = 0;
   mesh.isPickable = false;
   mesh.alwaysSelectAsActiveMesh = true;
@@ -663,8 +796,8 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
 
   // updateParticle 只收 particle，dt 通过闭包由 sync() 写入（与 gameSpeed 同一份时间）
   let dt = 0;
-  const wake = createWakeFx(scene, material, renderingGroupId, () => dt, halfW, halfH);
-  const ripples = createRippleFx(scene, renderingGroupId, halfW, halfH);
+  // 水面特效（尾流 / 落海水花 / 落水波纹）与舰船同组，压在海面之上并受舰船与岛屿深度遮挡
+  const surfaceRenderingGroupId = Math.max(0, renderingGroupId - 1);
   let cursor = 0;
   const colorCache = new Map<string, Color4>();
 
@@ -675,6 +808,10 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
     colorCache.set(hex, tint);
     return tint;
   };
+
+  const wake = createWakeFx(scene, material, surfaceRenderingGroupId, () => dt, halfW, halfH);
+  const splash = createSplashFx(scene, material, surfaceRenderingGroupId, () => dt, halfW, halfH, tintOf);
+  const ripples = createRippleFx(scene, surfaceRenderingGroupId, halfW, halfH);
 
   const acquire = (): SolidParticle | null => {
     const particles = sps.particles;
@@ -696,7 +833,10 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
       const angle = Math.random() * TAU;
       const speed = Math.random() * 190 + 30;
       const life = Math.random() * 0.55 + 0.25;
-      activate(particle, event.x, event.y, Math.cos(angle) * speed, Math.sin(angle) * speed, life, Math.random() * 3 + 1.5, tint);
+      activate(particle, event.x, event.y, Math.cos(angle) * speed, Math.sin(angle) * speed, life, Math.random() * 3 + 1.5, tint, {
+        halfW,
+        halfH,
+      });
     }
   };
 
@@ -715,6 +855,7 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
         life,
         Math.random() * 5 + 7,
         tintOf(color),
+        { halfW, halfH },
       );
     }
   };
@@ -734,7 +875,7 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
         life,
         Math.random() * 6 + 9,
         tintOf(color),
-        { drag: 1.8, alpha: 0.92 },
+        { drag: 1.8, alpha: 0.92, halfW, halfH },
       );
     }
   };
@@ -754,14 +895,13 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
         life,
         Math.random() * 3.5 + 3.5,
         tintOf(color),
-        { drag: 2.0, alpha: 0.95 },
+        { drag: 2.0, alpha: 0.95, halfW, halfH },
       );
     }
   };
 
-  const spawnSplash = createSplashSpawner(acquire, tintOf);
-  const spawnMuzzle = createMuzzleSpawner(acquire, tintOf);
-  const spawnExplosion = createExplosionSpawner(acquire, tintOf);
+  const spawnMuzzle = createMuzzleSpawner(acquire, tintOf, halfW, halfH);
+  const spawnExplosion = createExplosionSpawner(acquire, tintOf, halfW, halfH);
 
   sps.initParticles = () => {
     for (const particle of sps.particles) {
@@ -772,35 +912,7 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
     }
   };
 
-  sps.updateParticle = (particle) => {
-    if (!particle.isVisible) return particle;
-
-    const props = particle.props as FxParticleProps | null;
-    if (!props) return particle;
-    // 先施加重力，再按各自阻尼衰减；爆炸 / 烟雾的 gravity 为 0，行为与旧版一致
-    props.vy += props.gravity * dt;
-    props.x += props.vx * dt;
-    props.y += props.vy * dt;
-    const damping = Math.max(0, 1 - props.drag * dt);
-    props.vx *= damping;
-    props.vy *= damping;
-    props.life -= dt;
-
-    if (props.life <= 0) {
-      particle.isVisible = false;
-      ensureColor(particle).a = 0;
-      particle.scaling.setAll(0);
-      return particle;
-    }
-
-    const ratio = Math.max(0, props.life / props.maxLife);
-    particle.position.x = props.x - halfW;
-    particle.position.y = halfH - props.y;
-    particle.position.z = 0;
-    particle.scaling.setAll(props.size * 2 * ratio);
-    ensureColor(particle).a = props.alpha * ratio;
-    return particle;
-  };
+  sps.updateParticle = (particle) => updatePhysicsParticle(particle, dt, halfW, halfH);
 
   const mesh = sps.buildMesh();
   mesh.material = material;
@@ -826,7 +938,7 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
         else if (event.kind === "explosion") spawnExplosion(event);
         else if (event.kind === "muzzle") spawnMuzzle(event);
         else if (event.kind === "splash") {
-          spawnSplash(event);
+          splash.spawn(event);
           ripples.spawn(event.x, event.y);
         } else if (event.kind === "wake") wake.spawnWake(event);
         else if (event.kind === "darkSmoke") spawnDarkSmoke(event);
@@ -835,6 +947,7 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
       }
       sps.setParticles();
       wake.setParticles();
+      splash.setParticles();
       ripples.sync(frameDt);
     },
     clear() {
@@ -845,12 +958,14 @@ export function createParticleFx(scene: Scene, renderingGroupId: number, options
         particle.scaling.setAll(0);
       }
       wake.clear();
+      splash.clear();
       ripples.clear();
       sps.setParticles();
     },
     dispose() {
       mesh.dispose();
       wake.dispose();
+      splash.dispose();
       ripples.dispose();
       material.dispose();
       colorCache.clear();

@@ -14,10 +14,9 @@ import { createShip } from "../ship/create-ship";
 import { getTerrainField } from "../terrain";
 import { MAP_TEAM_COLORS, type MapPoint, type MapZone } from "../map/types";
 import { RestrictArea } from "../map/RestrictArea";
+import { RG_SHIP } from "../ship/render-visual";
 import type { Ship, ShipConfig } from "../ship/ship";
 
-// 限制区虚线框与 HUD 同组
-const RG_HUD = 2;
 // 自动摆船最多尝试多少次随机点；超出仍未找到空位就报错
 const SPAWN_TRIES = 24;
 // 摆船净空：约等于半舰长（100 / 2）+ 余量，避免船头插进沙滩
@@ -154,8 +153,12 @@ export class RestrictAreaImpl extends RestrictArea {
 
     const line = new LinesMesh(`restrictArea_${this.id}`, scene);
     data.applyToMesh(line, true);
-    line.renderingGroupId = RG_HUD;
+    // 与舰船同组并位于水面（z=0、alphaIndex=0），避免虚线压在舰体和岛屿之上；
+    // 顶点初始全零且每帧原地更新，需关闭视锥裁剪避免原点出屏时整框消失。
+    line.renderingGroupId = RG_SHIP;
+    line.alphaIndex = 0;
     line.isPickable = false;
+    line.alwaysSelectAsActiveMesh = true;
     // LinesMesh 自带 color / alpha，不必再挂 StandardMaterial
     line.color = Color3.FromHexString(MAP_TEAM_COLORS[this.team]);
     line.alpha = LINE_ALPHA;

@@ -10,6 +10,8 @@ const HUD_WIDTH = 104;
 const HUD_HEIGHT = 35;
 const BAR_WIDTH = 84;
 const BAR_HEIGHT = 5;
+const BUBBLE_HEIGHT = 18;
+const BUBBLE_ANCHOR_WIDTH = 160;
 const FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 
 type ShipDisplayState = "dodge" | ActionDisplayState;
@@ -89,9 +91,9 @@ interface HudControls {
   nameLabel: TextBlock;
   ghost: Rectangle;
   fill: Rectangle;
+  stateAnchor: Rectangle;
   stateBubble: Rectangle;
   stateText: TextBlock;
-  stateTail: Rectangle;
 }
 
 export function hpColor(ratio: number): string {
@@ -170,39 +172,38 @@ function createBar(ship: Ship): { bar: Rectangle; ghost: Rectangle; fill: Rectan
   return { bar, ghost, fill };
 }
 
-function createStateBubble(ship: Ship): { bubble: Rectangle; text: TextBlock; tail: Rectangle } {
+function estimateNameHalfWidth(name: string): number {
+  let width = 0;
+  for (const ch of name) {
+    width += (ch.codePointAt(0) ?? 0) > 127 ? 13 : 7.5;
+  }
+  return width / 2;
+}
+
+function createStateBubble(ship: Ship): { anchor: Rectangle; bubble: Rectangle; text: TextBlock } {
+  // 外层透明锚点：固定宽度并 linkWithMesh，气泡在其内部左对齐；
+  // 这样状态文本在 2 字 / 3 字 / 英文之间切换变宽时，气泡左边缘保持不动、只向右伸展，不会压住左侧舰船名。
+  const anchor = new Rectangle(`shipStateBubbleAnchor_${ship.name}`);
+  anchor.width = `${BUBBLE_ANCHOR_WIDTH}px`;
+  anchor.height = `${BUBBLE_HEIGHT}px`;
+  anchor.thickness = 0;
+  anchor.isVisible = false;
+  anchor.isHitTestVisible = false;
+  anchor.clipChildren = false;
+
   const bubble = new Rectangle(`shipStateBubble_${ship.name}`);
-  // 宽度交给子文字测量（adaptWidthToChildren），气泡只包住状态文字，
-  // 不再固定 100px 把气泡拉得和血条面板一样宽。
-  bubble.width = "1px";
-  bubble.height = "20px";
+  // 宽度交给子文字测量（adaptWidthToChildren），左右留白设在子文字上才能真正撑开气泡背景；
+  // 若设在 bubble 上，Babylon GUI 会将其当作外边距扣减，导致文字贴边甚至被圆角裁切。
+  bubble.height = `${BUBBLE_HEIGHT}px`;
   bubble.adaptWidthToChildren = true;
-  bubble.cornerRadius = 9;
+  bubble.cornerRadius = BUBBLE_HEIGHT / 2;
   bubble.thickness = 0;
   bubble.background = "rgba(255,255,255,0.14)";
   bubble.alpha = 0;
-  bubble.isVisible = false;
   bubble.isHitTestVisible = false;
-  bubble.paddingLeft = "7px";
-  bubble.paddingRight = "7px";
-  bubble.paddingTop = "1px";
-  bubble.paddingBottom = "1px";
-  bubble.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
-  bubble.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
-  bubble.top = "-6px";
-
-  const tail = new Rectangle(`shipStateBubbleTail_${ship.name}`);
-  tail.width = "10px";
-  tail.height = "10px";
-  tail.cornerRadius = 1;
-  tail.thickness = 0;
-  tail.background = "rgba(255,255,255,0.14)";
-  tail.rotation = Math.PI / 4;
-  tail.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
-  tail.verticalAlignment = Control.VERTICAL_ALIGNMENT_BOTTOM;
-  tail.top = "-5px";
-  tail.isVisible = false;
-  bubble.addControl(tail);
+  bubble.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+  bubble.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  anchor.addControl(bubble);
 
   const text = new TextBlock(`shipStateText_${ship.name}`, "");
   text.fontFamily = FONT_FAMILY;
@@ -211,14 +212,18 @@ function createStateBubble(ship: Ship): { bubble: Rectangle; text: TextBlock; ta
   text.color = "#f2f8ff";
   text.outlineWidth = 1;
   text.outlineColor = "rgba(3,10,18,0.55)";
-  // 不换行：resizeToFit 才能量出准确的文字宽度，气泡再由 adaptWidthToChildren 收紧
+  text.paddingLeft = "7px";
+  text.paddingRight = "7px";
+  // 不换行：resizeToFit 才能量出准确的文字宽度，气泡再由 adaptWidthToChildren 按文字+留白自动撑开
   text.textWrapping = false;
   text.resizeToFit = true;
   text.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
   text.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  text.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  text.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
   bubble.addControl(text);
 
-  return { bubble, text, tail };
+  return { anchor, bubble, text };
 }
 
 function createHudControls(ship: Ship): HudControls {
@@ -230,9 +235,9 @@ function createHudControls(ship: Ship): HudControls {
   const { bar, ghost, fill } = createBar(ship);
   panel.addControl(bar);
 
-  const { bubble: stateBubble, text: stateText, tail: stateTail } = createStateBubble(ship);
-  // stateBubble 不作为 panel 子控件，改为独立 linkWithMesh，避免和面板顶部的 nameLabel 重叠
-  return { panel, nameLabel, ghost, fill, stateBubble, stateText, stateTail };
+  const { anchor: stateAnchor, bubble: stateBubble, text: stateText } = createStateBubble(ship);
+  // stateAnchor 不作为 panel 子控件，改为独立 linkWithMesh，避免和面板顶部的 nameLabel 重叠
+  return { panel, nameLabel, ghost, fill, stateAnchor, stateBubble, stateText };
 }
 
 // oxlint-disable-next-line max-lines-per-function
@@ -250,7 +255,7 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
   i18n.on("languageChanged", refreshAll);
 
   const create = (ship: Ship, mesh: Mesh, shipSize: number): ShipHud => {
-    const { panel, nameLabel, ghost, fill, stateBubble, stateText, stateTail } = createHudControls(ship);
+    const { panel, nameLabel, ghost, fill, stateAnchor, stateBubble, stateText } = createHudControls(ship);
 
     panel.zIndex = layer.zIndex;
     panel.scaleX = shipSize;
@@ -259,14 +264,13 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
     panel.linkWithMesh(mesh);
     panel.linkOffsetYInPixels = -(ship.wid / 2 + 26) * shipSize;
 
-    stateBubble.zIndex = layer.zIndex;
-    stateBubble.scaleX = shipSize;
-    stateBubble.scaleY = shipSize;
-    root.addControl(stateBubble);
-    stateBubble.linkWithMesh(mesh);
-    // 定位到舰船投影右上方，与面板（舰船名+血条）分开，不重叠
-    stateBubble.linkOffsetXInPixels = (ship.wid / 2 + 12) * shipSize;
-    stateBubble.linkOffsetYInPixels = -(ship.wid / 2 + 34) * shipSize;
+    stateAnchor.zIndex = layer.zIndex;
+    stateAnchor.scaleX = shipSize;
+    stateAnchor.scaleY = shipSize;
+    root.addControl(stateAnchor);
+    stateAnchor.linkWithMesh(mesh);
+    // 定位到舰船名右侧并与其垂直居中对齐，随舰船名长度留出间距，避免重叠
+    stateAnchor.linkOffsetYInPixels = -(ship.wid / 2 + 36) * shipSize;
 
     const displayName = () => {
       const key = ship.nameKey;
@@ -278,18 +282,20 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
     let lastState: ShipDisplayState | null = resolveDisplayState(ship);
 
     const refreshLabels = () => {
-      nameLabel.text = displayName();
+      const name = displayName();
+      nameLabel.text = name;
+      const anchorLeft = Math.max(ship.wid / 2 + 6, estimateNameHalfWidth(name) + 6);
+      stateAnchor.linkOffsetXInPixels = (anchorLeft + BUBBLE_ANCHOR_WIDTH / 2) * shipSize;
+
       const state = lastState;
       if (state === null) {
         stateText.text = "";
-        stateBubble.isVisible = false;
-        stateTail.isVisible = false;
+        stateAnchor.isVisible = false;
         return;
       }
       stateText.text = i18n.t(STATE_KEYS[state]);
       stateText.color = STATE_COLORS[state];
-      stateBubble.isVisible = true;
-      stateTail.isVisible = true;
+      stateAnchor.isVisible = true;
     };
 
     let stateShowTimer = 0;
@@ -314,8 +320,7 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
     const setVisible = (visible: boolean) => {
       panel.isVisible = visible;
       if (!visible) {
-        stateBubble.isVisible = false;
-        stateTail.isVisible = false;
+        stateAnchor.isVisible = false;
       }
     };
 
@@ -340,20 +345,16 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
       }
 
       if (nextState === null) {
-        stateBubble.isVisible = false;
-        stateTail.isVisible = false;
+        stateAnchor.isVisible = false;
         stateBubble.alpha = 0;
         stateText.alpha = 0;
-        stateTail.alpha = 0;
       } else if (pinStateBubble) {
         // 单选或悬停时持续显示；取消选中/离开悬停后再开始 3 秒计时并淡出
         stateShowTimer = 0;
         stateFading = false;
-        stateBubble.isVisible = true;
-        stateTail.isVisible = true;
+        stateAnchor.isVisible = true;
         stateBubble.alpha = BUBBLE_ALPHA;
         stateText.alpha = BUBBLE_ALPHA;
-        stateTail.alpha = BUBBLE_ALPHA;
       } else {
         stateShowTimer += dt;
 
@@ -366,18 +367,14 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
           const newAlpha = Math.max(0, BUBBLE_ALPHA * (1 - fadeProgress));
           stateBubble.alpha = newAlpha;
           stateText.alpha = newAlpha;
-          stateTail.alpha = newAlpha;
 
           if (newAlpha <= 0) {
-            stateBubble.isVisible = false;
-            stateTail.isVisible = false;
+            stateAnchor.isVisible = false;
           }
         } else {
-          stateBubble.isVisible = true;
-          stateTail.isVisible = true;
+          stateAnchor.isVisible = true;
           stateBubble.alpha = BUBBLE_ALPHA;
           stateText.alpha = BUBBLE_ALPHA;
-          stateTail.alpha = BUBBLE_ALPHA;
         }
       }
 
@@ -400,8 +397,7 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
       }
 
       if (!current.alive) {
-        stateBubble.isVisible = false;
-        stateTail.isVisible = false;
+        stateAnchor.isVisible = false;
       }
 
       panel.isVisible = current.alive;
@@ -415,7 +411,7 @@ export function createShipHudLayer(scene: Scene, designWidth: number): ShipHudLa
         const index = huds.indexOf(impl);
         if (index !== -1) huds.splice(index, 1);
         panel.dispose();
-        stateBubble.dispose();
+        stateAnchor.dispose();
       },
     };
     huds.push(impl);

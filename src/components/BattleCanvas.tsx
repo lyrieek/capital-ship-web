@@ -368,6 +368,7 @@ function BattleStage({ map, fleets, enablePorts, onRematch, onChangeMap }: Battl
   }, [map, fleets, enablePorts]);
 
   // 渲染生命周期：首次拿到合法视口时创建 Babylon 场景；切换 MSAA 时只重建画布上下文并保留相机与对局。
+  // oxlint-disable-next-line max-lines-per-function
   useEffect(() => {
     if (!ready) return;
     const canvas = canvasRef.current;

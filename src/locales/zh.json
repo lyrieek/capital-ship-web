@@ -272,15 +272,15 @@
       "blueFf": "蓝-护卫舰"
     },
     "state": {
-      "dodge": "规避",
+      "dodge": "避鱼雷",
       "retreat": "脱离",
-      "wait": "装填",
+      "wait": "装鱼雷",
       "hold": "观望",
       "engage": "侧击",
       "approach": "接敌",
       "loop": "绕回",
       "search": "索敌",
-      "shore": "对岸",
+      "shore": "攻港口",
       "manual": "手动航行"
     },
     "panel": {

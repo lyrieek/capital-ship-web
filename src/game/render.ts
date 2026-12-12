@@ -46,7 +46,7 @@ import { createPortBuildVisual, type PortBuildVisual } from "./port-build-visual
 import type { Port } from "./port";
 
 // 渲染分组（Babylon 最多 4 组 0..3），组间自动清深度，按组顺序层叠：
-// 0 = 海面；1 = 地物 + 舰船/选中圈/炮塔（组内 alphaIndex 排序）；2 = 弹药/粒子/导航线。
+// 0 = 海面；1 = 地物 + 舰船/选中圈/炮塔/弹药/水面特效/导航线/限制区；2 = 空中粒子（爆炸/烟雾/炮口焰）。
 // 世界 Z 只表示真实 3D 高度（地形）和必要的共面深度偏移，不再当图层序号。
 const RG_WATER = 0;
 const RG_FX = 2;
@@ -450,8 +450,7 @@ export function initRender(
     scene,
     worldWidth: W,
     worldHeight: H,
-    renderingGroupId: RG_FX,
-    cannonRenderingGroupId: RG_SHIP,
+    renderingGroupId: RG_SHIP,
   });
   particleFx = createParticleFx(scene, RG_FX);
   attachPerfScene(scene);

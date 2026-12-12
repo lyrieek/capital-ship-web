@@ -321,6 +321,7 @@ function createFpsBlock(scene: Scene, root: Control & { addControl(control: Cont
   };
 }
 
+// oxlint-disable-next-line max-statements max-lines-per-function
 export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, callbacks: WeaponsGuiCallbacks): WeaponsGuiHandle {
   const { t } = callbacks;
   const layer = acquireGuiLayer(scene, "hud");

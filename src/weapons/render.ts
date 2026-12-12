@@ -133,8 +133,9 @@ function createTorpedoWakeLayer(context: RenderContext): TorpedoWakeLayer {
   const material = createSpriteMaterial("torpedoWakeMaterial", texture, context.scene);
   const mesh = MeshBuilder.CreatePlane("torpedoWakeBatch", { width: 1, height: 1 }, context.scene);
   mesh.material = material;
-  // 与船尾迹同层：压在海面之上、舰体与鱼雷弹体之下，不遮挡舰船
-  mesh.renderingGroupId = Math.max(0, context.renderingGroupId - 1);
+  // 与船尾迹同层：与舰船/鱼雷同组（RG_SHIP），alphaIndex=0 排在鱼雷弹体（alphaIndex=1）之下，
+  // 同时接受 3D 舰体与岛屿的深度遮挡，不遮挡舰船
+  mesh.renderingGroupId = context.renderingGroupId;
   mesh.alphaIndex = 0;
   mesh.isPickable = false;
   mesh.alwaysSelectAsActiveMesh = true;
@@ -277,6 +278,7 @@ function createPooledLine(name: string, pointCount: number, colorHex: string, co
   data.applyToMesh(mesh, true);
   mesh.color = Color3.FromHexString(colorHex);
   mesh.isPickable = false;
+  mesh.alwaysSelectAsActiveMesh = true;
   mesh.renderingGroupId = context.renderingGroupId;
   return { mesh, positions };
 }

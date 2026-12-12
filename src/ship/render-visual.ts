@@ -1,6 +1,6 @@
 // 舰船可视对象的创建：主游戏与 playground 共用同一套，避免重复实现。
 // 选择/输入由 game/selection.ts 的 bindPointerInput 统一处理；此处只负责 Mesh / 贴图 / 选中圈的创建。
-import { Color3, LinesMesh, MeshBuilder, StandardMaterial, Vector3, VertexBuffer, VertexData, type Mesh, type Scene } from "@babylonjs/core";
+import { Color3, type LinesMesh, MeshBuilder, ShaderMaterial, StandardMaterial, Vector3, type Mesh, type Scene } from "@babylonjs/core";
 import { MAIN_TURRET_BARREL, MAIN_TURRET_RADIUS } from "../game/textures";
 import { createSelectionRing, type SelectionRing } from "../game/selection";
 import { P } from "../game/utils";
@@ -21,14 +21,116 @@ const TURRET_ALPHA_INDEX = 2;
 // 满后坐时炮塔沿炮管方向后退的世界距离（shipSize = 1 时）
 const TURRET_KICK = 3.2;
 
-// 导航虚线颜色（LinesMesh 原生 color/alpha，不需要单独材质）
-const NAV_LINE_COLOR = Color3.FromHexString("#4ade80");
-const NAV_LINE_ALPHA = 0.6;
-const NAV_DASH_COUNT = 24;
-const NAV_DASH_RATIO = 0.55;
+// 导航路径带宽度与终点标记尺寸（世界单位）
+const NAV_BAND_WIDTH = 12;
+const NAV_TARGET_SIZE = 32;
+const NAV_MIN_LENGTH = 4;
+
+const NAV_LINE_VERTEX_SHADER = `
+precision highp float;
+
+attribute vec3 position;
+attribute vec2 uv;
+
+uniform mat4 world;
+uniform mat4 worldViewProjection;
+
+varying float vAlong;
+varying float vAcross;
+varying float vSegLen;
+
+void main(void) {
+  float segLen = length(world[0].xyz);
+  float bandWidth = length(world[1].xyz);
+  vAlong = uv.x * segLen;
+  vAcross = (uv.y - 0.5) * bandWidth;
+  vSegLen = segLen;
+  gl_Position = worldViewProjection * vec4(position, 1.0);
+}
+`;
+
+const NAV_LINE_FRAGMENT_SHADER = `
+precision highp float;
+
+uniform float uTime;
+
+varying float vAlong;
+varying float vAcross;
+varying float vSegLen;
+
+void main(void) {
+  float cycle = 28.0;
+  float phase = mod(vAlong - uTime * 38.0, cycle);
+  // 圆角胶囊虚线段：每段长约 15px、间隔 13px，沿航向流动
+  float dx = abs(phase - 7.5) - 5.5;
+  float dy = abs(vAcross);
+  float dist = length(vec2(max(dx, 0.0), dy));
+
+  float core = 1.0 - smoothstep(1.3, 2.3, dist);
+  float glow = (1.0 - smoothstep(1.5, 5.2, dist)) * 0.3;
+
+  // 船身附近柔滑渐出，终点标记外沿自然收口，避免与终点圆环重叠打架
+  float startFade = smoothstep(6.0, 28.0, vAlong);
+  float endFade = 1.0 - smoothstep(max(0.0, vSegLen - 16.0), max(1.0, vSegLen - 9.0), vAlong);
+  float alpha = (core * 0.85 + glow) * startFade * endFade;
+  if (alpha < 0.005) discard;
+
+  vec3 baseCol = vec3(0.29, 0.88, 0.52);
+  vec3 hiCol = vec3(0.76, 1.0, 0.86);
+  vec3 col = mix(baseCol, hiCol, core * 0.55);
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const NAV_TARGET_VERTEX_SHADER = `
+precision highp float;
+
+attribute vec3 position;
+attribute vec2 uv;
+
+uniform mat4 worldViewProjection;
+
+varying vec2 vUV;
+
+void main(void) {
+  vUV = uv;
+  gl_Position = worldViewProjection * vec4(position, 1.0);
+}
+`;
+
+const NAV_TARGET_FRAGMENT_SHADER = `
+precision highp float;
+
+uniform float uTime;
+
+varying vec2 vUV;
+
+void main(void) {
+  float d = length(vUV - 0.5);
+  // 中心定位点
+  float dotMask = 1.0 - smoothstep(0.055, 0.095, d);
+  // 主外环
+  float ring = 1.0 - smoothstep(0.022, 0.048, abs(d - 0.28));
+  float ringGlow = (1.0 - smoothstep(0.02, 0.11, abs(d - 0.28))) * 0.25;
+  // 轻柔扩散脉冲波纹
+  float t = fract(uTime * 0.65);
+  float pulseR = mix(0.16, 0.47, t);
+  float pulse = (1.0 - smoothstep(0.015, 0.042, abs(d - pulseR))) * (1.0 - t) * 0.65;
+
+  float alpha = clamp(dotMask * 0.9 + ring * 0.85 + ringGlow + pulse, 0.0, 1.0);
+  if (alpha < 0.005) discard;
+
+  vec3 baseCol = vec3(0.29, 0.88, 0.52);
+  vec3 hiCol = vec3(0.82, 1.0, 0.9);
+  vec3 col = mix(baseCol, hiCol, clamp(dotMask + ring * 0.45, 0.0, 1.0));
+  gl_FragColor = vec4(col, alpha);
+}
+`;
 
 interface SceneVisualCache {
   rangeArcFillMaterial: StandardMaterial | null;
+  navLineMaterial: ShaderMaterial | null;
+  navTargetMaterial: ShaderMaterial | null;
 }
 
 const sceneVisualCaches = new WeakMap<Scene, SceneVisualCache>();
@@ -38,12 +140,60 @@ function getSceneCache(scene: Scene): SceneVisualCache {
   if (existing) return existing;
   const cache: SceneVisualCache = {
     rangeArcFillMaterial: null,
+    navLineMaterial: null,
+    navTargetMaterial: null,
   };
   sceneVisualCaches.set(scene, cache);
+  const timeObserver = scene.onBeforeRenderObservable.add(() => {
+    const t = performance.now() * 0.001;
+    cache.navLineMaterial?.setFloat("uTime", t);
+    cache.navTargetMaterial?.setFloat("uTime", t);
+  });
   scene.onDisposeObservable.addOnce(() => {
+    scene.onBeforeRenderObservable.remove(timeObserver);
     sceneVisualCaches.delete(scene);
   });
   return cache;
+}
+
+function getNavLineMaterial(scene: Scene): ShaderMaterial {
+  const cache = getSceneCache(scene);
+  if (cache.navLineMaterial) return cache.navLineMaterial;
+  const mat = new ShaderMaterial(
+    "navLineShaderMat",
+    scene,
+    { vertexSource: NAV_LINE_VERTEX_SHADER, fragmentSource: NAV_LINE_FRAGMENT_SHADER },
+    {
+      attributes: ["position", "uv"],
+      uniforms: ["world", "worldViewProjection", "uTime"],
+      needAlphaBlending: true,
+    },
+  );
+  mat.backFaceCulling = false;
+  mat.disableDepthWrite = true;
+  mat.setFloat("uTime", performance.now() * 0.001);
+  cache.navLineMaterial = mat;
+  return mat;
+}
+
+function getNavTargetMaterial(scene: Scene): ShaderMaterial {
+  const cache = getSceneCache(scene);
+  if (cache.navTargetMaterial) return cache.navTargetMaterial;
+  const mat = new ShaderMaterial(
+    "navTargetShaderMat",
+    scene,
+    { vertexSource: NAV_TARGET_VERTEX_SHADER, fragmentSource: NAV_TARGET_FRAGMENT_SHADER },
+    {
+      attributes: ["position", "uv"],
+      uniforms: ["worldViewProjection", "uTime"],
+      needAlphaBlending: true,
+    },
+  );
+  mat.backFaceCulling = false;
+  mat.disableDepthWrite = true;
+  mat.setFloat("uTime", performance.now() * 0.001);
+  cache.navTargetMaterial = mat;
+  return mat;
 }
 
 function getRangeArcFillMaterial(scene: Scene): StandardMaterial {
@@ -73,8 +223,8 @@ export interface ShipVisual {
   shadowMesh: Mesh;
   hud: ShipHud;
   ring: SelectionRing;
-  line: LinesMesh | null;
-  linePositions: Float32Array | null;
+  line: Mesh | null;
+  navTarget: Mesh | null;
   turrets: TurretVisual[];
   turretMaterials: StandardMaterial[];
   shipSize: number;
@@ -235,7 +385,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     hud,
     ring,
     line: null,
-    linePositions: null,
+    navTarget: null,
     turrets,
     turretMaterials: [turretMaterial],
     shipSize,
@@ -303,12 +453,16 @@ export function disposeShipTurrets(visual: ShipVisual): void {
   disposeShipRangeArcs(visual);
 }
 
-// 销毁导航虚线（材质由 LinesMesh 内部管理）
+// 销毁导航路径带与终点标记（ShaderMaterial 为场景共享缓存，此处只释放网格）
 export function disposeNavLine(visual: ShipVisual): void {
-  if (!visual.line) return;
-  visual.line.dispose();
-  visual.line = null;
-  visual.linePositions = null;
+  if (visual.line) {
+    visual.line.dispose();
+    visual.line = null;
+  }
+  if (visual.navTarget) {
+    visual.navTarget.dispose();
+    visual.navTarget = null;
+  }
 }
 
 /** 释放单艘舰船全部可视化资源（共享贴图由场景生命周期统一管理） */
@@ -324,55 +478,59 @@ export function disposeShipVisual(visual: ShipVisual): void {
 }
 
 /**
- * 更新舰船的航行导航虚线：从船当前位置到右键下达的目标点。
- * 首次创建固定拓扑的可更新 LinesMesh，之后每帧直接原地写入顶点缓冲，不再频繁创建/销毁 Mesh。
+ * 更新舰船的航行导航路径带与终点路标：
+ * 用共享 ShaderMaterial 的轻量 Plane 绘制等距流动圆角虚线 + 脉冲终点圆环，
+ * 置于 RG_SHIP（alphaIndex=0、z=0），贴合水面且接受舰体与岛屿深度遮挡；
+ * 开启 alwaysSelectAsActiveMesh 避免视锥裁剪导致导航线消失。
  */
 export function updateShipNavigationLine(visual: ShipVisual, ship: Ship, scene: Scene): void {
   const order = ship.order;
   if (!order) {
     visual.line?.setEnabled(false);
+    visual.navTarget?.setEnabled(false);
     return;
   }
 
   const start = worldToScene(ship.x, ship.y);
   const end = worldToScene(order.x, order.y);
-
-  if (!visual.line || !visual.linePositions) {
-    const positions = new Float32Array(NAV_DASH_COUNT * 2 * 3);
-    const indices: number[] = [];
-    for (let i = 0; i < NAV_DASH_COUNT; i++) {
-      indices.push(i * 2, i * 2 + 1);
-    }
-    const data = new VertexData();
-    data.positions = positions;
-    data.indices = indices;
-
-    const line = new LinesMesh(`navLine_${ship.name}`, scene);
-    data.applyToMesh(line, true);
-    line.renderingGroupId = RG_HUD;
-    line.isPickable = false;
-    line.color = NAV_LINE_COLOR;
-    line.alpha = NAV_LINE_ALPHA;
-    visual.line = line;
-    visual.linePositions = positions;
-  }
-
-  const positions = visual.linePositions;
   const dx = end.x - start.x;
   const dy = end.y - start.y;
-  for (let i = 0; i < NAV_DASH_COUNT; i++) {
-    const t0 = i / NAV_DASH_COUNT;
-    const t1 = (i + NAV_DASH_RATIO) / NAV_DASH_COUNT;
-    const offset = i * 6;
-    positions[offset] = start.x + dx * t0;
-    positions[offset + 1] = start.y + dy * t0;
-    positions[offset + 2] = 0;
-    positions[offset + 3] = start.x + dx * t1;
-    positions[offset + 4] = start.y + dy * t1;
-    positions[offset + 5] = 0;
+  const length = Math.hypot(dx, dy);
+
+  if (length < NAV_MIN_LENGTH) {
+    visual.line?.setEnabled(false);
+    visual.navTarget?.setEnabled(false);
+    return;
   }
-  visual.line.updateVerticesData(VertexBuffer.PositionKind, positions);
+
+  if (!visual.line) {
+    const line = MeshBuilder.CreatePlane(`navLine_${ship.name}`, { width: 1, height: 1 }, scene);
+    line.material = getNavLineMaterial(scene);
+    line.renderingGroupId = RG_SHIP;
+    line.alphaIndex = 0;
+    line.isPickable = false;
+    line.alwaysSelectAsActiveMesh = true;
+    visual.line = line;
+  }
+
+  if (!visual.navTarget) {
+    const target = MeshBuilder.CreatePlane(`navTarget_${ship.name}`, { width: 1, height: 1 }, scene);
+    target.material = getNavTargetMaterial(scene);
+    target.renderingGroupId = RG_SHIP;
+    target.alphaIndex = 0;
+    target.isPickable = false;
+    target.alwaysSelectAsActiveMesh = true;
+    target.scaling.set(NAV_TARGET_SIZE, NAV_TARGET_SIZE, 1);
+    visual.navTarget = target;
+  }
+
+  visual.line.position.set((start.x + end.x) * 0.5, (start.y + end.y) * 0.5, 0);
+  visual.line.rotation.z = Math.atan2(dy, dx);
+  visual.line.scaling.set(length, NAV_BAND_WIDTH, 1);
   visual.line.setEnabled(true);
+
+  visual.navTarget.position.set(end.x, end.y, 0);
+  visual.navTarget.setEnabled(true);
 }
 
 /**
@@ -392,6 +550,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   if (!alive) {
     // 船已阵亡：导航虚线、射程扇形和头顶 HUD 必须一起隐藏，否则会残留在海面上
     visual.line?.setEnabled(false);
+    visual.navTarget?.setEnabled(false);
     for (const arc of visual.rangeArcs) {
       arc.fill.setEnabled(false);
       arc.edge.setEnabled(false);
@@ -422,7 +581,10 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
 
   // 航行导航虚线：仅选中且有航行目标时显示，复用同一 Mesh 避免反复重建
   if (selected) updateShipNavigationLine(visual, ship, scene);
-  else visual.line?.setEnabled(false);
+  else {
+    visual.line?.setEnabled(false);
+    visual.navTarget?.setEnabled(false);
+  }
 
   // 动态姿态：转向时产生轻微横摇（Roll），航行中伴随柔和波浪纵摇（Pitch）
   let deltaAngle = ship.angle - visual.prevAngle;
