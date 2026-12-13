@@ -22,15 +22,18 @@ import type { ViewportSize } from "./viewport";
 import { getCameraFocus, resetCameraFocus, setCameraFocus, updateCameraFocus } from "./camera-focus";
 import { bindPointerInput, ShipSelection } from "./selection";
 import { issueSelectionSail } from "./movement";
+import { resetManualAim, updateManualAim } from "./manual-aim";
 import { cancelTorpedoAim, getTorpedoAimPoint, getTorpedoAimShips, isTorpedoAiming, syncTorpedoAim } from "./torpedo-aim";
 import type { RestrictAreaImpl } from "./RestrictAreaImpl";
 import {
   applyZoomToCamera,
   createBabylonScene,
   elevateOverviewCamera,
+  getCameraHeading,
   getShipCameraTarget,
   getViewHeight,
   INTRO_ZOOM_DURATION_SEC,
+  isShipFreeLook,
   resetCameraViewState,
   setCameraBaseSize,
   setShipCameraTarget,
@@ -330,6 +333,7 @@ function syncPorts(game: GameState) {
 }
 
 export function disposeRender() {
+  resetManualAim();
   restrictError = null;
   lastCrosshairCursorActive = false;
   for (const { band, mat } of torpedoAimBands) {
@@ -500,7 +504,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   } else {
     syncTorpedoAim(activeShipTarget ? [activeShipTarget] : (shipSelection?.list ?? []));
   }
-  const cursorActive = Boolean((activeShipTarget && activeShipTarget.alive) || isTorpedoAiming());
+  const cursorActive = Boolean((activeShipTarget && activeShipTarget.alive && !isShipFreeLook()) || isTorpedoAiming());
   if (cursorActive !== lastCrosshairCursorActive) {
     lastCrosshairCursorActive = cursorActive;
     scene.defaultCursor = cursorActive ? "crosshair" : "default";
@@ -514,6 +518,8 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   updateCameraViewMode(activeCamera, focus.x, focus.y, dt);
   oceanSurface?.setViewHeight(getViewHeight());
   updateCameraEffect(activeCamera, game.time);
+  // E 模式手动瞄准：鼠标射线落点 → 炮塔追随；摄像机更新后再取射线才准确
+  updateManualAim(scene, !game.over);
   // 海域以 src/expanse/ocean-state.ts 的状态为准，状态变化后自动切换
   const tOcean0 = performance.now();
   const kind = getOceanKind();
@@ -521,7 +527,8 @@ export function renderGame(game: GameState, dt = 1 / 60) {
     oceanSurface.setKind(kind);
     skyDome?.setSeaKind(kind);
   }
-  oceanSurface?.refresh(game.time, H / 2 - getCameraFocus().y);
+  const currentFocus = getCameraFocus();
+  oceanSurface?.refresh(game.time, H / 2 - currentFocus.y, currentFocus.x - W / 2, getCameraHeading());
   if (skyDome) {
     const showSky = activeCamera?.mode === Camera.PERSPECTIVE_CAMERA;
     skyDome.setEnabled(showSky);

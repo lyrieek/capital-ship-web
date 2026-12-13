@@ -1,4 +1,15 @@
-import type { CombatTarget, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolley, Bounds, ShipMotionStep, ShipMotionTarget } from "./ship";
+import type {
+  CombatTarget,
+  ShipConfig,
+  SailOrder,
+  ManualAimStatus,
+  ThreatItem,
+  ShipClassId,
+  TorpedoVolley,
+  Bounds,
+  ShipMotionStep,
+  ShipMotionTarget,
+} from "./ship";
 import { shipBounds } from "./bounds";
 import { P, rand, clamp, angleDiff, approachAngle, approachValue, shipCapsuleClearance } from "../game/utils";
 import { updateSailOrder } from "../game/movement";
@@ -28,7 +39,7 @@ import { DefaultEvasionBehavior, THREAT_WINDOW, type EvasionBehavior } from "./e
 // 行动模式抽象 + 统一运动执行层
 import { createDefaultActionMode, type ActionMode } from "./action";
 import { steerToHeading } from "./locomotion";
-export type { Ship, ShipConfig, SailOrder, ThreatItem, ShipClassId, TorpedoVolley, Bounds, SpawnableShip } from "./ship";
+export type { Ship, ShipConfig, SailOrder, ManualAimStatus, ThreatItem, ShipClassId, TorpedoVolley, Bounds, SpawnableShip } from "./ship";
 export { createShip, getTeamColors } from "./create-ship";
 export { shipBounds } from "./bounds";
 
@@ -120,6 +131,7 @@ export class ShipImpl implements ShipMotionTarget {
   gunCD: number;
   gunMode: "all" | "aftOnly";
   torpCD: number;
+  private torpRetryCD = 0;
   torpVolley: TorpedoVolley | null;
   turretRecoil: number[];
   turretAngles: number[];
@@ -132,6 +144,9 @@ export class ShipImpl implements ShipMotionTarget {
   recoil: number;
   aimAngle: number;
   aimOrder: SailOrder | null;
+  manualControl = false;
+  manualAim: SailOrder | null = null;
+  private aimOrderAge = 0;
   manualTorpedoHold: boolean;
 
   // 规避行为（可按舰船类型替换）与本次规避的参数
@@ -195,6 +210,7 @@ export class ShipImpl implements ShipMotionTarget {
     this.gunCD = this.turretCDs.length > 0 ? Math.min(...this.turretCDs) : 0;
     this.gunMode = "all";
     this.torpCD = rand(TORPEDO.initialCooldownMin, TORPEDO.initialCooldownMax);
+    this.torpRetryCD = 0;
     this.torpVolley = null;
     this.turretRecoil = Array.from({ length: this.gunCount }, () => 0);
     this.turretAngles = getShipClassSpec(this.shipClass).turrets.map((mount) => turretRestAngle(mount));
@@ -485,6 +501,59 @@ export class ShipImpl implements ShipMotionTarget {
     return false;
   }
 
+  // 至少有一门允许开火的炮塔按其自身炮座位置已对准指定世界坐标点
+  private isAnyTurretAimedAtPoint(point: { x: number; y: number }): boolean {
+    for (let i = 0; i < this.turretAngles.length; i++) {
+      if (!this.isTurretPermitted(i)) continue;
+      const from = this.turretPosition(i);
+      const shotAngle = Math.atan2(point.y - from.y, point.x - from.x);
+      if (this.isTurretAimedAt(i, shotAngle)) return true;
+    }
+    return false;
+  }
+
+  // 每门炮按各自炮座位置汇聚转向目标点，严格遵循各炮转速并夹紧在射界内
+  private turnTurretsTowardPoint(point: { x: number; y: number }, dt: number, rateScale = 1): void {
+    const centerAim = Math.atan2(point.y - this.y, point.x - this.x);
+    this.aimAngle = approachAngle(this.aimAngle, centerAim, P.turretTurnRate * dt * rateScale);
+    const mounts = getShipClassSpec(this.shipClass).turrets;
+    for (let i = 0; i < mounts.length; i++) {
+      const mount = mounts[i];
+      const rest = turretRestAngle(mount);
+      const halfArc = mount.halfArc ?? DEFAULT_TURRET_HALF_ARC;
+      const from = this.turretPosition(i);
+      const turretAim = Math.atan2(point.y - from.y, point.x - from.x);
+      const localCurrent = angleDiff(rest, this.turretAngles[i] ?? rest);
+      const localTarget = clamp(angleDiff(this.angle + rest, turretAim), -halfArc, halfArc);
+      const step = P.turretTurnRate * dt * rateScale * (mount.turnRateScale ?? 1);
+      this.turretAngles[i] = rest + approachValue(localCurrent, localTarget, step);
+    }
+  }
+
+  getManualAimStatus(x: number, y: number): ManualAimStatus {
+    let inArc = false;
+    let aimed = false;
+    let ready = false;
+    let minDiff = Math.PI;
+    for (let i = 0; i < this.gunCount; i++) {
+      const from = this.turretPosition(i);
+      const shotAngle = Math.atan2(y - from.y, x - from.x);
+      if (!this.isInTurretArc(i, shotAngle)) continue;
+      inArc = true;
+      const worldTurretAngle = this.angle + (this.turretAngles[i] ?? 0);
+      const diff = Math.abs(angleDiff(worldTurretAngle, shotAngle));
+      if (diff < minDiff) minDiff = diff;
+      const turretAimed = diff <= AIM_TOLERANCE;
+      if (turretAimed) aimed = true;
+      const spec = this.getTurretSpec(i);
+      if (turretAimed && (this.turretCDs[i] ?? 0) <= 0.05 && withinRange(from, { x, y }, spec.range)) {
+        ready = true;
+      }
+    }
+    const convergence = inArc ? clamp(1 - Math.max(0, minDiff - AIM_TOLERANCE) / (Math.PI / 4), 0, 1) : 0;
+    return { inArc, aimed, ready, convergence };
+  }
+
   // 每门炮独立向目标转向并被夹紧在各自射界内，绝不穿过盲区抄近道
   private turnTurretToward(aim: number, dt: number, rateScale = 1): void {
     this.aimAngle = approachAngle(this.aimAngle, aim, P.turretTurnRate * dt * rateScale);
@@ -608,6 +677,7 @@ export class ShipImpl implements ShipMotionTarget {
     if (!this.alive || this.torpCD > 0) return false;
     if (!skipFriendlyCheck && !this.isTorpedoPathClear(x, y, false)) return false;
     this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
+    this.torpRetryCD = 0;
     this.startTorpedoVolley(x, y, salvo ?? this.rollTorpedoSalvo(), skipFriendlyCheck, false);
     this.recoil = 1;
     return true;
@@ -640,26 +710,39 @@ export class ShipImpl implements ShipMotionTarget {
         this.turretCDs[i] = GUN_RETRY_DELAY;
       }
     }
+    this.tryAutoTorpedo(game, target);
+  }
+
+  private tryAutoTorpedo(game: NonNullable<ReturnType<typeof getGameInstance>>, target: CombatTarget): void {
     const canTorpedoTarget = "shipClass" in target || target.hp > target.maxHp * 0.7;
-    if (canTorpedoTarget && getAutoTorpedoEnabled() && !this.manualTorpedoHold && this.torpCD <= 0 && withinRange(this, target, TORPEDO.range)) {
-      // 先规划齐射：目标横船时按本舰种的完整数量打，否则只打最低 3 枚；
-      // 航线附近有友舰或会被岛礁挡住时直接放弃这一轮。
-      const plan = planTorpedoVolley({
-        shooter: this,
-        target,
-        ships: game.ships,
-        ports: game.ports,
-        field: getTerrainField(),
-        spec: { ...TORPEDO, salvoMin: this.torpedoSalvoMin, salvoMax: this.torpedoSalvoMax },
-      });
-      if (plan) {
-        this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
-        this.startTorpedoVolley(plan.aim.x, plan.aim.y, plan.salvo);
-        this.recoil = 1;
-      } else {
-        // 暂时打不了：短冷却后重新评估，不要每帧重复做航线检测
-        this.torpCD = TORPEDO_RETRY_DELAY;
-      }
+    if (
+      !canTorpedoTarget ||
+      !getAutoTorpedoEnabled() ||
+      this.manualTorpedoHold ||
+      this.torpCD > 0 ||
+      this.torpRetryCD > 0 ||
+      !withinRange(this, target, TORPEDO.range)
+    ) {
+      return;
+    }
+    // 先规划齐射：目标横船时按本舰种的完整数量打，否则只打最低 3 枚；
+    // 航线附近有友舰或会被岛礁挡住时直接放弃这一轮。
+    const plan = planTorpedoVolley({
+      shooter: this,
+      target,
+      ships: game.ships,
+      ports: game.ports,
+      field: getTerrainField(),
+      spec: { ...TORPEDO, salvoMin: this.torpedoSalvoMin, salvoMax: this.torpedoSalvoMax },
+    });
+    if (plan) {
+      this.torpCD = rand(TORPEDO.cooldownMin, TORPEDO.cooldownMax);
+      this.torpRetryCD = 0;
+      this.startTorpedoVolley(plan.aim.x, plan.aim.y, plan.salvo);
+      this.recoil = 1;
+    } else {
+      // 暂时打不了：只延迟自动评估间隔，不污染对外展示的 torpCD，避免 HUD 冷却反复跳 0.5s 且阻塞手动鱼雷
+      this.torpRetryCD = TORPEDO_RETRY_DELAY;
     }
   }
 
@@ -769,6 +852,46 @@ export class ShipImpl implements ShipMotionTarget {
     }
   }
 
+  private updateManualControlWeapons(dt: number): void {
+    this.gunMode = "all";
+    if (this.aimOrder) {
+      const order = this.aimOrder;
+      // 若炮管尚未转到位前玩家已将鼠标大幅移向别处（偏离超过 ~10°），取消旧点击锁定，立刻跟随最新鼠标方向
+      if (this.manualAim) {
+        const orderBearing = Math.atan2(order.y - this.y, order.x - this.x);
+        const liveBearing = Math.atan2(this.manualAim.y - this.y, this.manualAim.x - this.x);
+        if (Math.abs(angleDiff(orderBearing, liveBearing)) > 0.18) {
+          this.aimOrder = null;
+          this.aimOrderAge = 0;
+        }
+      }
+    }
+
+    if (this.aimOrder) {
+      this.aimOrderAge += dt;
+      const order = this.aimOrder;
+      this.turnTurretsTowardPoint(order, dt);
+      if (this.state !== "dodge" && this.isAnyTurretAimedAtPoint(order)) {
+        this.fireManualVolley(order);
+      }
+      if (this.aimOrder && this.aimOrderAge > 1.6) {
+        this.aimOrder = null;
+        this.aimOrderAge = 0;
+      }
+    } else {
+      this.aimOrderAge = 0;
+      if (this.manualAim) {
+        this.turnTurretsTowardPoint(this.manualAim, dt);
+      }
+    }
+
+    if (this.state !== "dodge") {
+      const game = getGameInstance();
+      const target = this.target?.alive ? this.target : this.findTarget();
+      if (game && target) this.tryAutoTorpedo(game, target);
+    }
+  }
+
   private updateWeapons(dt: number): void {
     const rate = this.state === "normal" ? 1 : P.firePenalty;
     for (let i = 0; i < this.turretCDs.length; i++) {
@@ -776,6 +899,12 @@ export class ShipImpl implements ShipMotionTarget {
     }
     this.gunCD = this.turretCDs.length > 0 ? Math.min(...this.turretCDs) : 0;
     this.torpCD -= dt * rate;
+    this.torpRetryCD = Math.max(0, this.torpRetryCD - dt * rate);
+
+    if (this.manualControl) {
+      this.updateManualControlWeapons(dt);
+      return;
+    }
 
     // 规避机动期间暂停开火：先集中精力躲雷，机动结束（recover）立刻恢复交战，
     // 避免出现「鱼雷都到眼前了还在横着船对射」的观感。
@@ -786,9 +915,8 @@ export class ShipImpl implements ShipMotionTarget {
       // 玩家要求集火时不受后撤阶段的舰尾炮限制
       this.gunMode = "all";
       const order = this.aimOrder;
-      const aim = Math.atan2(order.y - this.y, order.x - this.x);
-      this.turnTurretToward(aim, dt);
-      if (this.isAimedAt(aim)) this.fireManualVolley(order);
+      this.turnTurretsTowardPoint(order, dt);
+      if (this.isAnyTurretAimedAtPoint(order)) this.fireManualVolley(order);
       return;
     }
 
@@ -816,6 +944,8 @@ export class ShipImpl implements ShipMotionTarget {
       // 沉船时立刻作废还没打出去的鱼雷齐射，清除移动与瞄准指令，开始 5 秒下沉
       this.torpVolley = null;
       this.aimOrder = null;
+      this.manualControl = false;
+      this.manualAim = null;
       this.order = null;
       this.stopMotion();
       this.sinkTime = 0;

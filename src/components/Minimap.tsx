@@ -8,7 +8,7 @@ import { getShipSelection } from "../game/render";
 import { focusCameraAt, getCameraFocus } from "../game/camera-focus";
 import { getTeamRestrictColor } from "../map";
 import { WORLD_H, WORLD_W } from "../game/world";
-import { getViewHeight, getViewWidth } from "../babylon";
+import { getCameraHeading, getViewHeight, getViewWidth } from "../babylon";
 import { getIslandContour, getTerrainField, getTerrainSpec, SHIPYARD_LAND_BOXES, shipyardBoxLocal, shipyardZoneLocal } from "../terrain";
 
 // Internal resolution is 2x the displayed size for crisp lines.
@@ -244,14 +244,34 @@ function drawViewport(ctx: CanvasRenderingContext2D): void {
   const focus = getCameraFocus();
   const halfW = (getViewWidth() / 2) * SCALE_X;
   const halfH = (getViewHeight() / 2) * SCALE_Y;
-  const x = Math.max(0, focus.x * SCALE_X - halfW);
-  const y = Math.max(0, focus.y * SCALE_Y - halfH);
-  const right = Math.min(MM_W, focus.x * SCALE_X + halfW);
-  const bottom = Math.min(MM_H, focus.y * SCALE_Y + halfH);
+  const heading = getCameraHeading();
+  const normalizedHeading = heading - Math.round(heading / (Math.PI * 2)) * Math.PI * 2;
 
   ctx.strokeStyle = VIEWPORT_COLOR;
   ctx.lineWidth = 1.4;
-  ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, right - x - 1), Math.max(1, bottom - y - 1));
+
+  if (Math.abs(normalizedHeading) < 0.002) {
+    const x = Math.max(0, focus.x * SCALE_X - halfW);
+    const y = Math.max(0, focus.y * SCALE_Y - halfH);
+    const right = Math.min(MM_W, focus.x * SCALE_X + halfW);
+    const bottom = Math.min(MM_H, focus.y * SCALE_Y + halfH);
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, right - x - 1), Math.max(1, bottom - y - 1));
+    return;
+  }
+
+  ctx.save();
+  ctx.translate(focus.x * SCALE_X, focus.y * SCALE_Y);
+  ctx.rotate(normalizedHeading);
+  ctx.strokeRect(-halfW, -halfH, halfW * 2, halfH * 2);
+  // 旋转状态下在视口框顶边绘制朝向小箭头，直观指示当前屏幕正上方对应的地图方位
+  ctx.beginPath();
+  ctx.moveTo(-4, -halfH);
+  ctx.lineTo(0, -halfH - 4.5);
+  ctx.lineTo(4, -halfH);
+  ctx.closePath();
+  ctx.fillStyle = VIEWPORT_COLOR;
+  ctx.fill();
+  ctx.restore();
 }
 
 interface StaticBackdropCache {

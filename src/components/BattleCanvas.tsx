@@ -13,20 +13,21 @@ import {
   adjustCameraTilt,
   adjustShipCameraDistance,
   applyZoomToCamera,
+  enterOverviewForOrbitDrag,
   getCameraHeading,
-  getCameraViewMode,
   getMsaaEnabled,
   getShipCameraTarget,
   getZoom,
+  isShipFreeLook,
   resetCameraTilt,
   setCameraViewMode,
   setShipCameraTarget,
   subscribeMsaaEnabled,
-  toggleShipCameraHeadingMode,
+  toggleShipFreeLook,
   zoomBy,
 } from "../babylon";
 import { bindAttackKey } from "../game/selection";
-import { isUiBlocking } from "../game/ui-state";
+import { isHudControlHovered, isUiBlocking } from "../game/ui-state";
 import { W, H } from "../game/utils";
 import { MIN_VIEW_H, MIN_VIEW_W } from "../game/world";
 import { fitViewport, type ViewportSize } from "../game/viewport";
@@ -55,7 +56,10 @@ import Model from "./Model";
 const PAN_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
 const PAN_SPEED = 760;
 const KEY_ROTATE_SPEED = 1.2;
-const MIDDLE_TILT_SENSITIVITY = 0.0018;
+const MIDDLE_ORBIT_YAW_SENSITIVITY = 0.0034;
+const MIDDLE_ORBIT_PITCH_SENSITIVITY = 0.0028;
+const FREE_LOOK_YAW_SENSITIVITY = 0.0055;
+const FREE_LOOK_PITCH_SENSITIVITY = 0.0042;
 const MIDDLE_DRAG_DEADZONE_PX = 4;
 const MIDDLE_DBLCLICK_MS = 320;
 
@@ -70,6 +74,8 @@ function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
   let startY = 0;
   let lastX = 0;
   let lastY = 0;
+  let freeLookLastX: number | null = null;
+  let freeLookLastY: number | null = null;
   let lastMiddleClickAt = 0;
 
   const onPointerDown = (event: PointerEvent) => {
@@ -83,22 +89,38 @@ function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
     lastY = event.clientY;
   };
   const onPointerMove = (event: PointerEvent) => {
-    if (!pointerDown) return;
-    if (!dragActive) {
-      if (Math.hypot(event.clientX - startX, event.clientY - startY) < MIDDLE_DRAG_DEADZONE_PX) return;
-      dragActive = true;
-      if (getCameraViewMode() === "ortho") {
-        setCameraViewMode("autoOverview");
+    if (pointerDown) {
+      if (!dragActive) {
+        if (Math.hypot(event.clientX - startX, event.clientY - startY) < MIDDLE_DRAG_DEADZONE_PX) return;
+        dragActive = true;
+        enterOverviewForOrbitDrag();
+        lastX = event.clientX;
+        lastY = event.clientY;
+        return;
       }
+      const dx = event.clientX - lastX;
+      const dy = event.clientY - lastY;
       lastX = event.clientX;
       lastY = event.clientY;
+      adjustCameraTilt(dx * MIDDLE_ORBIT_YAW_SENSITIVITY, -dy * MIDDLE_ORBIT_PITCH_SENSITIVITY);
       return;
     }
-    const dx = event.clientX - lastX;
-    const dy = event.clientY - lastY;
-    lastX = event.clientX;
-    lastY = event.clientY;
-    adjustCameraTilt(dx * MIDDLE_TILT_SENSITIVITY, -dy * MIDDLE_TILT_SENSITIVITY);
+
+    if (!getShipCameraTarget() || !isShipFreeLook() || isUiBlocking() || isHudControlHovered()) {
+      freeLookLastX = null;
+      freeLookLastY = null;
+      return;
+    }
+    if (freeLookLastX === null || freeLookLastY === null) {
+      freeLookLastX = event.clientX;
+      freeLookLastY = event.clientY;
+      return;
+    }
+    const dx = event.clientX - freeLookLastX;
+    const dy = event.clientY - freeLookLastY;
+    freeLookLastX = event.clientX;
+    freeLookLastY = event.clientY;
+    adjustCameraTilt(dx * FREE_LOOK_YAW_SENSITIVITY, -dy * FREE_LOOK_PITCH_SENSITIVITY);
   };
   const onPointerUp = (event: PointerEvent) => {
     if (!pointerDown || event.button !== 1) return;
@@ -114,23 +136,27 @@ function attachMiddleTiltControls(canvas: HTMLCanvasElement): () => void {
     pointerDown = false;
     dragActive = false;
   };
-  const onBlur = () => {
+  const onCancel = () => {
     pointerDown = false;
     dragActive = false;
+    freeLookLastX = null;
+    freeLookLastY = null;
   };
 
   canvas.addEventListener("mousedown", preventMiddleMouseDown);
   canvas.addEventListener("pointerdown", onPointerDown);
   globalThis.addEventListener("pointermove", onPointerMove);
   globalThis.addEventListener("pointerup", onPointerUp);
-  globalThis.addEventListener("blur", onBlur);
+  globalThis.addEventListener("pointercancel", onCancel);
+  globalThis.addEventListener("blur", onCancel);
 
   return () => {
     canvas.removeEventListener("mousedown", preventMiddleMouseDown);
     canvas.removeEventListener("pointerdown", onPointerDown);
     globalThis.removeEventListener("pointermove", onPointerMove);
     globalThis.removeEventListener("pointerup", onPointerUp);
-    globalThis.removeEventListener("blur", onBlur);
+    globalThis.removeEventListener("pointercancel", onCancel);
+    globalThis.removeEventListener("blur", onCancel);
   };
 }
 
@@ -213,7 +239,7 @@ function attachKeyboardControls(
       if (key === "v") {
         if (getShipCameraTarget()) {
           event.preventDefault();
-          toggleShipCameraHeadingMode();
+          toggleShipFreeLook();
         }
         return;
       }

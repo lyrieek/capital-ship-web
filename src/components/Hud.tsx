@@ -21,8 +21,10 @@ import {
   toggleAutoTorpedoEnabled,
 } from "../game/Game";
 import { getTorpedoAimShips, isTorpedoAiming, isTorpedoCancelHintPulsing } from "../game/torpedo-aim";
+import { resetHudControlHovered, setHudControlHovered } from "../game/ui-state";
 import { acquireGuiLayer } from "../babylon/gui";
 import { createShipViewHud, type ShipViewHud } from "../ship/view-hud";
+import { createAimReticle } from "../ship/aim-reticle";
 import type { Ship } from "../ship/ship";
 
 export interface HudProps {
@@ -267,11 +269,13 @@ function createAutoTorpedoButton(
   button.onPointerEnterObservable.add(() => {
     hovered = true;
     tooltip.isVisible = true;
+    setHudControlHovered(true);
     syncVisuals();
   });
   button.onPointerOutObservable.add(() => {
     hovered = false;
     tooltip.isVisible = false;
+    setHudControlHovered(false);
     syncVisuals();
   });
   button.onPointerClickObservable.add(() => {
@@ -421,9 +425,11 @@ function createCheckboxPill(options: {
   syncVisuals();
 
   pill.onPointerEnterObservable.add(() => {
+    setHudControlHovered(true);
     pill.background = "rgba(20, 56, 86, 0.88)";
   });
   pill.onPointerOutObservable.add(() => {
+    setHudControlHovered(false);
     pill.background = "rgba(6, 23, 36, 0.82)";
   });
   pill.onPointerUpObservable.add(() => {
@@ -546,12 +552,14 @@ function createSegmentedSlider<T extends string>(options: {
     btn.addControl(lbl);
 
     btn.onPointerEnterObservable.add(() => {
+      setHudControlHovered(true);
       if (item.value !== currentValue) {
         lbl.color = "#d6ecfc";
         btn.background = "rgba(66, 146, 220, 0.22)";
       }
     });
     btn.onPointerOutObservable.add(() => {
+      setHudControlHovered(false);
       if (item.value !== currentValue) {
         lbl.color = "rgba(190, 220, 240, 0.72)";
         btn.background = "transparent";
@@ -718,6 +726,10 @@ export default function Hud({ scene, allow2x }: HudProps) {
     root.addControl(shipViewHud.root);
     shipViewHudRef.current = shipViewHud;
 
+    // E 模式跟随鼠标的瞄准镜
+    const aimReticle = createAimReticle();
+    root.addControl(aimReticle.root);
+
     // 右上角 FPS 下方的控制栏：MSAA 开关 + 镜头模式 + 游戏速率
     const controlsStack = new StackPanel("hudControls");
     controlsStack.isVertical = false;
@@ -774,6 +786,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
 
       cameraSlider.stepAnimation(animDt);
       speedSlider.stepAnimation(animDt);
+      aimReticle.update(scene);
 
       const shipTarget = getShipCameraTarget();
       if (shipTarget !== lastShipTarget || (shipTarget !== null && now - lastShipHudTick >= 100)) {
@@ -844,6 +857,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
     });
 
     return () => {
+      resetHudControlHovered();
       unsubscribeAutoTorpedo();
       unsubscribeMsaa();
       unsubscribeViewMode();

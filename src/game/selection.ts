@@ -2,10 +2,11 @@
 import { Color3, KeyboardEventTypes, MeshBuilder, PointerEventTypes, StandardMaterial, type Mesh, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
 import type { Port } from "./port";
-import { getShipCameraTarget } from "../babylon";
+import { getShipCameraTarget, isShipFreeLook } from "../babylon";
 import { cancelTorpedoAim, isTorpedoAiming, setTorpedoAimPoint, triggerTorpedoCancelHintPulse } from "./torpedo-aim";
 import { scenePointToWorld } from "./camera-focus";
 import { isUiBlocking } from "./ui-state";
+import { getManualAimPoint, getManualAimState } from "./manual-aim";
 
 export interface AttackOrder {
   ship: Ship;
@@ -217,8 +218,11 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
 
     if (info.type === PointerEventTypes.POINTERMOVE) {
       if (getShipCameraTarget()) {
-        scene.defaultCursor = "crosshair";
-        scene.hoverCursor = "crosshair";
+        // 自由观察模式（V 键）隐藏准星并显示抓取手型；瞄准模式在准星有效时隐藏系统光标，避免双重准星
+        const cursor = isShipFreeLook() ? "grab" : getManualAimState().valid ? "none" : "crosshair";
+        scene.defaultCursor = cursor;
+        scene.defaultCursor = cursor;
+        scene.hoverCursor = cursor;
         selection.setHovered(null);
         selection.setHoveredPort(null);
         if (isTorpedoAiming()) {
@@ -258,7 +262,8 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
       if (event.button === 0 && currentShipTarget.alive) {
         const hasReadyGun = currentShipTarget.turretCDs.some((cd) => cd <= 0);
         if (hasReadyGun) {
-          const point = scenePointToWorld(scene, scene.pointerX, scene.pointerY);
+          // 只在瞄准镜有效（鼠标落在合理海面范围）时才下达射击指令
+          const point = getManualAimPoint();
           if (point) currentShipTarget.aimOrder = point;
         }
       }

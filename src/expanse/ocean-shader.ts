@@ -130,7 +130,10 @@ export const OCEAN_FRAGMENT_SHADER = `
   uniform float uTime;
   uniform float uAmplitude;
   uniform float uHalfHeight;
+  uniform float uFocusX;
   uniform float uFocusY;
+  uniform float uForwardX;
+  uniform float uForwardY;
   uniform vec3 uColorEdge;
   uniform vec3 uColorCenter;
   uniform vec3 uSkyColor;
@@ -165,8 +168,9 @@ export const OCEAN_FRAGMENT_SHADER = `
     float spec = pow(ndh, uSpecPower) * uSpecStrength;
     float sheen = pow(ndh, 4.0) * 0.20 * uSpecStrength;
 
-    // 底色：以当前相机焦点为中心的上下渐变（大地图平移时保持观感一致）
-    float vgrad = clamp(abs(p.y - uFocusY) / max(uHalfHeight, 1.0), 0.0, 1.0);
+    // 底色：以当前相机焦点为中心、沿屏幕上下方向渐变（平移与 360° 旋转视角时均保持观感一致）
+    float alongView = (p.x - uFocusX) * uForwardX + (p.y - uFocusY) * uForwardY;
+    float vgrad = clamp(abs(alongView) / max(uHalfHeight, 1.0), 0.0, 1.0);
     vec3 base = mix(uColorCenter, uColorEdge, vgrad);
 
     // 波峰线：直接复用上面已算好的 warp

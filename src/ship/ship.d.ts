@@ -33,6 +33,18 @@ export interface SailOrder {
   y: number;
 }
 
+/** E 模式手动瞄准点的各炮塔收敛与就绪状态 */
+export interface ManualAimStatus {
+  /** 是否至少有一门炮的有效射界覆盖该点 */
+  inArc: boolean;
+  /** 射界内的炮塔中是否至少有一门已旋转对准该点 */
+  aimed: boolean;
+  /** 是否至少有一门已对准炮塔装填完毕且在有效射程内 */
+  ready: boolean;
+  /** 射界内最接近对准的炮塔收敛度（0 = 偏离 45° 以上，1 = 已完全对准） */
+  convergence: number;
+}
+
 /**
  * 由运动层计算的一帧运动结果。动作逻辑不构造或提交这个结构；
  * 只有 locomotion 完成舵角、地形与边界处理后才会交给舰体应用。
@@ -202,6 +214,12 @@ export interface Ship extends ShipConfig {
   aimAngle: number;
   // 手动指定的射击点：炮管先转向该点，对准后才开火；null 表示没有手动指令
   aimOrder: SailOrder | null;
+  // E 模式单船视角接管标志：开启期间主炮跟随玩家鼠标，不被 AI 自动索敌抢占
+  manualControl: boolean;
+  // E 模式当前有效的鼠标海面瞄准点；null 表示鼠标不在有效范围（炮管保持当前角度）
+  manualAim: SailOrder | null;
+  // 查询各炮塔对指定世界坐标点的瞄准收敛与装填状态
+  getManualAimStatus(x: number, y: number): ManualAimStatus;
   // E 模式鱼雷瞄准期间临时暂停本船自动发射鱼雷
   manualTorpedoHold: boolean;
   // 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷

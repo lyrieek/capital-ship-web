@@ -149,8 +149,8 @@ export interface OceanSurface {
   setKind(kind: OceanKind): void;
   /** 设置光照方向 */
   setLight(azimuthDeg: number, elevationDeg: number): void;
-  /** 推进动画时间（秒）；focusSceneY 为相机焦点在场景坐标中的 Y */
-  refresh(time: number, focusSceneY?: number): void;
+  /** 推进动画时间（秒）；focusSceneY/X 与 heading 用于对齐当前镜头方向的画面上下渐变 */
+  refresh(time: number, focusSceneY?: number, focusSceneX?: number, heading?: number): void;
   /** 更新可见视口高度，用于上下渐变的跨度 */
   setViewHeight(viewHeight: number): void;
   dispose(): void;
@@ -193,7 +193,10 @@ export function createOceanSurface(options: OceanSurfaceOptions): OceanSurface {
         "uTime",
         "uAmplitude",
         "uHalfHeight",
+        "uFocusX",
         "uFocusY",
+        "uForwardX",
+        "uForwardY",
         "uColorEdge",
         "uColorCenter",
         "uSkyColor",
@@ -223,9 +226,12 @@ export function createOceanSurface(options: OceanSurfaceOptions): OceanSurface {
     setLight(azimuthDeg: number, elevationDeg: number) {
       material.setVector3("uLightDir", lightDirection(azimuthDeg, elevationDeg));
     },
-    refresh(time: number, focusSceneY = 0) {
+    refresh(time: number, focusSceneY = 0, focusSceneX = 0, heading = 0) {
       material.setFloat("uTime", time);
+      material.setFloat("uFocusX", focusSceneX);
       material.setFloat("uFocusY", focusSceneY);
+      material.setFloat("uForwardX", Math.sin(heading));
+      material.setFloat("uForwardY", Math.cos(heading));
     },
     setViewHeight(viewHeight: number) {
       material.setFloat("uHalfHeight", viewHeight / 2);
@@ -239,7 +245,10 @@ export function createOceanSurface(options: OceanSurfaceOptions): OceanSurface {
   applyPreset(surface, kind);
   surface.setLight(DEFAULT_LIGHT_AZIMUTH, DEFAULT_LIGHT_ELEVATION);
   surface.setViewHeight(options.viewHeight ?? worldHeight);
+  material.setFloat("uFocusX", 0);
   material.setFloat("uFocusY", 0);
+  material.setFloat("uForwardX", 0);
+  material.setFloat("uForwardY", 1);
   material.setFloat("uTime", 0);
   return surface;
 }
