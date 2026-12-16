@@ -130,31 +130,26 @@ function isTorpedoTouchingTarget(projectile: Projectile, target: ProjectileTarge
   return dist <= shipRadius + projectile.r;
 }
 
-/** 3D 线段 (ax,ay,az)->(bx,by,bz) 与轴对齐盒 [minX..maxX, minY..maxY, minZ..maxZ] 求交；返回最小命中参数 t∈[0,1]，未命中返回 null */
-function segmentAabbHit(
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-): number | null {
+interface Aabb3D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** 3D 线段 (ax,ay,az)->(bx,by,bz) 与轴对齐盒求交；返回最小命中参数 t∈[0,1]，未命中返回 null */
+function segmentAabbHit(ax: number, ay: number, az: number, bx: number, by: number, bz: number, box: Aabb3D): number | null {
   let tMin = 0;
   let tMax = 1;
 
-  const axes: readonly [number, number, number, number][] = [
-    [ax, bx - ax, minX, maxX],
-    [ay, by - ay, minY, maxY],
-    [az, bz - az, minZ, maxZ],
-  ];
+  for (let axis = 0; axis < 3; axis++) {
+    const start = axis === 0 ? ax : axis === 1 ? ay : az;
+    const delta = (axis === 0 ? bx : axis === 1 ? by : bz) - start;
+    const minB = axis === 0 ? box.minX : axis === 1 ? box.minY : box.minZ;
+    const maxB = axis === 0 ? box.maxX : axis === 1 ? box.maxY : box.maxZ;
 
-  for (const [start, delta, minB, maxB] of axes) {
     if (Math.abs(delta) < 1e-8) {
       if (start < minB || start > maxB) return null;
       continue;
@@ -205,53 +200,35 @@ function intersectCannonWithShip(prevX: number, prevY: number, prevZ: number, pr
   const halfWid = target.wid * 0.5;
 
   // 1) 主船体中部（贴合船舷宽度）  2) 舰首/舰尾收窄段  3) 上层建筑/舰桥
-  const tMid = segmentAabbHit(
-    ax,
-    ay,
-    prevZ,
-    bx,
-    by,
-    projectile.z,
-    -target.len * 0.36 - r,
-    target.len * 0.32 + r,
-    -halfWid * 0.92 - r,
-    halfWid * 0.92 + r,
-    -deckH - r,
-    0.5 + r,
-  );
-  const tEnds = segmentAabbHit(
-    ax,
-    ay,
-    prevZ,
-    bx,
-    by,
-    projectile.z,
-    -halfLen * 0.96 - r,
-    halfLen * 0.96 + r,
-    -halfWid * 0.48 - r,
-    halfWid * 0.48 + r,
-    -deckH - r,
-    0.5 + r,
-  );
-  const tBridge = segmentAabbHit(
-    ax,
-    ay,
-    prevZ,
-    bx,
-    by,
-    projectile.z,
-    -target.len * 0.16 - r,
-    target.len * 0.24 + r,
-    -halfWid * 0.52 - r,
-    halfWid * 0.52 + r,
-    -(deckH + bridgeH) - r,
-    -deckH + r,
-  );
+  const tMid = segmentAabbHit(ax, ay, prevZ, bx, by, projectile.z, {
+    minX: -target.len * 0.36 - r,
+    maxX: target.len * 0.32 + r,
+    minY: -halfWid * 0.92 - r,
+    maxY: halfWid * 0.92 + r,
+    minZ: -deckH - r,
+    maxZ: 0.5 + r,
+  });
+  const tEnds = segmentAabbHit(ax, ay, prevZ, bx, by, projectile.z, {
+    minX: -halfLen * 0.96 - r,
+    maxX: halfLen * 0.96 + r,
+    minY: -halfWid * 0.48 - r,
+    maxY: halfWid * 0.48 + r,
+    minZ: -deckH - r,
+    maxZ: 0.5 + r,
+  });
+  const tBridge = segmentAabbHit(ax, ay, prevZ, bx, by, projectile.z, {
+    minX: -target.len * 0.16 - r,
+    maxX: target.len * 0.24 + r,
+    minY: -halfWid * 0.52 - r,
+    maxY: halfWid * 0.52 + r,
+    minZ: -(deckH + bridgeH) - r,
+    maxZ: -deckH + r,
+  });
 
   let best: number | null = null;
-  for (const t of [tMid, tEnds, tBridge]) {
-    if (t !== null && (best === null || t < best)) best = t;
-  }
+  if (tMid !== null) best = tMid;
+  if (tEnds !== null && (best === null || tEnds < best)) best = tEnds;
+  if (tBridge !== null && (best === null || tBridge < best)) best = tBridge;
   return best;
 }
 

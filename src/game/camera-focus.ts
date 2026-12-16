@@ -2,7 +2,15 @@
 // 也支持从 minimap / 调试页直接跳转到世界坐标。
 import { Matrix, Plane, Vector3, type FreeCamera, type Scene } from "@babylonjs/core";
 import type { Ship } from "../ship/ship";
-import { applyZoomToCamera, cancelIntroZoom, getViewHeight, getViewWidth } from "../babylon";
+import {
+  applyZoomToCamera,
+  cancelIntroZoom,
+  elevateOverviewCamera,
+  getShipCameraTarget,
+  getViewHeight,
+  getViewWidth,
+  setShipCameraTarget,
+} from "../babylon";
 import { clamp } from "./utils";
 import { WORLD_H, WORLD_W } from "./world";
 
@@ -146,6 +154,26 @@ function applyCamera(scene: Scene): void {
   camera.position.y = sceneY;
   camera.setTarget(new Vector3(sceneX, sceneY, 0));
   applyZoomToCamera(camera);
+}
+
+/**
+ * 同步舰船视角（E 模式）的跟随目标与相机焦点：
+ * 目标已不在当前对局中则退出跟随；存活时锁定船位，沉没后切回高空俯视。
+ */
+export function syncFollowedShipCamera(ships: readonly Ship[]): Ship | null {
+  const target = getShipCameraTarget() as Ship | null;
+  if (!target) return null;
+  if (!ships.includes(target)) {
+    setShipCameraTarget(null);
+    return null;
+  }
+  if (target.alive) {
+    setCameraFocus(target.x, target.y);
+  } else {
+    setCameraFocus(target.x, target.y, 2);
+    elevateOverviewCamera();
+  }
+  return target;
 }
 
 // 每帧调用：开启 AUTO_CAMERA_FOLLOW 时在手动保持期结束后平滑跟随战场，然后把焦点写入相机。

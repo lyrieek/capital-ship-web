@@ -19,7 +19,7 @@ import type { GameState } from "./types";
 import type { Ship } from "../ship/ship";
 import { H, W } from "./utils";
 import type { ViewportSize } from "./viewport";
-import { getCameraFocus, resetCameraFocus, setCameraFocus, updateCameraFocus } from "./camera-focus";
+import { getCameraFocus, resetCameraFocus, setCameraFocus, syncFollowedShipCamera, updateCameraFocus } from "./camera-focus";
 import { bindPointerInput, ShipSelection } from "./selection";
 import { issueSelectionSail } from "./movement";
 import { resetManualAim, updateManualAim } from "./manual-aim";
@@ -28,7 +28,6 @@ import type { RestrictAreaImpl } from "./RestrictAreaImpl";
 import {
   applyZoomToCamera,
   createBabylonScene,
-  elevateOverviewCamera,
   getCameraHeading,
   getShipCameraTarget,
   getViewHeight,
@@ -36,11 +35,9 @@ import {
   isShipFreeLook,
   resetCameraViewState,
   setCameraBaseSize,
-  setShipCameraTarget,
   updateCameraEffect,
   updateCameraViewMode,
 } from "../babylon";
-import { emitWake } from "./fx";
 import { createParticleFx, type ParticleFx } from "./particle-fx";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
 import { createShipVisual, disposeShipVisual, type ShipVisual, RG_SHIP, syncShipVisual } from "../ship/render-visual";
@@ -53,15 +50,6 @@ import type { Port } from "./port";
 // 世界 Z 只表示真实 3D 高度（地形）和必要的共面深度偏移，不再当图层序号。
 const RG_WATER = 0;
 const RG_FX = 2;
-// 尾流发射速度门槛（px/s）：低于此速度不发尾流，避免原地转圈刷粒子
-const WAKE_MIN_SPEED = 6;
-// 尾流从船尾外侧的偏移距离，避免与船体贴图重叠
-const WAKE_TAIL_OFFSET = 14;
-// 尾流按航迹距离发射（世界单位）：船每走这么远才发一次，而不是每帧都发。
-// 帧率无关，高刷屏不会成倍增加粒子；密度仍足够让泡沫带连续。
-const WAKE_EMIT_SPACING = 5;
-// 每艘船上一次发射尾迹时的位置，用于按距离节流
-const wakeTrailPoints = new WeakMap<Ship, { x: number; y: number }>();
 
 // 场景资源
 let engine: Engine | null = null;
@@ -483,28 +471,14 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   const syncStart = performance.now();
   // 限制区虚线缓慢流动：只改顶点缓冲，不重建网格
   for (const area of restrictAreas ?? []) area.update(dt);
-  // 舰船视角：跟随目标存活时保持焦点同步；目标沉没后切换为自动俯视并抬高视角
   const activeCamera = scene.activeCamera as FreeCamera | null;
-  const shipTarget = getShipCameraTarget();
-  if (shipTarget) {
-    if (!game.ships.includes(shipTarget as Ship)) {
-      setShipCameraTarget(null);
-    } else if (shipTarget.alive) {
-      setCameraFocus(shipTarget.x, shipTarget.y);
-    } else {
-      setCameraFocus(shipTarget.x, shipTarget.y, 2);
-      elevateOverviewCamera();
-      if (activeCamera) applyZoomToCamera(activeCamera);
-      oceanSurface?.setViewHeight(getViewHeight());
-    }
-  }
-  const activeShipTarget = getShipCameraTarget() as Ship | null;
+  const shipTarget = syncFollowedShipCamera(game.ships);
   if (game.over) {
     cancelTorpedoAim();
   } else {
-    syncTorpedoAim(activeShipTarget ? [activeShipTarget] : (shipSelection?.list ?? []));
+    syncTorpedoAim(shipTarget ? [shipTarget] : (shipSelection?.list ?? []));
   }
-  const cursorActive = Boolean((activeShipTarget && activeShipTarget.alive && !isShipFreeLook()) || isTorpedoAiming());
+  const cursorActive = Boolean((shipTarget && shipTarget.alive && !isShipFreeLook()) || isTorpedoAiming());
   if (cursorActive !== lastCrosshairCursorActive) {
     lastCrosshairCursorActive = cursorActive;
     scene.defaultCursor = cursorActive ? "crosshair" : "default";
@@ -539,25 +513,6 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   const tShips0 = performance.now();
   syncShips(game);
   syncPorts(game);
-  // 船尾迹：存活且航速超过门槛的船，每走 WAKE_EMIT_SPACING 世界单位才在船尾发一次粒子。
-  // 沉船 / 停船后清掉记录，屏上残留粒子按各自生命自然淡出，稳定消失、无残留。
-  for (const ship of game.ships) {
-    if (!ship.alive) {
-      wakeTrailPoints.delete(ship);
-      continue;
-    }
-    const speed = Math.hypot(ship.vx, ship.vy);
-    if (speed < WAKE_MIN_SPEED) {
-      wakeTrailPoints.delete(ship);
-      continue;
-    }
-    const last = wakeTrailPoints.get(ship);
-    if (last && Math.hypot(ship.x - last.x, ship.y - last.y) < WAKE_EMIT_SPACING) continue;
-    wakeTrailPoints.set(ship, { x: ship.x, y: ship.y });
-    const tailX = ship.x - Math.cos(ship.angle) * (ship.len / 2 + WAKE_TAIL_OFFSET);
-    const tailY = ship.y - Math.sin(ship.angle) * (ship.len / 2 + WAKE_TAIL_OFFSET);
-    emitWake(tailX, tailY, ship.angle, speed);
-  }
   const shipsMs = performance.now() - tShips0;
 
   const tFx0 = performance.now();

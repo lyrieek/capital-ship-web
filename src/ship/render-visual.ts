@@ -1,6 +1,7 @@
 // 舰船可视对象的创建：主游戏与 playground 共用同一套，避免重复实现。
 // 选择/输入由 game/selection.ts 的 bindPointerInput 统一处理；此处只负责 Mesh / 贴图 / 选中圈的创建。
 import { Color3, type LinesMesh, MeshBuilder, ShaderMaterial, StandardMaterial, Vector3, type Mesh, type Scene } from "@babylonjs/core";
+import { emitWake } from "../game/fx";
 import { MAIN_TURRET_BARREL, MAIN_TURRET_RADIUS } from "../game/textures";
 import { createSelectionRing, type SelectionRing } from "../game/selection";
 import { P } from "../game/utils";
@@ -25,6 +26,13 @@ const TURRET_KICK = 3.2;
 const NAV_BAND_WIDTH = 12;
 const NAV_TARGET_SIZE = 32;
 const NAV_MIN_LENGTH = 4;
+
+// 尾流发射速度门槛（px/s）：低于此速度不发尾流，避免原地转圈刷粒子
+const WAKE_MIN_SPEED = 6;
+// 尾流从船尾外侧的偏移距离，避免与船体贴图重叠
+const WAKE_TAIL_OFFSET = 14;
+// 尾流按航迹距离发射（世界单位）：船每走这么远才发一次，保证与帧率无关
+const WAKE_EMIT_SPACING = 5;
 
 const NAV_LINE_VERTEX_SHADER = `
 precision highp float;
@@ -232,6 +240,8 @@ export interface ShipVisual {
   prevAngle: number;
   roll: number;
   bobPhase: number;
+  /** 上一次发射尾流的世界坐标，用于按航迹距离节流 */
+  lastWakePoint: { x: number; y: number } | null;
   /** 每门炮的射程扇形（选中时显示，1秒可转角度）：fill 是填充区域，edge 是合并后的边缘线 */
   rangeArcs: { fill: Mesh; edge: LinesMesh }[];
 }
@@ -392,6 +402,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     prevAngle: ship.angle,
     roll: 0,
     bobPhase: ((ship.x * 0.13 + ship.y * 0.29) % (Math.PI * 2)) + Math.PI,
+    lastWakePoint: null,
     rangeArcs,
   };
 }
@@ -533,9 +544,23 @@ export function updateShipNavigationLine(visual: ShipVisual, ship: Ship, scene: 
   visual.navTarget.setEnabled(true);
 }
 
+function syncShipWake(ship: Ship, visual: ShipVisual): void {
+  const speed = Math.hypot(ship.vx, ship.vy);
+  if (speed < WAKE_MIN_SPEED) {
+    visual.lastWakePoint = null;
+    return;
+  }
+  const last = visual.lastWakePoint;
+  if (last && Math.hypot(ship.x - last.x, ship.y - last.y) < WAKE_EMIT_SPACING) return;
+  visual.lastWakePoint = { x: ship.x, y: ship.y };
+  const tailX = ship.x - Math.cos(ship.angle) * (ship.len / 2 + WAKE_TAIL_OFFSET * visual.shipSize);
+  const tailY = ship.y - Math.sin(ship.angle) * (ship.len / 2 + WAKE_TAIL_OFFSET * visual.shipSize);
+  emitWake(tailX, tailY, ship.angle, speed);
+}
+
 /**
  * 把单艘舰船的运行状态同步到可视对象：
- * 显示/隐藏、选中圈、航行导航线、位置朝向、命中闪白、炮塔、头顶 HUD。
+ * 显示/隐藏、选中圈、航行导航线、位置朝向、命中闪白、炮塔、尾流、头顶 HUD。
  * 主游戏（game/render）与 playground（TestShip）共用，避免两套逐行重复的同步逻辑。
  */
 export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean, scene: Scene, pinStateBubble = false): void {
@@ -548,6 +573,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   visual.hud.setVisible(alive);
   visual.ring.mesh.setEnabled(alive && selected);
   if (!alive) {
+    visual.lastWakePoint = null;
     // 船已阵亡：导航虚线、射程扇形和头顶 HUD 必须一起隐藏，否则会残留在海面上
     visual.line?.setEnabled(false);
     visual.navTarget?.setEnabled(false);
@@ -617,6 +643,9 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
 
   // 选中时显示每门炮的射程弧（1秒可转区域）
   syncRangeArcs(visual, ship, selected);
+
+  // 航行尾流粒子（按航迹距离节流）
+  syncShipWake(ship, visual);
 
   visual.hud.sync(ship, pinStateBubble);
 }
