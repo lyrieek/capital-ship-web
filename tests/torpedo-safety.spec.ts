@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+// oxlint-disable-next-line max-lines-per-function
 test.describe("港口与自动鱼雷安全射界 E2E 测试", () => {
   test.setTimeout(25_000);
 
@@ -7,7 +8,7 @@ test.describe("港口与自动鱼雷安全射界 E2E 测试", () => {
     await page.goto("/?hideHeader=1", { timeout: 10_000 });
 
     const portCheckbox = page.locator('.map-select-option input[type="checkbox"]');
-    await expect(portCheckbox).toBeVisible({ timeout: 8_000 });
+    await expect(portCheckbox).toBeVisible({ timeout: 8000 });
     await expect(portCheckbox).not.toBeChecked();
     await portCheckbox.check();
     await expect(portCheckbox).toBeChecked();

@@ -12,7 +12,7 @@ import {
   type SkyDome,
 } from "../expanse";
 import { createWeaponRender, getWeaponSpec, type WeaponRender } from "../weapons";
-import { createTerrainRender, getTerrainField, type TerrainRender } from "../terrain";
+import { getTerrainField, TerrainRender } from "../terrain";
 import { getGameInstance } from "./Game";
 import { attachPerfScene, detachPerfScene, recordRenderBreakdown, recordSceneStats } from "./perf";
 import type { GameState } from "./types";
@@ -250,7 +250,7 @@ function createTerrain() {
   // 这里只把同一份数据画出来，避免两处各建一份、对不上。
   const field = getTerrainField();
   if (!field) return;
-  terrainRender = createTerrainRender({ scene: scene!, style: field.style, renderingGroupId: RG_SHIP });
+  terrainRender = new TerrainRender({ scene: scene!, style: field.style, renderingGroupId: RG_SHIP });
   terrainRender.sync(field.items);
 }
 

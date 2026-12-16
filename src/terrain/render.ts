@@ -50,16 +50,6 @@ export interface TerrainPortState {
   hitFlash: number;
 }
 
-/** 地物渲染句柄 */
-export interface TerrainRender {
-  /** 按数据创建 / 更新 / 移除可视对象 */
-  sync(items: readonly TerrainItem[]): void;
-  /** 同步港口受击闪白与摧毁状态（停止吊臂、隐藏旗帜、废墟化压暗） */
-  syncPorts(ports: readonly TerrainPortState[]): void;
-  /** 释放全部资源 */
-  dispose(): void;
-}
-
 interface AnimatedShipyardPart {
   id: string;
   kind: "crane" | "flag";
@@ -133,60 +123,119 @@ function createAnimatedShipyardParts(
   return result;
 }
 
-/** 创建地物渲染器 */
-export function createTerrainRender(options: TerrainRenderOptions): TerrainRender {
-  const { scene } = options;
-  const style = options.style ?? TROPICAL_STYLE;
-  const renderingGroupId = options.renderingGroupId ?? TERRAIN_RENDERING_GROUP;
-  const z = options.z ?? TERRAIN_Z;
+/** 地物渲染器：负责把 TerrainItem 列表同步为 Babylon 网格并管理生命周期 */
+export class TerrainRender {
+  private readonly scene: Scene;
+  private readonly style: TerrainStyle;
+  private readonly renderingGroupId: number;
+  private readonly z: number;
 
   // 碰撞不在这里：地物只负责画，舰船 vs 地形的判定在 game/collision.ts。
   // 材质按类型缓存：同类型地物共用一份，几何形状差异靠 seed 体现在网格上
-  const materials = new Map<TerrainKind, StandardMaterial>();
+  private readonly materials = new Map<TerrainKind, StandardMaterial>();
   // 静态合批后的网格：每类地物一个 Mesh
-  const batches = new Map<TerrainKind, Mesh>();
+  private readonly batches = new Map<TerrainKind, Mesh>();
   // 浅滩 / 碎浪裙边：所有岛屿与礁石共享同一份半透明合批（1 次绘制）
-  let shoalBatch: Mesh | null = null;
-  let shoalMaterial: StandardMaterial | null = null;
+  private shoalBatch: Mesh | null = null;
+  private shoalMaterial: StandardMaterial | null = null;
   // 岛屿 3D 装饰：树木、灌木、岩石、土壤堆（各 1 次 thin instance 绘制）
-  let treeForest: Mesh | null = null;
-  let bushForest: Mesh | null = null;
-  let rockBatch: Mesh | null = null;
-  let moundBatch: Mesh | null = null;
+  private treeForest: Mesh | null = null;
+  private bushForest: Mesh | null = null;
+  private rockBatch: Mesh | null = null;
+  private moundBatch: Mesh | null = null;
   // 船厂独立实例（支持每座港口独立的受击闪白与摧毁压暗）
-  const shipyardEntries = new Map<string, ShipyardInstance>();
+  private readonly shipyardEntries = new Map<string, ShipyardInstance>();
   // 船厂长期动画部件（龙门吊臂左右晃动 + 阵营旗帜飘动）
-  let animatedParts: AnimatedShipyardPart[] = [];
-  let animObserver: Observer<Scene> | null = null;
+  private animatedParts: AnimatedShipyardPart[] = [];
+  private animObserver: Observer<Scene> | null = null;
 
-  function getMaterial(kind: TerrainKind): StandardMaterial {
-    const existing = materials.get(kind);
+  constructor(options: TerrainRenderOptions) {
+    this.scene = options.scene;
+    this.style = options.style ?? TROPICAL_STYLE;
+    this.renderingGroupId = options.renderingGroupId ?? TERRAIN_RENDERING_GROUP;
+    this.z = options.z ?? TERRAIN_Z;
+  }
+
+  /** 按数据创建 / 更新 / 移除可视对象 */
+  sync(items: readonly TerrainItem[]): void {
+    // 释放旧合批
+    for (const batch of this.batches.values()) batch.dispose();
+    this.batches.clear();
+    // 岛屿与礁石静态合批；船厂保留每座独立实例以支持受击闪白与摧毁态
+    for (const kind of TERRAIN_KINDS) {
+      if (kind === "shipyard") continue;
+      const batch = this.buildBatch(kind, items);
+      if (batch) this.batches.set(kind, batch);
+    }
+
+    this.buildShipyards(items);
+    this.buildShoalBatch(items);
+    this.buildIslandDecorations(items);
+    this.buildAnimatedShipyardParts(items);
+  }
+
+  /** 同步港口受击闪白与摧毁状态（停止吊臂、隐藏旗帜、废墟化压暗） */
+  syncPorts(ports: readonly TerrainPortState[]): void {
+    for (const port of ports) {
+      const entry = this.shipyardEntries.get(port.id);
+      if (!entry) continue;
+
+      if (entry.alive !== port.alive) {
+        entry.alive = port.alive;
+        if (!port.alive) this.markPortDestroyed(entry, port.id);
+      }
+
+      if (Math.abs(port.hitFlash - entry.lastFlash) > 0.01) {
+        entry.lastFlash = port.hitFlash;
+        const flash = Math.max(0, Math.min(1, port.hitFlash));
+        entry.material.emissiveColor.set(flash * 0.72, flash * 0.62, flash * 0.52);
+      }
+    }
+  }
+
+  /** 释放全部资源 */
+  dispose(): void {
+    this.disposeAnimatedShipyardParts();
+    this.disposeShipyards();
+    for (const batch of this.batches.values()) batch.dispose();
+    this.batches.clear();
+    this.shoalBatch?.dispose();
+    this.shoalBatch = null;
+    this.shoalMaterial?.dispose();
+    this.shoalMaterial = null;
+    this.disposeDecorations();
+    for (const material of this.materials.values()) material.dispose();
+    this.materials.clear();
+  }
+
+  private getMaterial(kind: TerrainKind): StandardMaterial {
+    const existing = this.materials.get(kind);
     if (existing) return existing;
-    const material = FACTORIES[kind].createMaterial(`terrainMaterial_${kind}`, scene);
+    const material = FACTORIES[kind].createMaterial(`terrainMaterial_${kind}`, this.scene);
     // 地物材质是静态的：冻结后跳过每帧的 effect/define 检查
     material.freeze();
-    materials.set(kind, material);
+    this.materials.set(kind, material);
     return material;
   }
 
-  function createMesh(item: TerrainItem): Mesh {
+  private createMesh(item: TerrainItem): Mesh {
     const spec = getTerrainSpec(item.kind);
     const mesh =
       item.kind === "island"
-        ? createIslandMesh(`terrain_${item.id}`, scene, spec, item, style)
-        : FACTORIES[item.kind].createMesh(`terrain_${item.id}`, scene, spec, item);
-    mesh.material = getMaterial(item.kind);
-    mesh.renderingGroupId = renderingGroupId;
+        ? createIslandMesh(`terrain_${item.id}`, this.scene, spec, item, this.style)
+        : FACTORIES[item.kind].createMesh(`terrain_${item.id}`, this.scene, spec, item);
+    mesh.material = this.getMaterial(item.kind);
+    mesh.renderingGroupId = this.renderingGroupId;
     // TODO: 地物是否参与拾取（点击查看名称 / 耐久）？需要时改 true，并把 id / kind 挂到 metadata
     mesh.isPickable = false;
     return mesh;
   }
 
-  function applyTransform(mesh: Mesh, item: TerrainItem): void {
+  private applyTransform(mesh: Mesh, item: TerrainItem): void {
     const scale = item.scale ?? 1;
     // 网格可能被冻结过（见下），更新前先解冻
     mesh.unfreezeWorldMatrix();
-    mesh.position.copyFrom(worldToScene(item.x, item.y, z));
+    mesh.position.copyFrom(worldToScene(item.x, item.y, this.z));
     // 绕 Z 轴旋转 = 在海平面内打转（Z 是高度轴）。
     // 注意：rotation 存的是世界角度（Y 向下、顺时针为正），场景坐标 Y 向上，
     // 所以这里必须取反，否则船厂的“靠陆 / 靠海”会整个翻转。
@@ -196,12 +245,12 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     mesh.freezeWorldMatrix();
   }
 
-  function buildBatch(kind: TerrainKind, items: readonly TerrainItem[]): Mesh | null {
+  private buildBatch(kind: TerrainKind, items: readonly TerrainItem[]): Mesh | null {
     const meshes: Mesh[] = [];
     for (const item of items) {
       if (item.kind !== kind) continue;
-      const mesh = createMesh(item);
-      applyTransform(mesh, item);
+      const mesh = this.createMesh(item);
+      this.applyTransform(mesh, item);
       meshes.push(mesh);
     }
     if (meshes.length === 0) return null;
@@ -209,30 +258,30 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     const batch = Mesh.MergeMeshes(meshes, true, true);
     if (!batch) throw new Error(`[terrain] 地物网格合并失败: ${kind}`);
     batch.name = `terrainBatch_${kind}`;
-    batch.material = getMaterial(kind);
-    batch.renderingGroupId = renderingGroupId;
+    batch.material = this.getMaterial(kind);
+    batch.renderingGroupId = this.renderingGroupId;
     batch.isPickable = false;
     // 合批后的网格同样静态：冻结世界矩阵（identity），省掉每帧矩阵计算
     batch.freezeWorldMatrix();
     return batch;
   }
 
-  function getShoalMaterial(): StandardMaterial {
-    if (shoalMaterial) return shoalMaterial;
-    const material = new StandardMaterial("terrainMaterial_shoal", scene);
+  private getShoalMaterial(): StandardMaterial {
+    if (this.shoalMaterial) return this.shoalMaterial;
+    const material = new StandardMaterial("terrainMaterial_shoal", this.scene);
     material.diffuseColor = Color3.White();
     material.specularColor = Color3.Black();
-    material.emissiveColor = Color3.FromHexString(style.palette.shoalEmissiveHex);
+    material.emissiveColor = Color3.FromHexString(this.style.palette.shoalEmissiveHex);
     material.disableDepthWrite = true;
     material.backFaceCulling = false;
     material.freeze();
-    shoalMaterial = material;
+    this.shoalMaterial = material;
     return material;
   }
 
-  function buildShoalBatch(items: readonly TerrainItem[]): void {
-    shoalBatch?.dispose();
-    shoalBatch = null;
+  private buildShoalBatch(items: readonly TerrainItem[]): void {
+    this.shoalBatch?.dispose();
+    this.shoalBatch = null;
 
     const meshes: Mesh[] = [];
     for (const item of items) {
@@ -240,11 +289,11 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
       const spec = getTerrainSpec(item.kind);
       const mesh =
         item.kind === "island"
-          ? createIslandShoalMesh(`shoal_${item.id}`, scene, spec, item, style)
-          : createReefShoalMesh(`shoal_${item.id}`, scene, spec, item);
-      mesh.renderingGroupId = renderingGroupId;
+          ? createIslandShoalMesh(`shoal_${item.id}`, this.scene, spec, item, this.style)
+          : createReefShoalMesh(`shoal_${item.id}`, this.scene, spec, item);
+      mesh.renderingGroupId = this.renderingGroupId;
       mesh.isPickable = false;
-      applyTransform(mesh, item);
+      this.applyTransform(mesh, item);
       meshes.push(mesh);
     }
     if (meshes.length === 0) return;
@@ -252,27 +301,27 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     const batch = Mesh.MergeMeshes(meshes, true, true);
     if (!batch) throw new Error("[terrain] 浅滩裙边网格合并失败");
     batch.name = "terrainBatch_shoal";
-    batch.material = getShoalMaterial();
-    batch.renderingGroupId = renderingGroupId;
+    batch.material = this.getShoalMaterial();
+    batch.renderingGroupId = this.renderingGroupId;
     batch.isPickable = false;
     batch.hasVertexAlpha = true;
     batch.freezeWorldMatrix();
-    shoalBatch = batch;
+    this.shoalBatch = batch;
   }
 
-  function disposeDecorations(): void {
-    for (const m of [treeForest, bushForest, rockBatch, moundBatch]) {
+  private disposeDecorations(): void {
+    for (const m of [this.treeForest, this.bushForest, this.rockBatch, this.moundBatch]) {
       m?.material?.dispose();
       m?.dispose();
     }
-    treeForest = null;
-    bushForest = null;
-    rockBatch = null;
-    moundBatch = null;
+    this.treeForest = null;
+    this.bushForest = null;
+    this.rockBatch = null;
+    this.moundBatch = null;
   }
 
-  function buildIslandDecorations(items: readonly TerrainItem[]): void {
-    disposeDecorations();
+  private buildIslandDecorations(items: readonly TerrainItem[]): void {
+    this.disposeDecorations();
 
     const shipyards = items.filter((it) => it.kind === "shipyard");
     const treeInstances: PropInstance[] = [];
@@ -293,10 +342,10 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
       const surfaceZAt = (wx: number, wy: number): number => {
         const lx = (cosR * wx + sinR * wy) / scale;
         const ly = -(-sinR * wx + cosR * wy) / scale;
-        return islandSurfaceZ(lx, ly, spec, seed, style) * scale;
+        return islandSurfaceZ(lx, ly, spec, seed, this.style) * scale;
       };
 
-      const { trees, bushes } = placeIslandFoliage(item, spec.radius, shipyards, style);
+      const { trees, bushes } = placeIslandFoliage(item, spec.radius, shipyards, this.style);
       for (const t of trees) {
         treeInstances.push({
           x: base.x + t.x,
@@ -320,7 +369,7 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
         });
       }
 
-      const { rocks, mounds } = placeIslandProps(item, spec.radius, shipyards, style);
+      const { rocks, mounds } = placeIslandProps(item, spec.radius, shipyards, this.style);
       for (const rk of rocks) {
         rockInstances.push({
           x: base.x + rk.x,
@@ -345,48 +394,55 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
       }
     }
 
-    treeForest = createTreeForest("islandTrees", scene, renderingGroupId, treeInstances, style);
-    bushForest = createBushForest("islandBushes", scene, renderingGroupId, bushInstances, style);
+    this.treeForest = createTreeForest("islandTrees", this.scene, this.renderingGroupId, treeInstances, this.style);
+    this.bushForest = createBushForest("islandBushes", this.scene, this.renderingGroupId, bushInstances, this.style);
     if (rockInstances.length > 0) {
-      rockBatch = createThinInstanceBatch(
+      this.rockBatch = createThinInstanceBatch(
         "islandRocks",
-        scene,
-        createRockPrototype("islandRocks_proto", scene, style),
-        renderingGroupId,
+        this.scene,
+        createRockPrototype("islandRocks_proto", this.scene, this.style),
+        this.renderingGroupId,
         rockInstances,
       );
     }
     if (moundInstances.length > 0) {
-      moundBatch = createThinInstanceBatch(
+      this.moundBatch = createThinInstanceBatch(
         "islandMounds",
-        scene,
-        createSoilMoundPrototype("islandMounds_proto", scene, style),
-        renderingGroupId,
+        this.scene,
+        createSoilMoundPrototype("islandMounds_proto", this.scene, this.style),
+        this.renderingGroupId,
         moundInstances,
       );
     }
   }
 
-  function disposeAnimatedShipyardParts(): void {
-    if (animObserver) {
-      scene.onBeforeRenderObservable.remove(animObserver);
-      animObserver = null;
+  private disposeAnimatedShipyardParts(): void {
+    if (this.animObserver) {
+      this.scene.onBeforeRenderObservable.remove(this.animObserver);
+      this.animObserver = null;
     }
-    for (const part of animatedParts) part.mesh.dispose();
-    animatedParts.length = 0;
+    for (const part of this.animatedParts) part.mesh.dispose();
+    this.animatedParts.length = 0;
   }
 
-  function buildAnimatedShipyardParts(items: readonly TerrainItem[]): void {
-    disposeAnimatedShipyardParts();
+  private buildAnimatedShipyardParts(items: readonly TerrainItem[]): void {
+    this.disposeAnimatedShipyardParts();
     const shipyardMaterials = new Map<string, StandardMaterial>();
-    for (const [id, entry] of shipyardEntries) {
+    for (const [id, entry] of this.shipyardEntries) {
       shipyardMaterials.set(id, entry.material);
     }
-    animatedParts = createAnimatedShipyardParts(scene, items, shipyardMaterials, getMaterial("shipyard"), renderingGroupId, z);
-    if (animatedParts.length > 0) {
-      animObserver = scene.onBeforeRenderObservable.add(() => {
+    this.animatedParts = createAnimatedShipyardParts(
+      this.scene,
+      items,
+      shipyardMaterials,
+      this.getMaterial("shipyard"),
+      this.renderingGroupId,
+      this.z,
+    );
+    if (this.animatedParts.length > 0) {
+      this.animObserver = this.scene.onBeforeRenderObservable.add(() => {
         const t = performance.now() * 0.001;
-        for (const part of animatedParts) {
+        for (const part of this.animatedParts) {
           if (!part.active) continue;
           part.mesh.rotation.z = part.baseRot + Math.sin(t * part.speed + part.phase) * part.amp;
         }
@@ -394,86 +450,35 @@ export function createTerrainRender(options: TerrainRenderOptions): TerrainRende
     }
   }
 
-  function disposeShipyards(): void {
-    for (const entry of shipyardEntries.values()) {
+  private disposeShipyards(): void {
+    for (const entry of this.shipyardEntries.values()) {
       entry.mesh.dispose();
       entry.material.dispose();
     }
-    shipyardEntries.clear();
+    this.shipyardEntries.clear();
   }
 
-  function buildShipyards(items: readonly TerrainItem[]): void {
-    disposeShipyards();
+  private buildShipyards(items: readonly TerrainItem[]): void {
+    this.disposeShipyards();
     const spec = getTerrainSpec("shipyard");
     for (const item of items) {
       if (item.kind !== "shipyard") continue;
-      const mat = createShipyardMaterial(`shipyardMat_${item.id}`, scene);
-      const mesh = createShipyardMesh(`terrain_${item.id}`, scene, spec, item);
+      const mat = createShipyardMaterial(`shipyardMat_${item.id}`, this.scene);
+      const mesh = createShipyardMesh(`terrain_${item.id}`, this.scene, spec, item);
       mesh.material = mat;
-      mesh.renderingGroupId = renderingGroupId;
+      mesh.renderingGroupId = this.renderingGroupId;
       mesh.isPickable = false;
-      applyTransform(mesh, item);
-      shipyardEntries.set(item.id, { id: item.id, mesh, material: mat, alive: true, lastFlash: 0 });
+      this.applyTransform(mesh, item);
+      this.shipyardEntries.set(item.id, { id: item.id, mesh, material: mat, alive: true, lastFlash: 0 });
     }
   }
 
-  function markPortDestroyed(entry: ShipyardInstance, portId: string): void {
+  private markPortDestroyed(entry: ShipyardInstance, portId: string): void {
     entry.material.diffuseColor.set(0.32, 0.34, 0.36);
-    for (const part of animatedParts) {
+    for (const part of this.animatedParts) {
       if (part.id !== portId) continue;
       part.active = false;
       if (part.kind === "flag") part.mesh.setEnabled(false);
     }
   }
-
-  function syncPorts(ports: readonly TerrainPortState[]): void {
-    for (const port of ports) {
-      const entry = shipyardEntries.get(port.id);
-      if (!entry) continue;
-
-      if (entry.alive !== port.alive) {
-        entry.alive = port.alive;
-        if (!port.alive) markPortDestroyed(entry, port.id);
-      }
-
-      if (Math.abs(port.hitFlash - entry.lastFlash) > 0.01) {
-        entry.lastFlash = port.hitFlash;
-        const flash = Math.max(0, Math.min(1, port.hitFlash));
-        entry.material.emissiveColor.set(flash * 0.72, flash * 0.62, flash * 0.52);
-      }
-    }
-  }
-
-  function sync(items: readonly TerrainItem[]): void {
-    // 释放旧合批
-    for (const batch of batches.values()) batch.dispose();
-    batches.clear();
-    // 岛屿与礁石静态合批；船厂保留每座独立实例以支持受击闪白与摧毁态
-    for (const kind of TERRAIN_KINDS) {
-      if (kind === "shipyard") continue;
-      const batch = buildBatch(kind, items);
-      if (batch) batches.set(kind, batch);
-    }
-
-    buildShipyards(items);
-    buildShoalBatch(items);
-    buildIslandDecorations(items);
-    buildAnimatedShipyardParts(items);
-  }
-
-  function dispose(): void {
-    disposeAnimatedShipyardParts();
-    disposeShipyards();
-    for (const batch of batches.values()) batch.dispose();
-    batches.clear();
-    shoalBatch?.dispose();
-    shoalBatch = null;
-    shoalMaterial?.dispose();
-    shoalMaterial = null;
-    disposeDecorations();
-    for (const material of materials.values()) material.dispose();
-    materials.clear();
-  }
-
-  return { sync, syncPorts, dispose };
 }

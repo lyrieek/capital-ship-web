@@ -17,7 +17,6 @@ export function issueSailOrder(ship: Ship, x: number, y: number): void {
   // 手动指令覆盖当前的规避/回正状态，并重置行动模式的内部状态；
   // 同时清掉转向疲劳 / 卡位计时，让玩家指令立即得到完整的转向响应。
   ship.state = "normal";
-  ship.stateT = 0;
   ship.evasionT = 0;
   ship.target = null;
   ship.turnFatigue = 0;

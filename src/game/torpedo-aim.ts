@@ -46,6 +46,17 @@ export function setTorpedoAimPoint(x: number, y: number): void {
   aimPoint = { x, y };
 }
 
+export function cancelTorpedoAim(): void {
+  aimingActive = false;
+  aimPoint = null;
+  targetShips = [];
+  cancelHintPulseUntil = 0;
+  for (const ship of heldShips) {
+    ship.manualTorpedoHold = false;
+  }
+  heldShips.clear();
+}
+
 export function enterTorpedoAim(ships: readonly Ship[], x: number, y: number): void {
   const alive = ships.filter((ship) => ship.alive);
   if (alive.length === 0) return;
@@ -63,17 +74,6 @@ export function enterTorpedoAim(ships: readonly Ship[], x: number, y: number): v
       }
     }
   }
-}
-
-export function cancelTorpedoAim(): void {
-  aimingActive = false;
-  aimPoint = null;
-  targetShips = [];
-  cancelHintPulseUntil = 0;
-  for (const ship of heldShips) {
-    ship.manualTorpedoHold = false;
-  }
-  heldShips.clear();
 }
 
 export function confirmTorpedoAim(x: number, y: number): boolean {

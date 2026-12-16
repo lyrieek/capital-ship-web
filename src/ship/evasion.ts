@@ -9,6 +9,7 @@
  * 再按最早命中时刻反推规避速度，保证在命中前脱离。
  */
 import type { Ship, ThreatItem } from "./ship";
+import { shipBounds } from "./bounds";
 import { clamp, P, shipCapsuleClearance } from "../game/utils";
 import { getWeaponSpec } from "../weapons";
 import { getGameInstance } from "../game/Game";
@@ -77,7 +78,7 @@ function closestApproachToPoint(q: { x: number; y: number; vx: number; vy: numbe
 }
 
 // 收集所有“会在时间窗内命中本舰”的鱼雷（按舰体胶囊判定）
-function collectThreats(ship: Ship): ThreatItem[] {
+export function collectThreats(ship: Ship): ThreatItem[] {
   const game = getGameInstance();
   if (!game) return [];
   const threats: ThreatItem[] = [];
@@ -104,6 +105,29 @@ function collectThreats(ship: Ship): ThreatItem[] {
   return threats;
 }
 
+/** 查找最早到达的来袭鱼雷威胁；没有则返回 null */
+export function findThreat(ship: Ship): ThreatItem | null {
+  const threats = collectThreats(ship);
+  let best: ThreatItem | null = null;
+  for (const th of threats) {
+    if (!best || th.t < best.t) best = th;
+  }
+  return best;
+}
+
+// 规避机动时的横向偏转角（68°）
+const DODGE_ANGLE = (68 * Math.PI) / 180;
+
+/** 计算规避状态下的期望航向：朝目标 Y 偏移侧转向，到达后回正到基准航向 */
+export function computeEvasionHeading(ship: Ship): number {
+  const bounds = shipBounds(ship);
+  const targetY = clamp(ship.baseY + ship.evasionSide * ship.evasionAmplitude, bounds.minY, bounds.maxY);
+  const remainY = targetY - ship.y;
+  const forward = ship.dir > 0 ? 0 : Math.PI;
+  if (Math.abs(remainY) <= 0.5) return forward;
+  return Math.atan2(ship.evasionSide * Math.sin(DODGE_ANGLE), ship.dir * Math.cos(DODGE_ANGLE));
+}
+
 // 候选位置的最坏情况余量：对全部威胁鱼雷取“离舰体胶囊的最近距离”。
 // 这里把船心当成静止点，减去保守的半舰长，保证选择规避幅度时不会被擦边命中。
 function minClearance(ship: Ship, threats: ThreatItem[], candY: number): number {
@@ -118,28 +142,29 @@ function minClearance(ship: Ship, threats: ThreatItem[], candY: number): number 
 }
 
 // 朝某一侧逐渐加大横移，返回第一个能脱离全部威胁的幅度；到边界仍不行返回 null
-function firstClearingOffset(ship: Ship, threats: ThreatItem[], side: 1 | -1): number | null {
+function firstClearingOffset(ship: Ship, threats: ThreatItem[], side: 1 | -1, minY: number, maxY: number): number | null {
   for (let offset = BASE_AMPLITUDE; offset <= MAX_AMPLITUDE; offset += AMPLITUDE_STEP) {
-    const candY = clamp(ship.y + side * offset, P.yMin, P.yMax);
+    const candY = clamp(ship.y + side * offset, minY, maxY);
     if (minClearance(ship, threats, candY) >= CLEAR_MARGIN) return offset;
     // 已被 Y 边界夹住，再加大幅度也到不了更远，这一侧放弃
-    if (side > 0 ? candY >= P.yMax : candY <= P.yMin) return null;
+    if (side > 0 ? candY >= maxY : candY <= minY) return null;
   }
   return null;
 }
 
 // 选择规避方案：优先能脱离且幅度更小的一侧；两侧都脱离不了时取最坏余量最大的一侧
 function chooseManeuver(ship: Ship, threats: ThreatItem[], hitY: number): { side: 1 | -1; amplitude: number } {
+  const { minY, maxY } = shipBounds(ship);
   let bestSide: 1 | -1 = hitY > ship.y ? -1 : 1;
   let bestOffset = Infinity;
   let roomOfBest = -Infinity;
   let found = false;
 
   for (const side of [-1, 1] as const) {
-    const offset = firstClearingOffset(ship, threats, side);
+    const offset = firstClearingOffset(ship, threats, side, minY, maxY);
     if (offset === null) continue;
     // 两侧都能脱离时：幅度更小的优先；幅度相同则选离 Y 边界更远、机动空间更大的一侧
-    const room = side > 0 ? P.yMax - ship.y : ship.y - P.yMin;
+    const room = side > 0 ? maxY - ship.y : ship.y - minY;
     if (offset < bestOffset - 1e-6 || (Math.abs(offset - bestOffset) <= 1e-6 && room > roomOfBest)) {
       bestSide = side;
       bestOffset = offset;
@@ -153,7 +178,7 @@ function chooseManeuver(ship: Ship, threats: ThreatItem[], hitY: number): { side
   let bestClear = -Infinity;
   bestSide = hitY > ship.y ? -1 : 1;
   for (const side of [-1, 1] as const) {
-    const candY = clamp(ship.y + side * MAX_AMPLITUDE, P.yMin, P.yMax);
+    const candY = clamp(ship.y + side * MAX_AMPLITUDE, minY, maxY);
     const clear = minClearance(ship, threats, candY);
     if (clear > bestClear) {
       bestClear = clear;

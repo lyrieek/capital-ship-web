@@ -15,7 +15,7 @@ const READY_EPSILON = 0.05;
 
 function resolveMainGunCooldown(ship: Ship): number {
   const cds = ship.turretCDs;
-  if (!cds || cds.length === 0) return Math.max(0, ship.gunCD);
+  if (!cds || cds.length === 0) return 0;
   const activeIdx = ship.gunMode === "aftOnly" ? cds.length - 1 : 0;
   const primary = Math.max(0, cds[activeIdx] ?? 0);
   if (primary > READY_EPSILON) return primary;

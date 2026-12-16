@@ -77,6 +77,10 @@ export interface TorpedoVolley {
   /** 齐射开始时锁定的瞄准点 */
   aimX: number;
   aimY: number;
+  /** 是否跳过友舰/友方港口误伤检查（手动齐射时继承自首次发射） */
+  skipFriendlyCheck: boolean;
+  /** 是否检查地形遮挡（手动齐射时继承自首次发射） */
+  checkTerrain: boolean;
 }
 
 export interface ShipConfig {
@@ -176,11 +180,9 @@ export interface Ship extends ShipConfig {
    * normal-正常，dodge-规避（沿用旧命名以兼容 HUD/i18n）
    */
   state: "normal" | "dodge";
-  // 状态计时器
-  stateT: number;
   // 规避计时器
   evasionT: number;
-  // 规避方向：1-上，-1-下
+  // 规避方向：1-向下（+Y），-1-向上（-Y）
   evasionSide: 1 | -1;
   // 规避行为实现
   evasionBehavior: EvasionBehavior;
@@ -192,8 +194,6 @@ export interface Ship extends ShipConfig {
   readonly vx: number;
   // Y方向速度
   readonly vy: number;
-  // 主炮冷却时间
-  gunCD: number;
   // 各门炮塔的独立装填冷却（秒）
   readonly turretCDs: readonly number[];
   // 主炮射界模式：all-全部炮塔；aftOnly-只允许舰尾炮塔开火（鱼雷艇后撤时）
@@ -210,8 +210,6 @@ export interface Ship extends ShipConfig {
   turretRecoil: number[];
   // 每门炮在舰体本地坐标系下的当前朝向（弧度，受各自射界限制）
   turretAngles: number[];
-  // 主炮当前瞄准角度（朝向目标，平滑转向）
-  aimAngle: number;
   // 手动指定的射击点：炮管先转向该点，对准后才开火；null 表示没有手动指令
   aimOrder: SailOrder | null;
   // E 模式单船视角接管标志：开启期间主炮跟随玩家鼠标，不被 AI 自动索敌抢占
