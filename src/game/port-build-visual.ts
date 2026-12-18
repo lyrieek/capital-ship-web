@@ -1,5 +1,6 @@
 import { Color3, StandardMaterial, type Scene } from "@babylonjs/core";
 import { worldToScene } from "../babylon";
+import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "../ship/hull-spec";
 import { createLitShipMaterial, createShipHullMesh, createShipTorpedoTubeMesh, getTurretPivotOffset } from "../ship/model-3d";
 import { RG_SHIP } from "../ship/render-visual";
 import { getShipClassSpec, turretRestAngle } from "../ship/ship-class";
@@ -7,7 +8,6 @@ import { getTeamColors } from "../ship/create-ship";
 import { getTerrainSpec } from "../terrain/spec";
 import { toShipyardWorld } from "../terrain/shipyard-zone";
 import { createTurret3D, type Turret3DObject } from "../weapons";
-import { MAIN_TURRET_BARREL, MAIN_TURRET_RADIUS } from "./textures";
 import type { Port } from "./port";
 
 const SILHOUETTE_ALPHA = 0.3;
@@ -61,8 +61,8 @@ export function createPortBuildVisual(port: Port, scene: Scene): PortBuildVisual
       name: `portBuildTurret_${port.id}_${i}`,
       scene,
       variant,
-      radius: MAIN_TURRET_RADIUS,
-      barrelLen: MAIN_TURRET_BARREL,
+      radius: classSpec.hull.turretRadius ?? DEFAULT_TURRET_RADIUS,
+      barrelLen: classSpec.hull.turretBarrelLen ?? DEFAULT_TURRET_BARREL,
       lightHex: light,
       darkHex: dark,
       scale: mount.scale,

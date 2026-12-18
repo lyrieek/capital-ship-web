@@ -1,10 +1,17 @@
-// 舰种（舰级）数据表：尺寸、生命值、炮塔布局与鱼雷齐射数量集中在这里。
-// 具体舰船类（TorpedoBoat / Frigate）只负责声明自己使用哪一份配置，
-// 数值平衡、调试页展示和后续主游戏刷新都读同一张表。
+// 舰种（舰级）数据表与运行时注册表：尺寸、生命值、3D 舰体结构、炮塔布局与鱼雷齐射数量集中在这里。
+// 具体舰船类（TorpedoBoat / Frigate）与未来自定义舰船预设均通过同一份 ShipClassSpec 驱动，
+// 数值平衡、3D 渲染、调试页展示和后续舰船编辑器都读同一份配置。
 import { P } from "../game/utils";
+import { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, type ShipHullSpec } from "./hull-spec";
 
-/** 已实现的舰种 */
-export type ShipClassId = "torpedoBoat" | "frigate";
+/** 内置基础舰种 */
+export type BuiltinShipClassId = "torpedoBoat" | "frigate";
+
+/** 舰种标识：支持内置舰种与编辑器注册的自定义舰种 */
+export type ShipClassId = string;
+
+/** 舰种行为 AI 模板类型 */
+export type ShipActionType = "torpedoBoat" | "frigate";
 
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
@@ -39,6 +46,12 @@ export interface ShipClassSpec {
   id: ShipClassId;
   /** 舰种名称的 i18n key */
   nameKey: string;
+  /** 自定义舰种直显名称（无对应 i18n key 时使用） */
+  name?: string;
+  /** 行为 AI 模板；缺省按内置 id 推算（frigate -> frigate，其余 -> torpedoBoat） */
+  actionType?: ShipActionType;
+  /** UI 色条默认基准色；缺省使用鱼雷艇基色 */
+  baseColors?: { light: string; dark: string };
   /** 舰长（世界像素） */
   len: number;
   /** 舰宽（世界像素） */
@@ -57,14 +70,18 @@ export interface ShipClassSpec {
   torpedoSalvoMax: number;
   /** 被摧毁后的下沉时长（秒，按游戏时间） */
   sinkDuration: number;
+  /** 3D 舰体几何与上层建筑模块配置 */
+  hull: ShipHullSpec;
 }
 
-/** 舰种参数表 */
-export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
+/** 内置舰种参数表 */
+export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
   // 鱼雷艇：现有舰船的默认形态，体积小、速度快，两门炮（舰首主炮 + 舰尾副炮）
   torpedoBoat: {
     id: "torpedoBoat",
     nameKey: "ship.class.torpedoBoat",
+    actionType: "torpedoBoat",
+    baseColors: { light: "#7cc4ff", dark: "#1d5c9e" },
     len: 100,
     wid: 26,
     maxHp: 150,
@@ -78,11 +95,76 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
     sinkDuration: 5,
+    hull: {
+      bowLength: DEFAULT_SHIP_BOW,
+      draft: 1.8,
+      waterlineHeight: 0.6,
+      freeboard: 4.8,
+      deckThick: 0.7,
+      barbetteHeight: 1.3,
+      turretRadius: DEFAULT_TURRET_RADIUS,
+      turretBarrelLen: DEFAULT_TURRET_BARREL,
+      modules: [
+        {
+          id: "bridge",
+          kind: "bridge",
+          xRatio: -0.01,
+          lenRatio: 0.14,
+          widRatio: 0.52,
+          height: 6.0,
+          tier1Ratio: 0.64,
+          tier2: { lenScale: 0.62, widScale: 0.72, xShiftRatio: 0.1 },
+        },
+        {
+          kind: "mast",
+          mountOn: "bridge",
+          xRatio: 0.0168,
+          height: 5.2,
+          baseDia: 1.3,
+          yardWidRatio: 0.36,
+        },
+        {
+          kind: "funnel",
+          xRatio: -0.125,
+          widRatio: 0.21,
+          height: 5.0,
+          capHeight: 0.7,
+          capZOffset: 0.25,
+        },
+        {
+          kind: "torpedoPod",
+          xRatio: -0.08,
+          yRatio: 0.35,
+          mirrorY: true,
+          tubeLen: 12.5,
+          tubeDia: 1.45,
+          tubeCount: 2,
+          yawRad: 0.14,
+        },
+        {
+          kind: "breakwater",
+          xRatio: 0.33,
+          halfSpanWidRatio: 0.24,
+        },
+        {
+          kind: "box",
+          xRatio: -0.41,
+          yRatio: 0.22,
+          mirrorY: true,
+          len: 5.5,
+          wid: 2.2,
+          height: 1.2,
+          color: "barbette",
+        },
+      ],
+    },
   },
   // 护卫舰：舰体更大、更耐打，三门炮（舰首 / 舰体中部 / 舰尾），鱼雷数量与鱼雷艇一致
   frigate: {
     id: "frigate",
     nameKey: "ship.class.frigate",
+    actionType: "frigate",
+    baseColors: { light: "#ffb86b", dark: "#b85c2a" },
     len: 150,
     wid: 36,
     maxHp: 360,
@@ -98,13 +180,135 @@ export const SHIP_CLASS_SPECS: Record<ShipClassId, ShipClassSpec> = {
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
     sinkDuration: 7,
+    hull: {
+      bowLength: DEFAULT_SHIP_BOW,
+      draft: 2.5,
+      waterlineHeight: 0.6,
+      freeboard: 7.2,
+      deckThick: 0.9,
+      barbetteHeight: 1.8,
+      turretRadius: DEFAULT_TURRET_RADIUS,
+      turretBarrelLen: DEFAULT_TURRET_BARREL,
+      modules: [
+        {
+          id: "bridge",
+          kind: "bridge",
+          xRatio: 0.155,
+          lenRatio: 0.12,
+          widRatio: 0.54,
+          height: 9.8,
+          tier1Ratio: 0.52,
+          wings: { lenScale: 0.45, widRatio: 0.76, height: 1.1, xShiftRatio: 0.08, zOffset: 0.4 },
+          tier2: { lenScale: 0.64, widScale: 0.7, xShiftRatio: 0.06 },
+        },
+        {
+          kind: "mast",
+          mountOn: "bridge",
+          xRatio: -0.0144,
+          height: 8.2,
+          baseDia: 1.8,
+          yardWidRatio: 0.44,
+        },
+        {
+          kind: "funnel",
+          xRatio: -0.115,
+          widRatio: 0.26,
+          height: 8.2,
+          capHeight: 0.9,
+          capZOffset: 0.35,
+        },
+        {
+          id: "aftHouse",
+          kind: "box",
+          xRatio: -0.225,
+          lenRatio: 0.095,
+          widRatio: 0.44,
+          height: 4.2,
+          color: "bridge",
+        },
+        {
+          kind: "mast",
+          mountOn: "aftHouse",
+          xRatio: 0,
+          height: 4.6,
+          baseDia: 1.2,
+          yardWidRatio: 0.28,
+        },
+        {
+          kind: "torpedoPod",
+          xRatio: -0.17,
+          yRatio: 0.36,
+          mirrorY: true,
+          tubeLen: 14.5,
+          tubeDia: 1.35,
+          tubeCount: 3,
+          yawRad: 0.12,
+        },
+        {
+          kind: "box",
+          xRatio: -0.11,
+          yRatio: 0.38,
+          mirrorY: true,
+          len: 9.5,
+          wid: 3.0,
+          height: 2.0,
+          zLift: 1.3,
+          color: "lifeboat",
+        },
+        {
+          kind: "breakwater",
+          xRatio: 0.385,
+          halfSpanWidRatio: 0.25,
+        },
+        {
+          kind: "box",
+          xRatio: -0.455,
+          len: 11,
+          widRatio: 0.48,
+          height: 0.45,
+          zLift: 0.22,
+          color: "barbette",
+        },
+      ],
+    },
   },
 };
 
-/** 取舰种参数；未知舰种由调用方保证不会传入 */
-export function getShipClassSpec(id: ShipClassId): ShipClassSpec {
-  return SHIP_CLASS_SPECS[id];
+/** 运行时舰种注册表（初始包含内置舰种，支持编辑器注册/更新自定义舰种） */
+const shipClassRegistry = new Map<string, ShipClassSpec>([
+  ["torpedoBoat", SHIP_CLASS_SPECS.torpedoBoat],
+  ["frigate", SHIP_CLASS_SPECS.frigate],
+]);
+
+/** 全部内置舰种（按展示顺序） */
+export const SHIP_CLASS_IDS: BuiltinShipClassId[] = ["torpedoBoat", "frigate"];
+
+export function isBuiltinShipClass(id: string): id is BuiltinShipClassId {
+  return id === "torpedoBoat" || id === "frigate";
 }
 
-/** 全部舰种（按展示顺序） */
-export const SHIP_CLASS_IDS: ShipClassId[] = ["torpedoBoat", "frigate"];
+/** 注册或覆盖一个舰种配置（供编辑器或自定义预设使用） */
+export function registerShipClass(spec: ShipClassSpec): void {
+  shipClassRegistry.set(spec.id, spec);
+}
+
+/** 注销自定义舰种（内置舰种不可注销） */
+export function unregisterShipClass(id: ShipClassId): boolean {
+  if (isBuiltinShipClass(id)) return false;
+  return shipClassRegistry.delete(id);
+}
+
+/** 判断舰种标识是否已注册 */
+export function hasShipClass(id: string): id is ShipClassId {
+  return shipClassRegistry.has(id);
+}
+
+/** 获取全部已注册舰种 id（内置顺序优先，后接自定义舰种） */
+export function getShipClassIds(): ShipClassId[] {
+  return [...shipClassRegistry.keys()];
+}
+
+/** 取舰种参数；未知 id 时安全回落到 torpedoBoat */
+export function getShipClassSpec(id: ShipClassId): ShipClassSpec {
+  return shipClassRegistry.get(id) ?? SHIP_CLASS_SPECS.torpedoBoat;
+}

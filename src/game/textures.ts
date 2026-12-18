@@ -1,4 +1,5 @@
 // DynamicTexture 的矢量绘制：沿用原有 Canvas 2D 画法，只是绘制到贴图上下文上
+import { DEFAULT_SHIP_BOW, DEFAULT_TURRET_RADIUS } from "../ship/hull-spec";
 import { getShipClassSpec } from "../ship/ship-class";
 import type { Ship } from "../ship/ship";
 
@@ -6,12 +7,12 @@ import type { Ship } from "../ship/ship";
 // 炮弹 / 鱼雷的绘制已抽离到 src/weapons/cannon.ts、src/weapons/torpedo.ts
 // 炮塔的绘制已抽离到 src/weapons/launcher.ts，由 ship/render-visual.ts 单独作成子 Mesh
 
-// 舰体船首段的长度（世界单位，shipSize = 1 时）
-export const SHIP_BOW = 26;
-
-// 主炮：炮座半径 / 炮管长度（世界单位，shipSize = 1 时）
-export const MAIN_TURRET_RADIUS = 9;
-export const MAIN_TURRET_BARREL = 21;
+// 舰体船首段的长度与主炮尺寸常量已统一迁移到 src/ship/hull-spec.ts，这里保留导出以兼容旧 2D 贴图调用方
+export {
+  DEFAULT_SHIP_BOW as SHIP_BOW,
+  DEFAULT_TURRET_BARREL as MAIN_TURRET_BARREL,
+  DEFAULT_TURRET_RADIUS as MAIN_TURRET_RADIUS,
+} from "../ship/hull-spec";
 
 /**
  * 绘制舰体贴图（不含炮塔）。
@@ -21,7 +22,7 @@ export const MAIN_TURRET_BARREL = 21;
 export function paintHull(ctx: CanvasRenderingContext2D, ship: Ship, scale: number): void {
   const length = ship.len * scale;
   const width = ship.wid * scale;
-  const bow = SHIP_BOW * scale;
+  const bow = DEFAULT_SHIP_BOW * scale;
 
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 
@@ -60,7 +61,7 @@ export function paintHull(ctx: CanvasRenderingContext2D, ship: Ship, scale: numb
   // 甲板炮圈底座（Barbette）：固定在舰体上，承接可转动的炮塔
   for (const mount of getShipClassSpec(ship.shipClass).turrets) {
     const bx = mount.offsetRatio * length;
-    const br = MAIN_TURRET_RADIUS * mount.scale * 1.12 * scale;
+    const br = DEFAULT_TURRET_RADIUS * mount.scale * 1.12 * scale;
     ctx.beginPath();
     ctx.arc(bx, 0, br * 1.06, 0, Math.PI * 2);
     ctx.fillStyle = "rgba(0,0,0,.35)";

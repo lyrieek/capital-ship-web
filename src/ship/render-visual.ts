@@ -2,13 +2,13 @@
 // 选择/输入由 game/selection.ts 的 bindPointerInput 统一处理；此处只负责 Mesh / 贴图 / 选中圈的创建。
 import { Color3, type LinesMesh, MeshBuilder, ShaderMaterial, StandardMaterial, Vector3, type Mesh, type Scene } from "@babylonjs/core";
 import { emitWake } from "../game/fx";
-import { MAIN_TURRET_BARREL, MAIN_TURRET_RADIUS } from "../game/textures";
 import { createSelectionRing, type SelectionRing } from "../game/selection";
 import { P } from "../game/utils";
 import { worldToScene } from "../babylon";
 import { createTurret3D, getTurretSpec, type Turret3DObject, type TurretVariant } from "../weapons";
+import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "./hull-spec";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh, getTurretPivotOffset } from "./model-3d";
-import { getShipClassSpec, turretRestAngle } from "./ship-class";
+import { getShipClassSpec, turretRestAngle, type ShipClassSpec } from "./ship-class";
 import type { ShipHud, ShipHudLayer } from "./hud";
 import type { Ship } from "./ship";
 
@@ -246,6 +246,10 @@ export interface ShipVisual {
   rangeArcs: { fill: Mesh; edge: LinesMesh }[];
 }
 
+function resolveClassSpec(ship: Pick<Ship, "shipClass" | "spec">): ShipClassSpec {
+  return ship.spec ?? getShipClassSpec(ship.shipClass);
+}
+
 // 创建一门 3D 炮塔：调用 weapons/turret-3d 组装独立炮塔对象并挂在舰体甲板炮圈顶面
 function createTurret(
   name: string,
@@ -259,12 +263,13 @@ function createTurret(
   variant: TurretVariant,
   restAngle = 0,
 ): TurretVisual {
+  const classSpec = resolveClassSpec(ship);
   const turret = createTurret3D({
     name,
     scene,
     variant,
-    radius: MAIN_TURRET_RADIUS * shipSize,
-    barrelLen: MAIN_TURRET_BARREL * shipSize,
+    radius: (classSpec.hull.turretRadius ?? DEFAULT_TURRET_RADIUS) * shipSize,
+    barrelLen: (classSpec.hull.turretBarrelLen ?? DEFAULT_TURRET_BARREL) * shipSize,
     lightHex: ship.light,
     darkHex: ship.dark,
     scale,
@@ -375,14 +380,15 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   // ===== 3D 炮塔：共用受光材质，转动时只改 pivot 旋转，后坐时只动炮管 =====
   const turretMaterial = createLitShipMaterial(`shipTurretMaterial_${ship.name}`, scene);
 
-  const turrets = getShipClassSpec(ship.shipClass).turrets.map((mount, index) => {
+  const classSpec = resolveClassSpec(ship);
+  const turrets = classSpec.turrets.map((mount, index) => {
     const restAngle = mount.facing === "aft" ? Math.PI : 0;
     const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
     return createTurret(`${ship.name}_${index}`, mesh, ship, shipSize, scene, mount.offsetRatio, mount.scale, turretMaterial, variant, restAngle);
   });
 
   // 射程扇形：选中时显示每门炮 1 秒内可转到的扇形区域，跟随各炮当前朝向旋转，射程按各自 TurretSpec 定义
-  const rangeArcs = getShipClassSpec(ship.shipClass).turrets.map((mount, index) => {
+  const rangeArcs = classSpec.turrets.map((mount, index) => {
     const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
     const range = getTurretSpec(variant).range;
     return createRangeArc(`${ship.name}_arc_${index}`, scene, range, P.turretTurnRate * (mount.turnRateScale ?? 1));
@@ -421,7 +427,7 @@ export function syncShipTurrets(visual: ShipVisual, ship: Ship): void {
 
 // 同步射程弧：仅选中时显示，每帧把弧移到炮塔世界坐标并跟随各炮当前炮管朝向。
 function syncRangeArcs(visual: ShipVisual, ship: Ship, selected: boolean): void {
-  const mounts = getShipClassSpec(ship.shipClass).turrets;
+  const mounts = resolveClassSpec(ship).turrets;
   for (let i = 0; i < visual.rangeArcs.length; i++) {
     const arc = visual.rangeArcs[i];
     if (!selected) {

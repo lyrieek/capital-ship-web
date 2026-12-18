@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getShipClassSpec } from "../ship/ship-class";
 import { type ShipEntry, getShipColors } from "../ship/ship-manager";
 import type { FleetTeam } from "../game/fleet";
 import ShipSideSvg from "./ShipSideSvg";
@@ -116,7 +117,12 @@ export default function FleetPicker({ team, ships, selected, otherSelected, flee
                         <ShipSideSvg shipClass={ship.shipClass} light={POPOVER_SHIP_COLORS.light} dark={POPOVER_SHIP_COLORS.dark} />
                       </span>
                       <span className="fleet-option-name">{ship.name}</span>
-                      <span className="fleet-option-class">{t(`ship.class.${ship.shipClass}`)}</span>
+                      <span className="fleet-option-class">
+                        {(() => {
+                          const spec = getShipClassSpec(ship.shipClass);
+                          return t(spec.nameKey, { defaultValue: spec.name ?? ship.shipClass });
+                        })()}
+                      </span>
                       <span className="fleet-option-state">{inTeam ? "✓" : inOther ? t("mapSelect.inOther", { team: otherTeamName }) : ""}</span>
                     </button>
                   </li>

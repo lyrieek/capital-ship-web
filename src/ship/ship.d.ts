@@ -3,7 +3,7 @@ import type { Projectile, ProjectileTarget } from "../weapons";
 import type { ActionMode } from "./action/ActionMode";
 import type { EvasionBehavior } from "./evasion";
 // 舰种参数表：尺寸 / 血量 / 炮塔布局 / 鱼雷齐射数量
-import type { ShipClassId } from "./ship-class";
+import type { ShipClassId, ShipClassSpec } from "./ship-class";
 
 export type { ShipClassId } from "./ship-class";
 
@@ -86,6 +86,8 @@ export interface TorpedoVolley {
 export interface ShipConfig {
   // 舰种；缺省为鱼雷艇
   shipClass?: ShipClassId;
+  // 可选直接传入完整舰种配置（供编辑器实时预览或未注册的自定义预设使用）
+  spec?: ShipClassSpec;
   // 出生 X 坐标，可选；只用于初始化，未设置时由 RestrictArea 摆放
   x?: number;
   // 出生 Y 坐标，可选；只用于初始化，未设置时由 RestrictArea 摆放
@@ -125,6 +127,8 @@ export interface Ship extends ShipConfig {
   readonly y: number;
   // 舰种
   shipClass: ShipClassId;
+  // 实际生效的舰种配置（内建或自定义预设）
+  readonly spec?: ShipClassSpec;
   // 火炮数量（等于炮塔布局中的炮塔数）
   gunCount: number;
   // 鱼雷单轮齐射数量下限 / 上限（由舰种决定）

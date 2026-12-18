@@ -123,7 +123,7 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
   evasionAmplitude: number;
 
   constructor(cfg: ShipConfig) {
-    const spec = getShipClassSpec(cfg.shipClass ?? "torpedoBoat");
+    const spec = cfg.spec ?? getShipClassSpec(cfg.shipClass ?? "torpedoBoat");
     this.spec = spec;
 
     this.positionX = cfg.x ?? 0;
@@ -149,7 +149,7 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
     this.baseY = cfg.baseY ?? cfg.y ?? 0;
     this.order = null;
     this.target = null;
-    this.actionMode = cfg.actionMode ?? createDefaultActionMode(this.shipClass);
+    this.actionMode = cfg.actionMode ?? createDefaultActionMode(spec.actionType ?? (this.shipClass === "frigate" ? "frigate" : "torpedoBoat"));
 
     this.cruiseFactor = cfg.cruiseFactor ?? spec.cruiseFactor;
     this.gunCooldownFactor = cfg.gunCooldownFactor ?? spec.gunCooldownFactor;

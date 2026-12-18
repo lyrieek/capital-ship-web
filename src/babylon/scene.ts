@@ -2,7 +2,7 @@ import { Color3, Color4, DirectionalLight, Engine, HemisphericLight, Scene, Vect
 import { createOrthoCamera } from "./camera";
 
 // 保持 1:1 CSS 像素：海面为全屏逐像素着色器，超采样会成倍拉高 GPU 耗时。
-const MAX_RENDER_PIXEL_RATIO = 1;
+const MAX_RENDER_PIXEL_RATIO = 1.5;
 
 // MSAA 开关状态：默认关闭以保证中低端显卡/集显稳 60fps，可在 HUD 实时切换对比画质与帧率。
 let msaaEnabled = false;

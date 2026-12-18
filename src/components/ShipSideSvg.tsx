@@ -1,4 +1,4 @@
-import type { ShipClassId } from "../ship/ship-class";
+import { getShipClassSpec, type ShipClassId } from "../ship/ship-class";
 
 export interface ShipSideSvgProps {
   shipClass: ShipClassId;
@@ -8,7 +8,8 @@ export interface ShipSideSvgProps {
 }
 
 export default function ShipSideSvg({ shipClass, light, dark, className = "fleet-chip-svg" }: ShipSideSvgProps) {
-  if (shipClass === "frigate") {
+  const isFrigateStyle = shipClass === "frigate" || getShipClassSpec(shipClass).actionType === "frigate";
+  if (isFrigateStyle) {
     return (
       <svg className={className} viewBox="0 0 72 21" aria-hidden="true">
         {/* 水线下深色船体与龙骨 */}

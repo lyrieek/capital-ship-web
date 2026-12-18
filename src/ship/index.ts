@@ -6,5 +6,28 @@ export { createShip, getTeamColors } from "./create-ship";
 export { shipBounds } from "./bounds";
 export { TorpedoBoat } from "./classes/TorpedoBoat";
 export { Frigate } from "./classes/Frigate";
-export { SHIP_CLASS_IDS, SHIP_CLASS_SPECS, getShipClassSpec } from "./ship-class";
-export type { ShipClassSpec, ShipTurretSpec } from "./ship-class";
+export {
+  SHIP_CLASS_IDS,
+  SHIP_CLASS_SPECS,
+  getShipClassIds,
+  getShipClassSpec,
+  hasShipClass,
+  isBuiltinShipClass,
+  registerShipClass,
+  unregisterShipClass,
+} from "./ship-class";
+export type { BuiltinShipClassId, ShipActionType, ShipClassSpec, ShipTurretSpec } from "./ship-class";
+export { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, getTurretMountZFromHull } from "./hull-spec";
+export type {
+  BoxModuleSpec,
+  BreakwaterModuleSpec,
+  BridgeModuleSpec,
+  BridgeTier2Spec,
+  BridgeWingsSpec,
+  FunnelModuleSpec,
+  HullBoxColorRole,
+  MastModuleSpec,
+  ShipHullModuleSpec,
+  ShipHullSpec,
+  TorpedoPodModuleSpec,
+} from "./hull-spec";

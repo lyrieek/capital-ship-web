@@ -4,6 +4,12 @@
   "legend": "地形图例",
   "entities": "舰艇 & 建筑",
   "language": "语言",
+  "zoomWarning": {
+    "badgeShort": "缩放≠100%",
+    "title": "浏览器页面缩放当前为 {{percent}}%",
+    "titleUnknown": "浏览器页面缩放当前不是 100%",
+    "hint": "非 100% 缩放会导致战场画布与文字发虚；请按 Ctrl + 0（Mac 为 Cmd + 0）恢复 100%。"
+  },
   "viewport": {
     "tooSmallTitle": "窗口太小",
     "tooSmallBody": "游戏至少需要 {{width}} × {{height}} 的视口尺寸，当前视口尺寸为 {{availableWidth}} × {{availableHeight}}。请拉宽窗口或调高分辨率。"

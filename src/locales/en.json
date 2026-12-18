@@ -4,6 +4,12 @@
   "legend": "Terrain Legend",
   "entities": "Ships & Buildings",
   "language": "Language",
+  "zoomWarning": {
+    "badgeShort": "Zoom ≠ 100%",
+    "title": "Browser zoom is currently {{percent}}%",
+    "titleUnknown": "Browser zoom is not 100%",
+    "hint": "Non-100% page zoom blurs the battlefield canvas and HUD text. Press Ctrl + 0 (Cmd + 0 on Mac) to reset to 100%."
+  },
   "viewport": {
     "tooSmallTitle": "Window Too Small",
     "tooSmallBody": "This game requires a viewport size of at least {{width}} × {{height}}; current viewport size is {{availableWidth}} × {{availableHeight}}. Widen the window or increase the resolution."

@@ -3,6 +3,7 @@
 // restrictArea 为 false 时可完全取消限制，缺省启用（由 RestrictArea 决定是否限制）。
 import type { ShipConfig, SpawnableShip } from "./ship";
 import type { ShipClassId } from "./ship-class";
+import { ShipImpl } from "./ShipImpl";
 import { TorpedoBoat } from "./classes/TorpedoBoat";
 import { Frigate } from "./classes/Frigate";
 
@@ -17,11 +18,14 @@ export function getTeamColors(team: "red" | "blue"): { light: string; dark: stri
   return TEAM_COLORS[team];
 }
 
-// 按舰种创建对应的舰船类；未指定时保持原有默认舰种（鱼雷艇）
+// 按舰种创建对应的舰船类；自定义/直传 spec 舰种直接由 ShipImpl 实例化
 function createShipByClass(cfg: ShipConfig): SpawnableShip {
-  const shipClass: ShipClassId = cfg.shipClass ?? "torpedoBoat";
-  if (shipClass === "frigate") return new Frigate(cfg);
-  return new TorpedoBoat(cfg);
+  const shipClass: ShipClassId = cfg.spec?.id ?? cfg.shipClass ?? "torpedoBoat";
+  if (!cfg.spec) {
+    if (shipClass === "frigate") return new Frigate(cfg);
+    if (shipClass === "torpedoBoat") return new TorpedoBoat(cfg);
+  }
+  return new ShipImpl({ ...cfg, shipClass });
 }
 
 // 统一建船：缺省按阵营分配颜色，bounds 默认 null（不受限），由 RestrictArea 后续绑定

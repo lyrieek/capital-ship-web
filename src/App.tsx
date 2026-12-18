@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Route, Routes, NavLink } from "react-router-dom";
 import LanguageSwitcher from "./components/LanguageSwitcher";
 import BattleCanvas from "./components/BattleCanvas";
+import ZoomWarning from "./components/ZoomWarning";
 import "./App.css";
 
 const TestHud = lazy(() => import("./playground/TestHud"));
@@ -58,10 +59,14 @@ function App() {
                 {label}
               </NavLink>
             ))}
-            <LanguageSwitcher />
+            <div className="app-nav-end">
+              <ZoomWarning variant="inline" />
+              <LanguageSwitcher />
+            </div>
           </nav>
         </header>
       )}
+      {!showHeader && <ZoomWarning variant="floating" />}
       <main className="app-main">
         <Suspense fallback={<div className="app-loading">Loading...</div>}>
           <Routes>

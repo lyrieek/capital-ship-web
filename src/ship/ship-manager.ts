@@ -1,7 +1,7 @@
 import type { ShipConfig } from "./ship";
-import { SHIP_CLASS_IDS, type ShipClassId } from "./ship-class";
+import { getShipClassSpec, hasShipClass, type BuiltinShipClassId, type ShipClassId } from "./ship-class";
 
-const CLASS_BASE: Record<ShipClassId, { light: string; dark: string }> = {
+const CLASS_BASE: Record<BuiltinShipClassId, { light: string; dark: string }> = {
   torpedoBoat: { light: "#7cc4ff", dark: "#1d5c9e" },
   frigate: { light: "#ffb86b", dark: "#b85c2a" },
 };
@@ -190,7 +190,7 @@ export function shiftHue(hex: string, deg: number): string {
 }
 
 export function getBaseColors(shipClass: ShipClassId): { light: string; dark: string } {
-  return CLASS_BASE[shipClass];
+  return getShipClassSpec(shipClass).baseColors ?? CLASS_BASE.torpedoBoat;
 }
 
 /** 在舰种基色上应用颜色偏移，得到这艘船实际的亮面 / 暗面颜色 */
@@ -248,7 +248,7 @@ export class ShipManager {
       .map((e) => ({
         id: typeof e.id === "string" && e.id ? e.id : crypto.randomUUID(),
         name: typeof e.name === "string" && e.name ? e.name : ShipManager.randomName(new Set()),
-        shipClass: SHIP_CLASS_IDS.includes(e.shipClass as ShipClassId) ? (e.shipClass as ShipClassId) : "torpedoBoat",
+        shipClass: typeof e.shipClass === "string" && hasShipClass(e.shipClass) ? e.shipClass : "torpedoBoat",
         colorOffset: ShipManager.normalizeOffset(e.colorOffset),
         team: e.team === "red" || e.team === "blue" || e.team === null ? (e.team as "red" | "blue" | null) : undefined,
         nameKey: typeof e.nameKey === "string" ? e.nameKey : undefined,

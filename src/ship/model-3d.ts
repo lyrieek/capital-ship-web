@@ -1,10 +1,21 @@
 // 程序化低面数（Low-Poly）3D 舰船与炮塔网格构建器（纯顶点色 + 受光材质）。
 // 坐标系约定：海面为 XY 平面（z = 0），相机在 -Z 侧看向 +Z，高度沿 -Z 抬升，吃水线以下为 +Z。
 import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, Vector3, VertexBuffer, VertexData } from "@babylonjs/core";
-import { SHIP_BOW } from "../game/textures";
 import { createLitVertexMaterial } from "../weapons";
+import {
+  DEFAULT_TURRET_RADIUS,
+  getTurretMountZFromHull,
+  type BoxModuleSpec,
+  type BridgeModuleSpec,
+  type FunnelModuleSpec,
+  type HullBoxColorRole,
+  type MastModuleSpec,
+  type ShipHullModuleSpec,
+  type ShipHullSpec,
+  type TorpedoPodModuleSpec,
+} from "./hull-spec";
 import type { Ship } from "./ship";
-import { getShipClassSpec } from "./ship-class";
+import { getShipClassSpec, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 
 // 舰体通用配色
 const WATERLINE_COLOR = Color3.FromHexString("#1b242c");
@@ -19,45 +30,13 @@ const TORPEDO_TUBE_COLOR = Color3.FromHexString("#525c66");
 const LIFEBOAT_COLOR = Color3.FromHexString("#d8dee4");
 const BREAKWATER_COLOR = Color3.FromHexString("#4a5560");
 
-/** 舰种 3D 高度与比例参数 */
-interface HullHeightProfile {
-  /** 吃水深度（+Z） */
-  draft: number;
-  /** 主干舷高度（-Z） */
-  freeboard: number;
-  /** 甲板厚度（-Z） */
-  deckThick: number;
-  /** 炮圈底座高度（-Z） */
-  barbetteHeight: number;
-  /** 舰桥高度 */
-  bridgeHeight: number;
-  /** 烟囱高度 */
-  funnelHeight: number;
-}
-
-const HULL_PROFILES: Record<Ship["shipClass"], HullHeightProfile> = {
-  torpedoBoat: {
-    draft: 1.8,
-    freeboard: 4.8,
-    deckThick: 0.7,
-    barbetteHeight: 1.3,
-    bridgeHeight: 6.0,
-    funnelHeight: 5.0,
-  },
-  frigate: {
-    draft: 2.5,
-    freeboard: 7.2,
-    deckThick: 0.9,
-    barbetteHeight: 1.8,
-    bridgeHeight: 9.8,
-    funnelHeight: 8.2,
-  },
-};
-
-/** 某舰种甲板上炮圈顶面的局部 Z 坐标（负值表示高于海面） */
-export function getTurretMountZ(shipClass: Ship["shipClass"], shipSize: number): number {
-  const p = HULL_PROFILES[shipClass];
-  return -(p.freeboard + p.deckThick + p.barbetteHeight) * shipSize;
+/** 某舰种或舰体配置下，甲板上炮圈顶面的局部 Z 坐标（负值表示高于海面） */
+export function getTurretMountZ(
+  shipClassOrHull: ShipClassId | Pick<ShipHullSpec, "freeboard" | "deckThick" | "barbetteHeight">,
+  shipSize: number,
+): number {
+  const hull = typeof shipClassOrHull === "string" ? getShipClassSpec(shipClassOrHull).hull : shipClassOrHull;
+  return getTurretMountZFromHull(hull, shipSize);
 }
 
 function paintVertexColor(mesh: Mesh, color: Color3, topTint = 1.04, bottomTint = 0.84): void {
@@ -340,6 +319,7 @@ function createMastParts(
   name: string,
   scene: Scene,
   x: number,
+  y: number,
   zBase: number,
   height: number,
   baseDia: number,
@@ -349,9 +329,9 @@ function createMastParts(
   const zMid = zBase - height / 2;
   const zYard = zBase - height * 0.72;
   return [
-    makeFlatCylinder(`${name}_pole`, scene, baseDia * 0.45, baseDia, height, 6, x, 0, zMid, MAST_COLOR),
-    makeFlatBox(`${name}_yard`, scene, 0.7 * shipSize, yardWidth, 0.55 * shipSize, x, 0, zYard, MAST_COLOR),
-    makeFlatBox(`${name}_radar`, scene, 1.4 * shipSize, yardWidth * 0.42, 0.9 * shipSize, x, 0, zBase - height - 0.35 * shipSize, BRIDGE_ROOF_COLOR),
+    makeFlatCylinder(`${name}_pole`, scene, baseDia * 0.45, baseDia, height, 6, x, y, zMid, MAST_COLOR),
+    makeFlatBox(`${name}_yard`, scene, 0.7 * shipSize, yardWidth, 0.55 * shipSize, x, y, zYard, MAST_COLOR),
+    makeFlatBox(`${name}_radar`, scene, 1.4 * shipSize, yardWidth * 0.42, 0.9 * shipSize, x, y, zBase - height - 0.35 * shipSize, BRIDGE_ROOF_COLOR),
   ];
 }
 
@@ -372,235 +352,238 @@ function createBreakwaterParts(name: string, scene: Scene, x: number, halfSpanY:
   return [makeWing("l", 1), makeWing("r", -1)];
 }
 
-/** 构建鱼雷艇上层建筑与装备细节 */
-function createTorpedoBoatSuperstructure(
-  name: string,
-  scene: Scene,
-  len: number,
-  wid: number,
-  zDeck: number,
-  profile: HullHeightProfile,
-  bridgeColor: Color3,
-  shipSize: number,
-  includeTorpedoTubes = true,
-): Mesh[] {
-  const bridgeX = -0.01 * len;
-  const bridgeLen = 0.14 * len;
-  const bridgeWid = wid * 0.52;
-  const tier1H = profile.bridgeHeight * 0.64 * shipSize;
-  const tier2H = profile.bridgeHeight * 0.36 * shipSize;
-  const funnelX = -0.125 * len;
-  const funnelH = profile.funnelHeight * shipSize;
-  const funnelD = wid * 0.21;
+interface ModuleBuildContext {
+  name: string;
+  scene: Scene;
+  len: number;
+  wid: number;
+  shipSize: number;
+  bridgeColor: Color3;
+}
 
+function resolveBoxColor(role: HullBoxColorRole, bridgeColor: Color3): Color3 {
+  if (role === "bridge") return bridgeColor;
+  if (role === "roof") return BRIDGE_ROOF_COLOR;
+  if (role === "lifeboat") return LIFEBOAT_COLOR;
+  if (role === "funnel") return FUNNEL_COLOR;
+  return BARBETTE_COLOR;
+}
+
+function buildBridgeModule(ctx: ModuleBuildContext, mod: BridgeModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
+  const bridgeLen = mod.lenRatio * ctx.len;
+  const bridgeWid = mod.widRatio * ctx.wid;
+  const totalH = mod.height * ctx.shipSize;
+  const tier1Ratio = mod.tier2 ? (mod.tier1Ratio ?? 0.64) : 1;
+  const tier1H = totalH * tier1Ratio;
+  const tier2H = totalH * (1 - tier1Ratio);
+
+  const parts: Mesh[] = [
+    makeFlatBox(`${ctx.name}_m${idx}_bridge1`, ctx.scene, bridgeLen, bridgeWid, tier1H, baseX, baseY, zBase - tier1H / 2, ctx.bridgeColor),
+  ];
+
+  if (mod.wings) {
+    parts.push(
+      makeFlatBox(
+        `${ctx.name}_m${idx}_wings`,
+        ctx.scene,
+        bridgeLen * mod.wings.lenScale,
+        ctx.wid * mod.wings.widRatio,
+        mod.wings.height * ctx.shipSize,
+        baseX + bridgeLen * mod.wings.xShiftRatio,
+        baseY,
+        zBase - tier1H + mod.wings.zOffset * ctx.shipSize,
+        BRIDGE_ROOF_COLOR,
+      ),
+    );
+  }
+
+  if (mod.tier2 && tier2H > 0) {
+    parts.push(
+      makeFlatBox(
+        `${ctx.name}_m${idx}_bridge2`,
+        ctx.scene,
+        bridgeLen * mod.tier2.lenScale,
+        bridgeWid * mod.tier2.widScale,
+        tier2H,
+        baseX + bridgeLen * mod.tier2.xShiftRatio,
+        baseY,
+        zBase - tier1H - tier2H / 2,
+        BRIDGE_ROOF_COLOR,
+      ),
+    );
+  }
+
+  return parts;
+}
+
+function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
+  const funnelD = mod.widRatio * ctx.wid;
+  const funnelH = mod.height * ctx.shipSize;
+  const capH = mod.capHeight * ctx.shipSize;
+  const capOffset = (mod.capZOffset ?? 0.25) * ctx.shipSize;
   return [
-    // 主驾驶室 + 顶部观察台
-    makeFlatBox(`${name}_bridge1`, scene, bridgeLen, bridgeWid, tier1H, bridgeX, 0, zDeck - tier1H / 2, bridgeColor),
-    makeFlatBox(
-      `${name}_bridge2`,
-      scene,
-      bridgeLen * 0.62,
-      bridgeWid * 0.72,
-      tier2H,
-      bridgeX + bridgeLen * 0.1,
-      0,
-      zDeck - tier1H - tier2H / 2,
-      BRIDGE_ROOF_COLOR,
-    ),
-    // 紧凑雷达桅杆
-    ...createMastParts(
-      `${name}_mast`,
-      scene,
-      bridgeX + bridgeLen * 0.12,
-      zDeck - tier1H - tier2H,
-      5.2 * shipSize,
-      1.3 * shipSize,
-      wid * 0.36,
-      shipSize,
-    ),
-    // 烟囱
-    makeFlatCylinder(`${name}_funnel`, scene, funnelD * 0.88, funnelD, funnelH, 8, funnelX, 0, zDeck - funnelH / 2, FUNNEL_COLOR),
+    makeFlatCylinder(`${ctx.name}_m${idx}_funnel`, ctx.scene, funnelD * 0.88, funnelD, funnelH, 8, baseX, baseY, zBase - funnelH / 2, FUNNEL_COLOR),
     makeFlatCylinder(
-      `${name}_funnelCap`,
-      scene,
+      `${ctx.name}_m${idx}_funnelCap`,
+      ctx.scene,
       funnelD * 0.94,
       funnelD * 0.92,
-      0.7 * shipSize,
+      capH,
       8,
-      funnelX,
-      0,
-      zDeck - funnelH - 0.25 * shipSize,
+      baseX,
+      baseY,
+      zBase - funnelH - capOffset,
       FUNNEL_CAP_COLOR,
-    ),
-    // 左右舷双联鱼雷发射管
-    ...(includeTorpedoTubes
-      ? [
-          ...createTorpedoPodParts(`${name}_torpL`, scene, -0.08 * len, wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, 0.14, shipSize),
-          ...createTorpedoPodParts(`${name}_torpR`, scene, -0.08 * len, -wid * 0.35, zDeck, 12.5 * shipSize, 1.45 * shipSize, 2, -0.14, shipSize),
-        ]
-      : []),
-    // 舰首防浪板 + 舰尾深水炸弹架
-    ...createBreakwaterParts(`${name}_bw`, scene, 0.33 * len, wid * 0.24, zDeck, shipSize),
-    makeFlatBox(
-      `${name}_rackL`,
-      scene,
-      5.5 * shipSize,
-      2.2 * shipSize,
-      1.2 * shipSize,
-      -0.41 * len,
-      wid * 0.22,
-      zDeck - 0.6 * shipSize,
-      BARBETTE_COLOR,
-    ),
-    makeFlatBox(
-      `${name}_rackR`,
-      scene,
-      5.5 * shipSize,
-      2.2 * shipSize,
-      1.2 * shipSize,
-      -0.41 * len,
-      -wid * 0.22,
-      zDeck - 0.6 * shipSize,
-      BARBETTE_COLOR,
     ),
   ];
 }
 
-/** 构建护卫舰上层建筑与装备细节（舰桥前置在主炮与舯部炮之间，烟囱与尾甲板室在舯后） */
-function createFrigateSuperstructure(
-  name: string,
-  scene: Scene,
-  len: number,
-  wid: number,
-  zDeck: number,
-  profile: HullHeightProfile,
-  bridgeColor: Color3,
-  shipSize: number,
-): Mesh[] {
-  const bridgeX = 0.155 * len;
-  const bridgeLen = 0.12 * len;
-  const bridgeWid = wid * 0.54;
-  const tier1H = profile.bridgeHeight * 0.52 * shipSize;
-  const tier2H = profile.bridgeHeight * 0.48 * shipSize;
-
-  const funnelX = -0.115 * len;
-  const funnelH = profile.funnelHeight * shipSize;
-  const funnelD = wid * 0.26;
-
-  const aftHouseX = -0.225 * len;
-  const aftHouseH = 4.2 * shipSize;
-
-  return [
-    // 前主舰桥 + 露天翼桥 + 上层指挥塔
-    makeFlatBox(`${name}_bridge1`, scene, bridgeLen, bridgeWid, tier1H, bridgeX, 0, zDeck - tier1H / 2, bridgeColor),
-    makeFlatBox(
-      `${name}_wings`,
-      scene,
-      bridgeLen * 0.45,
-      wid * 0.76,
-      1.1 * shipSize,
-      bridgeX + bridgeLen * 0.08,
-      0,
-      zDeck - tier1H + 0.4 * shipSize,
-      BRIDGE_ROOF_COLOR,
-    ),
-    makeFlatBox(
-      `${name}_bridge2`,
-      scene,
-      bridgeLen * 0.64,
-      bridgeWid * 0.7,
-      tier2H,
-      bridgeX + bridgeLen * 0.06,
-      0,
-      zDeck - tier1H - tier2H / 2,
-      BRIDGE_ROOF_COLOR,
-    ),
-    // 主桅杆
-    ...createMastParts(
-      `${name}_mast`,
-      scene,
-      bridgeX - bridgeLen * 0.12,
-      zDeck - tier1H - tier2H,
-      8.2 * shipSize,
-      1.8 * shipSize,
-      wid * 0.44,
-      shipSize,
-    ),
-    // 主烟囱
-    makeFlatCylinder(`${name}_funnel`, scene, funnelD * 0.88, funnelD, funnelH, 8, funnelX, 0, zDeck - funnelH / 2, FUNNEL_COLOR),
-    makeFlatCylinder(
-      `${name}_funnelCap`,
-      scene,
-      funnelD * 0.94,
-      funnelD * 0.92,
-      0.9 * shipSize,
-      8,
-      funnelX,
-      0,
-      zDeck - funnelH - 0.35 * shipSize,
-      FUNNEL_CAP_COLOR,
-    ),
-    // 舯后甲板室 + 副桅
-    makeFlatBox(`${name}_aftHouse`, scene, 0.095 * len, wid * 0.44, aftHouseH, aftHouseX, 0, zDeck - aftHouseH / 2, bridgeColor),
-    ...createMastParts(`${name}_aftMast`, scene, aftHouseX, zDeck - aftHouseH, 4.6 * shipSize, 1.2 * shipSize, wid * 0.28, shipSize),
-    // 左右舷三联鱼雷发射管
-    ...createTorpedoPodParts(`${name}_torpL`, scene, -0.17 * len, wid * 0.36, zDeck, 14.5 * shipSize, 1.35 * shipSize, 3, 0.12, shipSize),
-    ...createTorpedoPodParts(`${name}_torpR`, scene, -0.17 * len, -wid * 0.36, zDeck, 14.5 * shipSize, 1.35 * shipSize, 3, -0.12, shipSize),
-    // 左右舷舰载小艇
-    makeFlatBox(
-      `${name}_boatL`,
-      scene,
-      9.5 * shipSize,
-      3.0 * shipSize,
-      2.0 * shipSize,
-      -0.11 * len,
-      wid * 0.38,
-      zDeck - 1.3 * shipSize,
-      LIFEBOAT_COLOR,
-    ),
-    makeFlatBox(
-      `${name}_boatR`,
-      scene,
-      9.5 * shipSize,
-      3.0 * shipSize,
-      2.0 * shipSize,
-      -0.11 * len,
-      -wid * 0.38,
-      zDeck - 1.3 * shipSize,
-      LIFEBOAT_COLOR,
-    ),
-    // 舰首防浪板 + 舰尾起降/作业平台标块
-    ...createBreakwaterParts(`${name}_bw`, scene, 0.385 * len, wid * 0.25, zDeck, shipSize),
-    makeFlatBox(`${name}_sternPad`, scene, 11 * shipSize, wid * 0.48, 0.45 * shipSize, -0.455 * len, 0, zDeck - 0.22 * shipSize, BARBETTE_COLOR),
-  ];
+function buildMastModule(ctx: ModuleBuildContext, mod: MastModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
+  return createMastParts(
+    `${ctx.name}_m${idx}_mast`,
+    ctx.scene,
+    baseX,
+    baseY,
+    zBase,
+    mod.height * ctx.shipSize,
+    mod.baseDia * ctx.shipSize,
+    mod.yardWidRatio * ctx.wid,
+    ctx.shipSize,
+  );
 }
 
-export type HullMeshShip = Pick<Ship, "shipClass" | "len" | "wid" | "light" | "dark">;
+function buildTorpedoPodModule(ctx: ModuleBuildContext, mod: TorpedoPodModuleSpec, idx: number, baseX: number, zBase: number): Mesh[] {
+  const sides: (1 | -1)[] = mod.mirrorY ? [1, -1] : [1];
+  const parts: Mesh[] = [];
+  for (const side of sides) {
+    const suffix = side > 0 ? "L" : "R";
+    parts.push(
+      ...createTorpedoPodParts(
+        `${ctx.name}_m${idx}_torp${suffix}`,
+        ctx.scene,
+        baseX,
+        (mod.yRatio ?? 0) * ctx.wid * side,
+        zBase,
+        mod.tubeLen * ctx.shipSize,
+        mod.tubeDia * ctx.shipSize,
+        mod.tubeCount,
+        mod.yawRad * side,
+        ctx.shipSize,
+      ),
+    );
+  }
+  return parts;
+}
+
+function buildBoxModule(ctx: ModuleBuildContext, mod: BoxModuleSpec, idx: number, baseX: number, zBase: number): { parts: Mesh[]; zTop: number } {
+  const boxLen = mod.len === undefined ? (mod.lenRatio ?? 0.1) * ctx.len : mod.len * ctx.shipSize;
+  const boxWid = mod.wid === undefined ? (mod.widRatio ?? 0.2) * ctx.wid : mod.wid * ctx.shipSize;
+  const boxH = mod.height * ctx.shipSize;
+  const zCenter = mod.zLift === undefined ? zBase - boxH / 2 : zBase - mod.zLift * ctx.shipSize;
+  const color = resolveBoxColor(mod.color, ctx.bridgeColor);
+  const sides: (1 | -1)[] = mod.mirrorY ? [1, -1] : [1];
+  const parts = sides.map((side) => {
+    const suffix = mod.mirrorY ? (side > 0 ? "L" : "R") : "";
+    const y = (mod.yRatio ?? 0) * ctx.wid * side;
+    return makeFlatBox(`${ctx.name}_m${idx}_box${suffix}`, ctx.scene, boxLen, boxWid, boxH, baseX, y, zCenter, color);
+  });
+  return { parts, zTop: zCenter - boxH / 2 };
+}
+
+/** 按声明式模块列表构建 3D 部件，同时记录各带 id 模块的顶部锚点供后续模块挂载 */
+function buildHullModules(
+  ctx: ModuleBuildContext,
+  modules: readonly ShipHullModuleSpec[],
+  zDeckTop: number,
+  filter?: (mod: ShipHullModuleSpec) => boolean,
+): Mesh[] {
+  const parts: Mesh[] = [];
+  const anchors = new Map<string, { x: number; zTop: number }>();
+
+  for (let i = 0; i < modules.length; i++) {
+    const mod = modules[i];
+    const parent = mod.mountOn ? anchors.get(mod.mountOn) : undefined;
+    const baseX = (parent ? parent.x : 0) + mod.xRatio * ctx.len;
+    const baseY = (mod.yRatio ?? 0) * ctx.wid;
+    const zBase = parent ? parent.zTop : zDeckTop;
+
+    let zTop = zBase;
+    const enabled = !filter || filter(mod);
+
+    if (mod.kind === "bridge") {
+      zTop = zBase - mod.height * ctx.shipSize;
+      if (enabled) parts.push(...buildBridgeModule(ctx, mod, i, baseX, baseY, zBase));
+    } else if (mod.kind === "funnel") {
+      const capH = mod.capHeight * ctx.shipSize;
+      zTop = zBase - mod.height * ctx.shipSize - capH;
+      if (enabled) parts.push(...buildFunnelModule(ctx, mod, i, baseX, baseY, zBase));
+    } else if (mod.kind === "mast") {
+      zTop = zBase - mod.height * ctx.shipSize;
+      if (enabled) parts.push(...buildMastModule(ctx, mod, i, baseX, baseY, zBase));
+    } else if (mod.kind === "torpedoPod") {
+      if (enabled) parts.push(...buildTorpedoPodModule(ctx, mod, i, baseX, zBase));
+    } else if (mod.kind === "breakwater") {
+      if (enabled)
+        parts.push(...createBreakwaterParts(`${ctx.name}_m${i}_bw`, ctx.scene, baseX, mod.halfSpanWidRatio * ctx.wid, zBase, ctx.shipSize));
+    } else {
+      const built = buildBoxModule(ctx, mod, i, baseX, zBase);
+      zTop = built.zTop;
+      if (enabled) parts.push(...built.parts);
+      else for (const p of built.parts) p.dispose();
+    }
+
+    if (mod.id) anchors.set(mod.id, { x: baseX, zTop });
+  }
+
+  return parts;
+}
+
+export interface HullMeshShip {
+  shipClass?: ShipClassId;
+  spec?: Pick<ShipClassSpec, "hull" | "turrets">;
+  hull?: ShipHullSpec;
+  turrets?: readonly ShipTurretSpec[];
+  len: number;
+  wid: number;
+  light: string;
+  dark: string;
+}
 
 export interface HullMeshOptions {
   includeTorpedoTubes?: boolean;
 }
 
-/** 仅构建鱼雷艇双联鱼雷发射管网格（用于港口建造阶段分步显示武器） */
+function resolveHullAndTurrets(ship: Pick<HullMeshShip, "shipClass" | "spec" | "hull" | "turrets">): {
+  hull: ShipHullSpec;
+  turrets: readonly ShipTurretSpec[];
+} {
+  const classSpec = ship.spec ?? getShipClassSpec(ship.shipClass ?? "torpedoBoat");
+  return {
+    hull: ship.hull ?? classSpec.hull,
+    turrets: ship.turrets ?? classSpec.turrets,
+  };
+}
+
+/** 仅构建鱼雷发射管模块网格（用于港口建造阶段分步显示武器） */
 export function createShipTorpedoTubeMesh(name: string, ship: HullMeshShip, scene: Scene, shipSize: number): Mesh {
-  const profile = HULL_PROFILES[ship.shipClass];
+  const { hull } = resolveHullAndTurrets(ship);
   const len = ship.len * shipSize;
   const wid = ship.wid * shipSize;
-  const zDeckTop = -(profile.freeboard + profile.deckThick) * shipSize;
-  const parts = [
-    ...createTorpedoPodParts(`${name}_torpL`, scene, -0.08 * len, wid * 0.35, zDeckTop, 12.5 * shipSize, 1.45 * shipSize, 2, 0.14, shipSize),
-    ...createTorpedoPodParts(`${name}_torpR`, scene, -0.08 * len, -wid * 0.35, zDeckTop, 12.5 * shipSize, 1.45 * shipSize, 2, -0.14, shipSize),
-  ];
+  const zDeckTop = -(hull.freeboard + hull.deckThick) * shipSize;
+  const teamLight = Color3.FromHexString(ship.light);
+  const bridgeColor = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.25);
+
+  const parts = buildHullModules({ name, scene, len, wid, shipSize, bridgeColor }, hull.modules, zDeckTop, (mod) => mod.kind === "torpedoPod");
   return mergeParts(name, parts, scene);
 }
 
-/** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 分舰种上层建筑与装备 + 炮圈底座） */
+/** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 数据驱动上层建筑与装备 + 炮圈底座） */
 export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scene, shipSize: number, options?: HullMeshOptions): Mesh {
   const includeTorpedoTubes = options?.includeTorpedoTubes ?? true;
-  const profile = HULL_PROFILES[ship.shipClass];
+  const { hull, turrets } = resolveHullAndTurrets(ship);
   const len = ship.len * shipSize;
   const wid = ship.wid * shipSize;
-  const bow = SHIP_BOW * shipSize;
+  const bow = Math.min(hull.bowLength * shipSize, len * 0.48);
 
   const teamLight = Color3.FromHexString(ship.light);
   const teamDark = Color3.FromHexString(ship.dark);
@@ -608,17 +591,20 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
   const deckTint = Color3.Lerp(DECK_COLOR, teamDark, 0.18);
   const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.25);
 
-  const zDraft = profile.draft * shipSize;
-  const zWaterlineTop = -0.6 * shipSize;
-  const zFreeboardTop = -profile.freeboard * shipSize;
-  const zDeckTop = -(profile.freeboard + profile.deckThick) * shipSize;
+  const zDraft = hull.draft * shipSize;
+  const zWaterlineTop = -hull.waterlineHeight * shipSize;
+  const zFreeboardTop = -hull.freeboard * shipSize;
+  const zDeckTop = -(hull.freeboard + hull.deckThick) * shipSize;
 
-  const barbetteH = profile.barbetteHeight * shipSize;
-  const spec = getShipClassSpec(ship.shipClass);
-  const superstructure =
-    ship.shipClass === "frigate"
-      ? createFrigateSuperstructure(name, scene, len, wid, zDeckTop, profile, bridgeTeamAccent, shipSize)
-      : createTorpedoBoatSuperstructure(name, scene, len, wid, zDeckTop, profile, bridgeTeamAccent, shipSize, includeTorpedoTubes);
+  const barbetteH = hull.barbetteHeight * shipSize;
+  const turretRadius = hull.turretRadius ?? DEFAULT_TURRET_RADIUS;
+
+  const superstructure = buildHullModules(
+    { name, scene, len, wid, shipSize, bridgeColor: bridgeTeamAccent },
+    hull.modules,
+    zDeckTop,
+    includeTorpedoTubes ? undefined : (mod) => mod.kind !== "torpedoPod",
+  );
 
   const parts: Mesh[] = [
     // 1. 水线以下吃水与防撞暗带（略微内收）
@@ -654,12 +640,12 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       deckTint,
       teamLight,
     ),
-    // 4. 分舰种上层建筑与装备细节
+    // 4. 数据驱动上层建筑与装备细节
     ...superstructure,
     // 5. 甲板炮圈底座（Barbette）：承接各可转动炮塔
-    ...spec.turrets.map((mount, i) => {
+    ...turrets.map((mount, i) => {
       const bx = mount.offsetRatio * len;
-      const diameter = 9 * mount.scale * 2.15 * shipSize;
+      const diameter = turretRadius * mount.scale * 2.15 * shipSize;
       return makeFlatCylinder(
         `${name}_barbette_${i}`,
         scene,
@@ -686,11 +672,16 @@ export function applyShipMaterialState(mat: StandardMaterial, darken: number, fl
 }
 
 /** 构造与 shipClass/team 无关的几何体缓存 key */
-export function getHullGeometryKey(ship: Ship, shipSize: number): string {
-  return `${ship.shipClass}:${ship.len}:${ship.wid}:${ship.light}:${ship.dark}:${shipSize}`;
+export function getHullGeometryKey(ship: Pick<HullMeshShip, "shipClass" | "len" | "wid" | "light" | "dark">, shipSize: number): string {
+  return `${ship.shipClass ?? "custom"}:${ship.len}:${ship.wid}:${ship.light}:${ship.dark}:${shipSize}`;
 }
 
 /** 构造炮塔局部位置（挂在 hull 下） */
-export function getTurretPivotOffset(ship: Pick<Ship, "shipClass" | "len">, offsetRatio: number, shipSize: number): Vector3 {
-  return new Vector3(offsetRatio * ship.len * shipSize, 0, getTurretMountZ(ship.shipClass, shipSize));
+export function getTurretPivotOffset(
+  ship: Pick<HullMeshShip, "shipClass" | "spec" | "hull" | "len">,
+  offsetRatio: number,
+  shipSize: number,
+): Vector3 {
+  const { hull } = resolveHullAndTurrets(ship);
+  return new Vector3(offsetRatio * ship.len * shipSize, 0, getTurretMountZFromHull(hull, shipSize));
 }

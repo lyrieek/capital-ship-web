@@ -10,7 +10,7 @@ import {
   shiftHue,
   toShipConfig,
 } from "../ship/ship-manager";
-import { SHIP_CLASS_IDS, getShipClassSpec, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
+import { getShipClassIds, getShipClassSpec, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
 import ShipSideSvg from "./ShipSideSvg";
 
 type TeamFilter = "all" | "none" | "red" | "blue";
@@ -28,13 +28,15 @@ interface ShipTableProps {
   selectedId: string | null;
   setSelectedId: (id: string | null) => void;
   sortKey: SortKey;
-  specByClass: Record<ShipClassId, ShipClassSpec>;
+  classIds: readonly ShipClassId[];
+  specByClass: Record<string, ShipClassSpec>;
 }
 
 interface ShipToolbarProps {
   manager: ShipManager;
   sortKey: SortKey;
   setSortKey: (key: SortKey) => void;
+  classIds: readonly ShipClassId[];
   classFilter: ShipClassId | "all";
   setClassFilter: (value: ShipClassId | "all") => void;
   teamFilter: TeamFilter;
@@ -51,7 +53,10 @@ interface ShipToolbarProps {
 }
 
 const TEAM_RANK: Record<"none" | "red" | "blue", number> = { none: 0, red: 1, blue: 2 };
-const CLASS_ORDER = new Map(SHIP_CLASS_IDS.map((id, index) => [id, index]));
+
+function classDisplayName(id: ShipClassId, spec: ShipClassSpec, translate: (key: string, opts?: { defaultValue?: string }) => string): string {
+  return translate(spec.nameKey, { defaultValue: spec.name ?? id });
+}
 
 /** 颜色滑杆的渐变色标：覆盖 -15° ~ +15° 的全部可选色相 */
 const GRADIENT_STOPS = [-15, -10, -5, 0, 5, 10, 15];
@@ -135,6 +140,8 @@ function ShipColorField({ ship, manager }: { ship: ShipEntry; manager: ShipManag
 function ShipRow({
   ship,
   manager,
+  classIds,
+  specByClass,
   spec,
   selected,
   canMoveUp,
@@ -143,6 +150,8 @@ function ShipRow({
 }: {
   ship: ShipEntry;
   manager: ShipManager;
+  classIds: readonly ShipClassId[];
+  specByClass: Record<string, ShipClassSpec>;
   spec: ShipClassSpec;
   selected: boolean;
   canMoveUp: boolean;
@@ -192,9 +201,9 @@ function ShipRow({
           aria-label={t("ships.class")}
           onChange={(event) => manager.update(ship.id, { shipClass: event.target.value as ShipClassId })}
         >
-          {SHIP_CLASS_IDS.map((id) => (
+          {classIds.map((id) => (
             <option key={id} value={id}>
-              {t(`ship.class.${id}`)}
+              {classDisplayName(id, specByClass[id] ?? getShipClassSpec(id), t)}
             </option>
           ))}
         </select>
@@ -246,7 +255,7 @@ function ShipRow({
   );
 }
 
-function ShipTable({ manager, ships, selectedId, setSelectedId, sortKey, specByClass }: ShipTableProps) {
+function ShipTable({ manager, ships, selectedId, setSelectedId, sortKey, classIds, specByClass }: ShipTableProps) {
   const { t } = useTranslation();
   const manualOrder = sortKey === "manual";
 
@@ -270,7 +279,9 @@ function ShipTable({ manager, ships, selectedId, setSelectedId, sortKey, specByC
                 key={ship.id}
                 ship={ship}
                 manager={manager}
-                spec={specByClass[ship.shipClass]}
+                classIds={classIds}
+                specByClass={specByClass}
+                spec={specByClass[ship.shipClass] ?? getShipClassSpec(ship.shipClass)}
                 selected={selectedId === ship.id}
                 canMoveUp={manualOrder && index > 0}
                 canMoveDown={manualOrder && index !== -1 && index < manager.count() - 1}
@@ -288,6 +299,7 @@ function ShipToolbar({
   manager,
   sortKey,
   setSortKey,
+  classIds,
   classFilter,
   setClassFilter,
   teamFilter,
@@ -346,9 +358,9 @@ function ShipToolbar({
           onChange={(event) => setClassFilter(event.target.value as ShipClassId | "all")}
         >
           <option value="all">{t("ships.filterClass")}</option>
-          {SHIP_CLASS_IDS.map((id) => (
+          {classIds.map((id) => (
             <option key={id} value={id}>
-              {t(`ship.class.${id}`)}
+              {classDisplayName(id, getShipClassSpec(id), t)}
             </option>
           ))}
         </select>
@@ -391,7 +403,7 @@ function ShipPreview({ ship, onClose }: { ship: ShipEntry; onClose: () => void }
         <div>
           <h3>{ship.name}</h3>
           <p>
-            {t(`ship.class.${ship.shipClass}`)} · {teamLabel(config.team, t)}
+            {classDisplayName(ship.shipClass, spec, t)} · {teamLabel(config.team, t)}
           </p>
         </div>
         <div className="ship-preview-side">
@@ -483,11 +495,14 @@ export default function ShipList({ manager: injected }: ShipListProps) {
     return () => globalThis.clearTimeout(timer);
   }, [confirmClear]);
 
+  const classIds = getShipClassIds();
   const specByClass = useMemo(() => {
-    const specs = {} as Record<ShipClassId, ShipClassSpec>;
-    for (const id of SHIP_CLASS_IDS) specs[id] = getShipClassSpec(id);
+    const specs: Record<string, ShipClassSpec> = {};
+    for (const id of classIds) specs[id] = getShipClassSpec(id);
     return specs;
-  }, []);
+  }, [classIds]);
+
+  const classOrder = useMemo(() => new Map(classIds.map((id, index) => [id, index])), [classIds]);
 
   const visibleShips = useMemo(() => {
     const filtered = items.filter((ship) => {
@@ -499,11 +514,11 @@ export default function ShipList({ manager: injected }: ShipListProps) {
 
     return filtered.toSorted((a, b) => {
       if (sortKey === "name") return a.name.localeCompare(b.name);
-      if (sortKey === "shipClass") return (CLASS_ORDER.get(a.shipClass) ?? 0) - (CLASS_ORDER.get(b.shipClass) ?? 0);
+      if (sortKey === "shipClass") return (classOrder.get(a.shipClass) ?? 0) - (classOrder.get(b.shipClass) ?? 0);
       if (sortKey === "team") return TEAM_RANK[a.team ?? "none"] - TEAM_RANK[b.team ?? "none"];
       return a.colorOffset - b.colorOffset;
     });
-  }, [items, teamFilter, classFilter, sortKey]);
+  }, [items, teamFilter, classFilter, sortKey, classOrder]);
 
   const selected = selectedId ? manager.findById(selectedId) : undefined;
   const filteredCount = visibleShips.length;
@@ -569,6 +584,7 @@ export default function ShipList({ manager: injected }: ShipListProps) {
         manager={manager}
         sortKey={sortKey}
         setSortKey={setSortKey}
+        classIds={classIds}
         classFilter={classFilter}
         setClassFilter={setClassFilter}
         teamFilter={teamFilter}
@@ -606,6 +622,7 @@ export default function ShipList({ manager: injected }: ShipListProps) {
             selectedId={selectedId}
             setSelectedId={setSelectedId}
             sortKey={sortKey}
+            classIds={classIds}
             specByClass={specByClass}
           />
         )}
