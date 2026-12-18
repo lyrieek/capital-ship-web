@@ -228,6 +228,7 @@ function createWater() {
     // 按 16:9 地图比例使用 64x36 细分即可平滑表现起伏，大幅降低顶点与光栅化开销
     segmentsX: 64,
     segmentsY: 36,
+    outerMargin: 2400,
     renderingGroupId: RG_WATER,
   });
   oceanSurface.setLight(DEFAULT_SUN_AZIMUTH, DEFAULT_SUN_ELEVATION);

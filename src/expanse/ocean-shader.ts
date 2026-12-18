@@ -7,64 +7,6 @@
 
 // 波形场公共代码：顶点、片元共用
 const WAVE_CHUNK = `
-  // 叠加一列方向波，返回 vec3(高度, dh/dx, dh/dy)
-  vec3 addWave(vec3 acc, vec2 p, vec2 dir, float freq, float amp, float speed, float t, float warp) {
-    float phase = dot(p, dir) * freq + t * speed + warp;
-    float s = sin(phase);
-    float c = cos(phase);
-    return vec3(acc.x + amp * s, acc.y + amp * freq * c * dir.x, acc.z + amp * freq * c * dir.y);
-  }
-
-  // 主浪方向与参数（波峰线、白沫都按它算，保证成带状而不是碎斑）
-  const vec2 WAVE_MAIN_DIR = vec2(0.120, 0.993);
-  const float WAVE_MAIN_FREQ = 0.017;
-  const float WAVE_MAIN_SPEED = 1.05;
-
-  // 低频相位扰动：波峰线自然蜿蜒，而不是规则网格
-  float waveWarp(vec2 p, float t) {
-    return 0.90 * sin(dot(p, vec2(0.210, 0.980)) * 0.0035 + t * 0.15)
-         + 0.60 * sin(dot(p, vec2(-0.630, 0.780)) * 0.0024 - t * 0.11);
-  }
-
-  // 主体涌浪：不同方向/波长/速度的四列行波（接收外部已算好的 warp，避免片元重复计算）
-  vec3 waveSwellWithWarp(vec2 p, float t, float warp) {
-    vec3 acc = vec3(0.0);
-    acc = addWave(acc, p, WAVE_MAIN_DIR, WAVE_MAIN_FREQ, 7.00, WAVE_MAIN_SPEED, t, warp);
-    acc = addWave(acc, p, vec2(0.851, 0.525), 0.029, 3.20, 1.55, t, warp * 0.6);
-    acc = addWave(acc, p, vec2(-0.548, 0.836), 0.047, 1.50, 2.10, t, warp * 0.4);
-    acc = addWave(acc, p, vec2(0.955, -0.297), 0.081, 0.70, 2.90, t, 0.0);
-    return acc;
-  }
-
-  vec3 waveSwell(vec2 p, float t) {
-    return waveSwellWithWarp(p, t, waveWarp(p, t));
-  }
-
-  // 波峰线：主浪相位 + 缓慢摆动，泡沫沿着这条线走
-  float waveCrest(vec2 p, float t) {
-    float phase = dot(p, WAVE_MAIN_DIR) * WAVE_MAIN_FREQ + t * WAVE_MAIN_SPEED + waveWarp(p, t);
-    phase += 0.18 * sin(dot(p, vec2(-0.548, 0.836)) * 0.018 + t * 1.4);
-    return sin(phase);
-  }
-
-  // 波峰带：主浪为主、次浪轻微扰动，0（谷）到 1（峰）
-  float waveBand(vec2 p, float t) {
-    float main1 = waveCrest(p, t);
-    float main2 = sin(dot(p, vec2(0.851, 0.525)) * 0.029 + t * 1.55);
-    return clamp(0.80 * main1 + 0.20 * main2, -1.0, 1.0) * 0.5 + 0.5;
-  }
-
-  // 细浪：只用来扰动法线，让高光碎成细密的光点
-  vec3 waveRipple(vec2 p, float t) {
-    vec3 acc = vec3(0.0);
-    acc = addWave(acc, p, vec2(0.310, 0.950), 0.090, 0.045, 4.20, t, 0.0);
-    acc = addWave(acc, p, vec2(-0.870, 0.490), 0.140, 0.020, 5.60, t, 0.0);
-    return acc;
-  }
-`;
-
-// 噪声 / 焦散 / 闪烁：仅片元使用
-const DETAIL_CHUNK = `
   float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
     p += dot(p, p + 34.23);
@@ -82,6 +24,70 @@ const DETAIL_CHUNK = `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
+  // 叠加一列方向波，返回 vec3(高度, dh/dx, dh/dy)
+  vec3 addWave(vec3 acc, vec2 p, vec2 dir, float freq, float amp, float speed, float t, float warp) {
+    float phase = dot(p, dir) * freq + t * speed + warp;
+    float s = sin(phase);
+    float c = cos(phase);
+    return vec3(acc.x + amp * s, acc.y + amp * freq * c * dir.x, acc.z + amp * freq * c * dir.y);
+  }
+
+  // 主浪方向与参数（波峰线、白沫都按它算，保证成带状而不是碎斑）
+  const vec2 WAVE_MAIN_DIR = vec2(0.120, 0.993);
+  const float WAVE_MAIN_FREQ = 0.017;
+  const float WAVE_MAIN_SPEED = 1.05;
+
+  // 低频相位扰动 + 波距随机偏移（uWaveJitter 控制随机偏移幅度）
+  float waveWarp(vec2 p, float t, float jitter) {
+    float base = 0.90 * sin(dot(p, vec2(0.210, 0.980)) * 0.0035 + t * 0.15)
+               + 0.60 * sin(dot(p, vec2(-0.630, 0.780)) * 0.0024 - t * 0.11);
+    if (jitter <= 0.001) return base;
+    float n1 = valueNoise(p * 0.0028 + vec2(t * 0.035, t * 0.055)) * 2.0 - 1.0;
+    float n2 = valueNoise(p * 0.0062 + vec2(-t * 0.045, t * 0.025) + vec2(17.3, 31.7)) * 2.0 - 1.0;
+    return base + (n1 * 2.1 + n2 * 0.95) * jitter;
+  }
+
+  // 次浪独立的波距随机偏移，打破斜向次浪的等距条纹感
+  float waveWarpSecondary(vec2 p, float t, float jitter) {
+    if (jitter <= 0.001) return 0.0;
+    float n = valueNoise(p * 0.0036 + vec2(t * 0.05, -t * 0.03) + vec2(43.1, 11.9)) * 2.0 - 1.0;
+    return n * 2.4 * jitter;
+  }
+
+  // 主体涌浪：不同方向/波长/速度的四列行波（接收外部已算好的 warp，避免片元重复计算）
+  vec3 waveSwellWithWarp(vec2 p, float t, float warp, float warp2) {
+    vec3 acc = vec3(0.0);
+    acc = addWave(acc, p, WAVE_MAIN_DIR, WAVE_MAIN_FREQ, 7.00, WAVE_MAIN_SPEED, t, warp);
+    acc = addWave(acc, p, vec2(0.851, 0.525), 0.029, 3.20, 1.55, t, warp * 0.6 + warp2);
+    acc = addWave(acc, p, vec2(-0.548, 0.836), 0.047, 1.50, 2.10, t, warp * 0.4 - warp2 * 0.5);
+    acc = addWave(acc, p, vec2(0.955, -0.297), 0.081, 0.70, 2.90, t, warp2 * 0.35);
+    return acc;
+  }
+
+  vec3 waveSwell(vec2 p, float t, float jitter) {
+    return waveSwellWithWarp(p, t, waveWarp(p, t, jitter), waveWarpSecondary(p, t, jitter));
+  }
+
+  // 地图外围过渡系数：地图内为 0，向外平滑渐变为 1（margin <= 0 时关闭）
+  float outerEdgeFade(vec2 p, vec2 halfSize, float margin) {
+    if (margin <= 0.001) return 0.0;
+    vec2 innerHalf = max(halfSize - vec2(margin * 0.08), vec2(1.0));
+    vec2 over = max(abs(p) - innerHalf, vec2(0.0));
+    float dist = length(over);
+    return smoothstep(0.0, margin * 1.05, dist);
+  }
+
+  // 细浪：只用来扰动法线，让高光碎成细密的光点
+  vec3 waveRipple(vec2 p, float t) {
+    vec3 acc = vec3(0.0);
+    acc = addWave(acc, p, vec2(0.310, 0.950), 0.090, 0.045, 4.20, t, 0.0);
+    acc = addWave(acc, p, vec2(-0.870, 0.490), 0.140, 0.020, 5.60, t, 0.0);
+    return acc;
+  }
+`;
+
+// 焦散 / 闪烁：仅片元使用
+const DETAIL_CHUNK = `
   // 焦散：两族互相牵引的细线，交点处最亮，像浅水折射的光网
   float caustic(vec2 p, float t) {
     float a = abs(sin(p.x * 0.080 + t * 0.70 + sin(p.y * 0.050 - t * 0.40) * 2.0));
@@ -90,12 +96,28 @@ const DETAIL_CHUNK = `
     return pow(1.0 - v, 8.0);
   }
 
-  // 浮游闪烁：固定网格上的随机光点，按时间明灭
+  vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+  }
+
+  // 浮游闪烁：单元内随机偏移的柔边微光点 + 低频疏密调制，避免规整网格感
   float sparkle(vec2 p, float t) {
-    vec2 cell = floor(p * 0.28);
-    float h = hash21(cell);
-    float tw = 0.5 + 0.5 * sin(t * 3.2 + h * 62.8);
-    return step(0.955, h) * tw * tw;
+    vec2 g = p * 0.11;
+    vec2 cell = floor(g);
+    vec2 f = fract(g);
+    vec2 rnd = hash22(cell);
+    float h = hash21(cell + rnd * 19.7);
+    float present = smoothstep(0.80, 0.99, h);
+    vec2 center = 0.25 + 0.50 * rnd;
+    float radius = 0.15 + 0.09 * rnd.x;
+    float dotMask = smoothstep(radius, 0.0, length(f - center));
+    dotMask *= dotMask;
+    float tw = 0.5 + 0.5 * sin(t * (1.4 + rnd.y * 2.1) + h * 62.83);
+    tw = tw * tw * tw;
+    float patchMask = smoothstep(0.35, 0.85, valueNoise(p * 0.014 + vec2(t * 0.03, -t * 0.02)));
+    return present * dotMask * tw * patchMask;
   }
 `;
 
@@ -108,15 +130,19 @@ export const OCEAN_VERTEX_SHADER = `
   uniform mat4 worldViewProjection;
   uniform float uTime;
   uniform float uAmplitude;
+  uniform float uWaveJitter;
+  uniform vec2 uMapHalfSize;
+  uniform float uOuterMargin;
 
   varying vec3 vPosition;
 
   ${WAVE_CHUNK}
 
   void main(void) {
-    vec3 w = waveSwell(position.xy, uTime);
-    // 波峰朝相机方向（-Z）隆起
-    vPosition = vec3(position.xy, -w.x * uAmplitude);
+    vec3 w = waveSwell(position.xy, uTime, uWaveJitter);
+    float edgeFade = outerEdgeFade(position.xy, uMapHalfSize, uOuterMargin);
+    // 波峰朝相机方向（-Z）隆起；地图外围裙边随距离平滑衰减至水平
+    vPosition = vec3(position.xy, -w.x * uAmplitude * (1.0 - edgeFade));
     gl_Position = worldViewProjection * vec4(vPosition, 1.0);
   }
 `;
@@ -129,6 +155,9 @@ export const OCEAN_FRAGMENT_SHADER = `
 
   uniform float uTime;
   uniform float uAmplitude;
+  uniform float uWaveJitter;
+  uniform vec2 uMapHalfSize;
+  uniform float uOuterMargin;
   uniform float uHalfHeight;
   uniform float uFocusX;
   uniform float uFocusY;
@@ -149,12 +178,15 @@ export const OCEAN_FRAGMENT_SHADER = `
 
   void main(void) {
     vec2 p = vPosition.xy;
+    float edgeFade = outerEdgeFade(p, uMapHalfSize, uOuterMargin);
+    float waveKeep = 1.0 - edgeFade;
 
     // 解析法线：涌浪 + 细浪一起算，并复用同一份 waveWarp 给后续波峰线使用
-    float warp = waveWarp(p, uTime);
-    vec3 swell = waveSwellWithWarp(p, uTime, warp);
+    float warp = waveWarp(p, uTime, uWaveJitter);
+    float warp2 = waveWarpSecondary(p, uTime, uWaveJitter);
+    vec3 swell = waveSwellWithWarp(p, uTime, warp, warp2);
     vec3 ripple = waveRipple(p, uTime);
-    vec2 grad = (swell.yz + ripple.yz) * uAmplitude;
+    vec2 grad = (swell.yz + ripple.yz) * uAmplitude * waveKeep;
     float slope = length(grad);
 
     // 相机固定在 -Z 俯视，法线朝向相机
@@ -165,32 +197,32 @@ export const OCEAN_FRAGMENT_SHADER = `
 
     float ndl = max(dot(N, L), 0.0);
     float ndh = max(dot(N, H), 0.0);
-    float spec = pow(ndh, uSpecPower) * uSpecStrength;
-    float sheen = pow(ndh, 4.0) * 0.20 * uSpecStrength;
+    float spec = pow(ndh, uSpecPower) * uSpecStrength * waveKeep;
+    float sheen = pow(ndh, 4.0) * 0.20 * uSpecStrength * waveKeep;
 
     // 底色：以当前相机焦点为中心、沿屏幕上下方向渐变（平移与 360° 旋转视角时均保持观感一致）
     float alongView = (p.x - uFocusX) * uForwardX + (p.y - uFocusY) * uForwardY;
     float vgrad = clamp(abs(alongView) / max(uHalfHeight, 1.0), 0.0, 1.0);
     vec3 base = mix(uColorCenter, uColorEdge, vgrad);
 
-    // 波峰线：直接复用上面已算好的 warp
+    // 波峰线：直接复用上面已算好的 warp 与 warp2
     float crestPhase = dot(p, WAVE_MAIN_DIR) * WAVE_MAIN_FREQ + uTime * WAVE_MAIN_SPEED + warp;
     float crest = sin(crestPhase + 0.18 * sin(dot(p, vec2(-0.548, 0.836)) * 0.018 + uTime * 1.4));
-    float main2 = sin(dot(p, vec2(0.851, 0.525)) * 0.029 + uTime * 1.55);
+    float main2 = sin(dot(p, vec2(0.851, 0.525)) * 0.029 + uTime * 1.55 + warp * 0.6 + warp2);
     float band = clamp(0.80 * crest + 0.20 * main2, -1.0, 1.0) * 0.5 + 0.5;
-    base *= mix(0.90, 1.10, band);
+    base *= mix(0.90, 1.10, mix(0.5, band, waveKeep));
 
     // 坡面反光：坡度越大越偏天空色
     base = mix(base, uSkyColor, clamp(slope * 0.4, 0.0, 0.16));
 
     // 焦散（浅海，仅强度 > 0 时计算）
-    if (uCausticAmount > 0.001) {
-      base += caustic(p, uTime) * uCausticAmount * uColorCenter * 0.22;
+    if (uCausticAmount > 0.001 && waveKeep > 0.001) {
+      base += caustic(p, uTime) * uCausticAmount * waveKeep * uColorCenter * 0.22;
     }
 
     // 白沫（浅海，仅强度 > 0 且靠近波峰时计算噪波）
-    if (uFoamAmount > 0.001 && crest > 0.88) {
-      float foam = smoothstep(0.90, 1.0, crest) * uFoamAmount;
+    if (uFoamAmount > 0.001 && waveKeep > 0.001 && crest > 0.88) {
+      float foam = smoothstep(0.90, 1.0, crest) * uFoamAmount * waveKeep;
       foam *= 0.30 + 0.70 * valueNoise(p * 0.06 + vec2(uTime * 0.30, uTime * 0.12));
       base = mix(base, vec3(0.82, 0.92, 0.98), clamp(foam, 0.0, 1.0));
     }
@@ -200,11 +232,17 @@ export const OCEAN_FRAGMENT_SHADER = `
     color += vec3(1.0, 0.97, 0.90) * (spec + sheen);
 
     // 浮游闪烁（深海，仅强度 > 0 时计算）
-    if (uSparkleAmount > 0.001) {
-      float glint = sparkle(p, uTime) * uSparkleAmount;
-      color += vec3(0.75, 0.90, 1.0) * glint * (0.20 + spec * 2.0);
+    if (uSparkleAmount > 0.001 && waveKeep > 0.001) {
+      float glint = sparkle(p, uTime) * uSparkleAmount * waveKeep;
+      color += vec3(0.75, 0.90, 1.0) * glint * (0.14 + spec * 1.2);
     }
 
-    gl_FragColor = vec4(color, 1.0);
+    // 地图外围平滑融入远海色与天空地平线薄雾，消除矩形断层
+    if (edgeFade > 0.001) {
+      color = mix(color, uColorEdge, smoothstep(0.0, 0.85, edgeFade));
+    }
+    float alpha = uOuterMargin > 0.001 ? 1.0 - smoothstep(0.45, 1.0, edgeFade) : 1.0;
+
+    gl_FragColor = vec4(color, alpha);
   }
 `;
