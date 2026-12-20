@@ -1,40 +1,67 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { Engine, Scene } from "@babylonjs/core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Engine, FreeCamera, Scene } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
+import {
+  adjustCameraTilt,
+  applyZoomToCamera,
+  createBabylonScene,
+  enterOverviewForOrbitDrag,
+  getCameraViewMode,
+  resetCameraTilt,
+  setCameraBaseSize,
+  setCameraViewMode,
+  setZoom,
+  subscribeCameraViewMode,
+  updateCameraViewMode,
+  zoomBy,
+  type CameraViewMode,
+} from "../babylon";
 import { createOceanSurface, type OceanSurface } from "../expanse";
-import { createShip, type Ship } from "../ship/index";
-import { RestrictAreaImpl } from "../game/RestrictAreaImpl";
-import type { MapZone } from "../map/types";
-import { H, W } from "../game/utils";
 import { screenToWorld, setCameraFocus } from "../game/camera-focus";
 import { issueSelectionSail } from "../game/movement";
+import { RestrictAreaImpl } from "../game/RestrictAreaImpl";
 import { bindAttackKey, bindPointerInput, ShipSelection } from "../game/selection";
-import { createBabylonScene } from "../babylon";
+import { H, W } from "../game/utils";
+import type { MapZone } from "../map/types";
+import { createShip, type Ship } from "../ship/index";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
+import { createShipVisual, disposeShipVisual, syncShipVisual, type ShipVisual } from "../ship/render-visual";
+import { getShipClassIds, getShipClassSpec, type ShipClassId } from "../ship/ship-class";
 import { usePreventContextMenu } from "../hooks/use-prevent-context-menu";
-import { createShipVisual, syncShipVisual, type ShipVisual } from "../ship/render-visual";
-import { playgroundWorldView, resizePlaygroundScene, usePlaygroundViewport, type PlaygroundViewport } from "./viewport";
 import Model from "../components/Model";
+import {
+  createShipGui,
+  type SelectedShipSnapshot,
+  type ShipClassFilter,
+  type ShipGuiHandle,
+  type ShipGuiState,
+  type ShipOceanMode,
+  type ShipTeamFilter,
+} from "./ship-gui";
+import { playgroundWorldView, resizePlaygroundScene, usePlaygroundViewport, type PlaygroundViewport } from "./viewport";
 import "./playground.css";
-import "./TestShip.css";
 
 // 渲染分组：海面在最底层
 const RG_OCEAN = 0;
-// 调试页至少显示 1600 x 900 的世界区域（与主游戏基准视口一致），
-// 窗口再小也不会把地图中心的内容裁掉；窗口更大时继续向外露出海面。
+// 调试页至少显示 1600 x 900 的世界区域（与主游戏基准视口一致）
 const DEMO_VIEW = { width: 1600, height: 900 };
-// 演示限制区：贴着地图中心左右分开，尺寸保证在 DEMO_VIEW 内能完整看到方框。
-const DEMO_ZONE_W = 700;
-const DEMO_ZONE_H = 720;
-// 中线两侧各留一段无人区，避免红蓝限制区连在一起
-const DEMO_ZONE_GAP = 120;
-const DEMO_CENTER_X = W / 2;
+// 左侧 Babylon GUI 面板占 ~330px，把舰队与限制区整体向右偏移，避免被面板遮挡
+const FORMATION_OFFSET_X = 160;
+const DEMO_CENTER_X = W / 2 + FORMATION_OFFSET_X;
 const DEMO_CENTER_Y = H / 2;
-// 舰船摆位：按各自舰长留出余量，保证整艘船都在本阵营限制区内。
-const DEMO_RED_TB = { x: DEMO_CENTER_X - 560, y: DEMO_CENTER_Y - 190 };
-const DEMO_RED_FF = { x: DEMO_CENTER_X - 360, y: DEMO_CENTER_Y + 190 };
-const DEMO_BLUE_TB = { x: DEMO_CENTER_X + 560, y: DEMO_CENTER_Y - 190 };
-const DEMO_BLUE_FF = { x: DEMO_CENTER_X + 360, y: DEMO_CENTER_Y + 190 };
+const DEMO_ZONE_W = 540;
+const DEMO_ZONE_H = 680;
+const DEMO_ZONE_GAP = 100;
+
+// 中键旋转 / 滚轮缩放参数（与海洋调试页一致）
+const MIDDLE_ORBIT_YAW_SENSITIVITY = 0.0034;
+const MIDDLE_ORBIT_PITCH_SENSITIVITY = 0.0028;
+const MIDDLE_DRAG_DEADZONE_PX = 4;
+const MIDDLE_DBLCLICK_MS = 320;
+const WHEEL_ZOOM_SENSITIVITY = 0.0012;
+
+// 演示模拟伤害数值
+const DEMO_DAMAGE = 25;
 
 const demoZone = (id: string, team: "red" | "blue", minX: number, maxX: number, spawn: { x: number; y: number }): MapZone => ({
   id,
@@ -43,60 +70,181 @@ const demoZone = (id: string, team: "red" | "blue", minX: number, maxX: number, 
   spawn,
 });
 
-// 调试页使用自己的限制区，而不是默认地图的整张半场：
-// 默认地图的边界远在视口之外，画出来只能看到中线附近的两条竖线。
 const DEMO_ZONES: MapZone[] = [
-  demoZone("demo-red", "red", DEMO_CENTER_X - DEMO_ZONE_GAP / 2 - DEMO_ZONE_W, DEMO_CENTER_X - DEMO_ZONE_GAP / 2, DEMO_RED_TB),
-  demoZone("demo-blue", "blue", DEMO_CENTER_X + DEMO_ZONE_GAP / 2, DEMO_CENTER_X + DEMO_ZONE_GAP / 2 + DEMO_ZONE_W, DEMO_BLUE_TB),
-];
-
-const createShips = (): Ship[] => [
-  createShip({
-    shipClass: "torpedoBoat",
-    team: "red",
-    name: "红-鱼雷艇",
-    nameKey: "shipHud.names.redTb",
-    x: DEMO_RED_TB.x,
-    y: DEMO_RED_TB.y,
-    dir: 1,
+  demoZone("demo-red", "red", DEMO_CENTER_X - DEMO_ZONE_GAP / 2 - DEMO_ZONE_W, DEMO_CENTER_X - DEMO_ZONE_GAP / 2, {
+    x: DEMO_CENTER_X - DEMO_ZONE_GAP / 2 - DEMO_ZONE_W * 0.5,
+    y: DEMO_CENTER_Y,
   }),
-  createShip({ shipClass: "frigate", team: "red", name: "红-护卫舰", nameKey: "shipHud.names.redFf", x: DEMO_RED_FF.x, y: DEMO_RED_FF.y, dir: 1 }),
-  createShip({
-    shipClass: "torpedoBoat",
-    team: "blue",
-    name: "蓝-鱼雷艇",
-    nameKey: "shipHud.names.blueTb",
-    x: DEMO_BLUE_TB.x,
-    y: DEMO_BLUE_TB.y,
-    dir: -1,
-  }),
-  createShip({
-    shipClass: "frigate",
-    team: "blue",
-    name: "蓝-护卫舰",
-    nameKey: "shipHud.names.blueFf",
-    x: DEMO_BLUE_FF.x,
-    y: DEMO_BLUE_FF.y,
-    dir: -1,
+  demoZone("demo-blue", "blue", DEMO_CENTER_X + DEMO_ZONE_GAP / 2, DEMO_CENTER_X + DEMO_ZONE_GAP / 2 + DEMO_ZONE_W, {
+    x: DEMO_CENTER_X + DEMO_ZONE_GAP / 2 + DEMO_ZONE_W * 0.5,
+    y: DEMO_CENTER_Y,
   }),
 ];
 
-// 调试页只演示巡航与右键航行，不触发武器逻辑
-function stepShip(ship: Ship, dt: number): void {
-  // 统一走舰船自身的行动模式 / 规避 / 手动指令，避免 playground 与主游戏两套 AI
-  ship.update(dt);
+function preventMiddleDown(event: MouseEvent): void {
+  if (event.button === 1) event.preventDefault();
 }
 
-// F 键：选中的舰船向鼠标所在世界位置开火（仅演示命中与血条变化）
-function demoAttack(ships: readonly Ship[], selection: ShipSelection, mouse: { x: number; y: number } | null): void {
-  if (!mouse) return;
+function bindShipCameraEvents(
+  canvas: HTMLCanvasElement,
+  scene: Scene,
+  gui: ShipGuiHandle,
+  onWorldCursor: (point: { x: number; y: number }) => void,
+): () => void {
+  const toWorld = (event: MouseEvent): { x: number; y: number } | null => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return screenToWorld(scene, event.clientX, event.clientY, rect);
+  };
 
-  // 选中的每艘存活舰船都加后坐力
-  for (const ship of selection.list) {
+  let middleDragging = false;
+  let middleMoved = false;
+  let middleStartX = 0;
+  let middleStartY = 0;
+  let lastMiddleX = 0;
+  let lastMiddleY = 0;
+  let lastMiddleClickMs = 0;
+
+  const handleMove = (event: MouseEvent) => {
+    const point = toWorld(event);
+    if (point) onWorldCursor(point);
+
+    if (!middleDragging) return;
+    const dx = event.clientX - lastMiddleX;
+    const dy = event.clientY - lastMiddleY;
+    lastMiddleX = event.clientX;
+    lastMiddleY = event.clientY;
+    if (!middleMoved && Math.hypot(event.clientX - middleStartX, event.clientY - middleStartY) < MIDDLE_DRAG_DEADZONE_PX) {
+      return;
+    }
+    middleMoved = true;
+    enterOverviewForOrbitDrag();
+    adjustCameraTilt(dx * MIDDLE_ORBIT_YAW_SENSITIVITY, dy * MIDDLE_ORBIT_PITCH_SENSITIVITY);
+  };
+
+  const handleMouseDown = (event: MouseEvent) => {
+    if (event.button !== 1 || gui.isPointerOver()) return;
+    event.preventDefault();
+    middleDragging = true;
+    middleMoved = false;
+    middleStartX = event.clientX;
+    middleStartY = event.clientY;
+    lastMiddleX = event.clientX;
+    lastMiddleY = event.clientY;
+  };
+
+  const handleMouseUp = (event: MouseEvent) => {
+    if (event.button !== 1 || !middleDragging) return;
+    middleDragging = false;
+    if (!middleMoved) {
+      const now = performance.now();
+      if (now - lastMiddleClickMs <= MIDDLE_DBLCLICK_MS) {
+        lastMiddleClickMs = 0;
+        resetCameraTilt();
+      } else {
+        lastMiddleClickMs = now;
+      }
+    }
+  };
+
+  const handleWheel = (event: WheelEvent) => {
+    if (gui.isPointerOver()) return;
+    event.preventDefault();
+    zoomBy(Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY));
+    if (scene.activeCamera) {
+      applyZoomToCamera(scene.activeCamera as Parameters<typeof applyZoomToCamera>[0]);
+    }
+  };
+
+  canvas.addEventListener("mousemove", handleMove);
+  canvas.addEventListener("mousedown", handleMouseDown);
+  canvas.addEventListener("auxclick", preventMiddleDown);
+  canvas.addEventListener("wheel", handleWheel, { passive: false });
+  globalThis.addEventListener("mouseup", handleMouseUp);
+
+  return () => {
+    canvas.removeEventListener("mousemove", handleMove);
+    canvas.removeEventListener("mousedown", handleMouseDown);
+    canvas.removeEventListener("auxclick", preventMiddleDown);
+    canvas.removeEventListener("wheel", handleWheel);
+    globalThis.removeEventListener("mouseup", handleMouseUp);
+  };
+}
+
+function getShipDisplayName(classId: ShipClassId, team: "red" | "blue", t: (key: string) => string): { name: string; nameKey?: string } {
+  if (classId === "torpedoBoat") {
+    return team === "red" ? { name: "红-鱼雷艇", nameKey: "shipHud.names.redTb" } : { name: "蓝-鱼雷艇", nameKey: "shipHud.names.blueTb" };
+  }
+  if (classId === "frigate") {
+    return team === "red" ? { name: "红-护卫舰", nameKey: "shipHud.names.redFf" } : { name: "蓝-护卫舰", nameKey: "shipHud.names.blueFf" };
+  }
+  const spec = getShipClassSpec(classId);
+  const className = spec.name ?? t(spec.nameKey);
+  const prefix = team === "red" ? t("ship.teamRed") : t("ship.teamBlue");
+  return { name: `${prefix}-${className}` };
+}
+
+function createFilteredShips(classFilter: ShipClassFilter, teamFilter: ShipTeamFilter, t: (key: string) => string): Ship[] {
+  const classes: ShipClassId[] = classFilter === "all" ? getShipClassIds() : [classFilter];
+  const teams: ("red" | "blue")[] = teamFilter === "both" ? ["red", "blue"] : [teamFilter];
+  const result: Ship[] = [];
+
+  for (const team of teams) {
+    const dir = team === "red" ? 1 : -1;
+    const isSingleTeam = teams.length === 1;
+    const centerX = isSingleTeam
+      ? DEMO_CENTER_X
+      : team === "red"
+        ? DEMO_CENTER_X - DEMO_ZONE_GAP / 2 - DEMO_ZONE_W * 0.5
+        : DEMO_CENTER_X + DEMO_ZONE_GAP / 2 + DEMO_ZONE_W * 0.5;
+    const count = classes.length;
+    const spacingY = count <= 1 ? 0 : Math.min(260, (DEMO_ZONE_H - 220) / (count - 1));
+    const startY = DEMO_CENTER_Y - (spacingY * (count - 1)) / 2;
+
+    for (let i = 0; i < count; i++) {
+      const classId = classes[i];
+      const { name, nameKey } = getShipDisplayName(classId, team, t);
+      const xOffset = count > 1 && !isSingleTeam ? (i % 2 === 0 ? -70 : 60) * dir : 0;
+      result.push(
+        createShip({
+          shipClass: classId,
+          team,
+          name,
+          nameKey,
+          x: centerX + xOffset,
+          y: startY + i * spacingY,
+          dir,
+        }),
+      );
+    }
+  }
+
+  return result;
+}
+
+function snapshotSelectedShip(selection: ShipSelection): SelectedShipSnapshot | null {
+  if (selection.count !== 1) return null;
+  const ship = selection.list[0];
+  if (!ship) return null;
+  return {
+    name: ship.name,
+    team: ship.team,
+    shipClass: ship.shipClass,
+    hp: ship.hp,
+    maxHp: ship.maxHp,
+    speed: Math.hypot(ship.vx, ship.vy),
+    state: ship.state,
+  };
+}
+
+// F 键或模拟开火：选中的舰船向鼠标位置或前方开火（仅演示后坐力与受击）
+function demoAttack(ships: readonly Ship[], selection: ShipSelection, mouse: { x: number; y: number } | null): void {
+  const targets = selection.count > 0 ? selection.list : ships;
+  for (const ship of targets) {
     if (ship.alive) ship.recoil = 1;
   }
 
-  // 在鼠标位置附近寻找最近的存活敌舰作为攻击目标
+  if (!mouse) return;
   let target: Ship | null = null;
   let nearest = Number.POSITIVE_INFINITY;
   for (const candidate of ships) {
@@ -107,8 +255,6 @@ function demoAttack(ships: readonly Ship[], selection: ShipSelection, mouse: { x
       target = candidate;
     }
   }
-
-  // 距离足够近时造成伤害与闪白
   if (target && nearest < 150 ** 2) {
     target.takeDamage(20);
     target.hitFlash = 1;
@@ -120,42 +266,229 @@ interface ShipSceneRuntime {
   scene: Scene;
   hudLayer: ShipHudLayer;
   oceanSurface: OceanSurface;
-  // 当前海面网格覆盖的世界尺寸（窗口变化时按比例缩放）
+  restrictAreas: RestrictAreaImpl[];
   worldWidth: number;
   worldHeight: number;
 }
 
-// 场景、指针输入与渲染循环：负责创建 Babylon 场景、海面、舰船可视对象，
-// 并驱动每帧的状态同步与渲染；返回当前帧率供外部显示。
-function useShipScene(
-  canvasRef: RefObject<HTMLCanvasElement | null>,
-  shipsRef: RefObject<Ship[]>,
-  visualsRef: RefObject<Map<Ship, ShipVisual>>,
-  selection: ShipSelection,
-  moveSelected: (x: number, y: number) => void,
-  shipSize: number,
-  viewport: PlaygroundViewport | null,
-): { fps: number; scene: Scene | null; restrictError: string | null } {
-  const timeRef = useRef(0);
-  const [fps, setFps] = useState(0);
-  const [restrictError, setRestrictError] = useState<string | null>(null);
-  const sceneRef = useRef<Scene | null>(null);
-  const runtimeRef = useRef<ShipSceneRuntime | null>(null);
-  // 鼠标在世界坐标中的位置，供 F 键开火瞄准
-  const mouseRef = useRef<{ x: number; y: number } | null>(null);
+// oxlint-disable-next-line max-lines-per-function
+export default function TestShip() {
+  const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  const viewport = usePlaygroundViewport(previewRef);
   const viewportRef = useRef<PlaygroundViewport | null>(viewport);
   viewportRef.current = viewport;
-  // 只在首次拿到视口时创建场景；后续窗口变化交给 resize 效果，避免重置舰船。
+
+  usePreventContextMenu(canvasRef);
+
+  const [classFilter, setClassFilter] = useState<ShipClassFilter>("all");
+  const [teamFilter, setTeamFilter] = useState<ShipTeamFilter>("both");
+  const [shipSize, setShipSize] = useState(1);
+  const [oceanMode, setOceanMode] = useState<ShipOceanMode>("shallow");
+  const [showRestrictArea, setShowRestrictArea] = useState(true);
+  const [paused, setPaused] = useState(false);
+  const [cameraMode, setCameraModeState] = useState<CameraViewMode>(() => getCameraViewMode());
+  const [restrictError, setRestrictError] = useState<string | null>(null);
+  const [showRestrictError, setShowRestrictError] = useState(false);
+  const [sceneState, setSceneState] = useState<Scene | null>(null);
+
+  const runtimeRef = useRef<ShipSceneRuntime | null>(null);
+  const guiRef = useRef<ShipGuiHandle | null>(null);
+  const shipsRef = useRef<Ship[]>([]);
+  const visualsRef = useRef<Map<Ship, ShipVisual>>(new Map());
+  const mouseRef = useRef<{ x: number; y: number } | null>(null);
+  const timeRef = useRef(0);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const oceanModeRef = useRef(oceanMode);
+  oceanModeRef.current = oceanMode;
+  const showRestrictRef = useRef(showRestrictArea);
+  showRestrictRef.current = showRestrictArea;
+  const classFilterRef = useRef(classFilter);
+  classFilterRef.current = classFilter;
+  const teamFilterRef = useRef(teamFilter);
+  teamFilterRef.current = teamFilter;
+  const shipSizeRef = useRef(shipSize);
+  shipSizeRef.current = shipSize;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+
+  const selectionRef = useRef<ShipSelection | null>(null);
+
+  const syncGui = useCallback(() => {
+    const gui = guiRef.current;
+    const selection = selectionRef.current;
+    if (!gui || !selection) return;
+    const ships = shipsRef.current;
+    let aliveCount = 0;
+    for (const s of ships) {
+      if (s.alive) aliveCount += 1;
+    }
+    const state: ShipGuiState = {
+      classFilter: classFilterRef.current,
+      teamFilter: teamFilterRef.current,
+      shipSize: shipSizeRef.current,
+      oceanMode: oceanModeRef.current,
+      showRestrictArea: showRestrictRef.current,
+      paused: pausedRef.current,
+      cameraMode: cameraModeRef.current,
+      selectedCount: selection.count,
+      totalCount: ships.length,
+      aliveCount,
+      selectedShip: snapshotSelectedShip(selection),
+    };
+    gui.sync(state);
+  }, []);
+
+  if (!selectionRef.current) {
+    selectionRef.current = new ShipSelection(() => syncGui());
+  }
+
+  const moveSelected = useCallback((x: number, y: number) => {
+    const selection = selectionRef.current;
+    if (!selection) return;
+    issueSelectionSail(selection.list, x, y);
+  }, []);
+
+  const disposeShips = useCallback(() => {
+    for (const visual of visualsRef.current.values()) {
+      disposeShipVisual(visual);
+    }
+    visualsRef.current.clear();
+    shipsRef.current = [];
+  }, []);
+
+  const spawnShips = useCallback(
+    (nextClass: ShipClassFilter, nextTeam: ShipTeamFilter, nextSize: number) => {
+      const runtime = runtimeRef.current;
+      const selection = selectionRef.current;
+      if (!runtime || !selection) return;
+
+      disposeShips();
+      selection.clear();
+
+      const ships = createFilteredShips(nextClass, nextTeam, (key) => tRef.current(key));
+      shipsRef.current = ships;
+      setRestrictError(null);
+
+      // 单阵营居中展示时取消限制区校验，避免舰船被左右两侧限制区拒画
+      const enforceZones = nextTeam === "both";
+      for (const ship of ships) {
+        if (enforceZones) {
+          const area = runtime.restrictAreas.find((a) => a.team === ship.team);
+          const err = area?.validate(ship);
+          if (err) {
+            setRestrictError(err);
+            continue;
+          }
+          area?.attach(ship);
+        }
+        const visual = createShipVisual(ship, runtime.scene, runtime.hudLayer, nextSize);
+        visualsRef.current.set(ship, visual);
+      }
+
+      syncGui();
+    },
+    [disposeShips, syncGui],
+  );
+
+  const actionsRef = useRef({
+    onClassFilterChange: (filter: ShipClassFilter) => {
+      setClassFilter(filter);
+    },
+    onTeamFilterChange: (filter: ShipTeamFilter) => {
+      setTeamFilter(filter);
+    },
+    onShipSizeChange: (size: number) => {
+      setShipSize(size);
+    },
+    onOceanModeChange: (mode: ShipOceanMode) => {
+      setOceanMode(mode);
+    },
+    onToggleRestrictArea: () => {
+      setShowRestrictArea((v) => !v);
+    },
+    onTogglePaused: () => {
+      setPaused((v) => !v);
+    },
+    onSelectAll: () => {
+      selectionRef.current?.selectMany(shipsRef.current);
+      syncGui();
+    },
+    onClearSelection: () => {
+      selectionRef.current?.clear();
+      syncGui();
+    },
+    onDamageSelected: () => {
+      const selection = selectionRef.current;
+      const targets = selection && selection.count > 0 ? selection.list : shipsRef.current;
+      for (const ship of targets) {
+        if (!ship.alive) continue;
+        ship.takeDamage(DEMO_DAMAGE);
+        ship.hitFlash = 1;
+      }
+      syncGui();
+    },
+    onFireDemo: () => {
+      const selection = selectionRef.current;
+      if (selection) demoAttack(shipsRef.current, selection, mouseRef.current);
+    },
+    onHealAll: () => {
+      const hasDead = shipsRef.current.some((s) => !s.alive);
+      if (hasDead) {
+        spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+        return;
+      }
+      for (const ship of shipsRef.current) {
+        ship.hp = ship.maxHp;
+      }
+      syncGui();
+    },
+    onReset: () => {
+      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+    },
+    onCameraModeChange: (mode: CameraViewMode) => {
+      setCameraViewMode(mode);
+    },
+    onResetTilt: () => {
+      resetCameraTilt();
+    },
+  });
+  actionsRef.current.onHealAll = () => {
+    const hasDead = shipsRef.current.some((s) => !s.alive);
+    if (hasDead) {
+      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+      return;
+    }
+    for (const ship of shipsRef.current) {
+      ship.hp = ship.maxHp;
+    }
+    syncGui();
+  };
+  actionsRef.current.onReset = () => {
+    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+  };
+
+  useEffect(() => {
+    if (restrictError) setShowRestrictError(true);
+  }, [restrictError]);
+
   const ready = viewport !== null;
 
   useEffect(() => {
     if (!ready) return;
     const canvas = canvasRef.current;
     const initial = viewportRef.current;
-    if (!canvas || !initial) return;
+    const selection = selectionRef.current;
+    if (!canvas || !initial || !selection) return;
 
-    // 创建 Babylon 引擎与正交相机场景
     const worldView = playgroundWorldView(initial, DEMO_VIEW);
+    setCameraBaseSize(worldView.width, worldView.height);
+    setZoom(1);
     const babylon = createBabylonScene({
       canvas,
       clearColor: [0.04, 0.17, 0.27, 1],
@@ -163,15 +496,13 @@ function useShipScene(
       height: worldView.height,
     });
     const scene = babylon.scene;
-    sceneRef.current = scene;
-    // 调试页相机固定对准地图中心
+    setSceneState(scene);
     setCameraFocus(W / 2, H / 2);
-    const hudLayer = createShipHudLayer(scene, initial.width);
 
-    // 海面只铺满可见视口，坐标仍按整张大地图换算
+    const hudLayer = createShipHudLayer(scene, initial.width);
     const oceanSurface = createOceanSurface({
       scene,
-      kind: "shallow",
+      kind: oceanModeRef.current === "deep" ? "deep" : "shallow",
       worldWidth: worldView.width,
       worldHeight: worldView.height,
       viewHeight: worldView.height,
@@ -179,54 +510,76 @@ function useShipScene(
       segmentsY: Math.max(36, Math.round(worldView.height / 8)),
       renderingGroupId: RG_OCEAN,
     });
+    oceanSurface.mesh.setEnabled(oceanModeRef.current !== "off");
+
+    const restrictAreas = DEMO_ZONES.map((zone) => new RestrictAreaImpl(zone));
+    for (const area of restrictAreas) {
+      area.draw(scene);
+      area.line?.setEnabled(showRestrictRef.current && teamFilterRef.current === "both");
+    }
+
     runtimeRef.current = {
       engine: babylon.engine,
       scene,
       hudLayer,
       oceanSurface,
+      restrictAreas,
       worldWidth: worldView.width,
       worldHeight: worldView.height,
     };
 
-    selection.clear();
+    const gui = createShipGui(
+      scene,
+      {
+        classFilter: classFilterRef.current,
+        teamFilter: teamFilterRef.current,
+        shipSize: shipSizeRef.current,
+        oceanMode: oceanModeRef.current,
+        showRestrictArea: showRestrictRef.current,
+        paused: pausedRef.current,
+        cameraMode: cameraModeRef.current,
+        selectedCount: 0,
+        totalCount: 0,
+        aliveCount: 0,
+        selectedShip: null,
+      },
+      {
+        t: (key) => tRef.current(key),
+        onClassFilterChange: (f) => actionsRef.current.onClassFilterChange(f),
+        onTeamFilterChange: (f) => actionsRef.current.onTeamFilterChange(f),
+        onShipSizeChange: (s) => actionsRef.current.onShipSizeChange(s),
+        onOceanModeChange: (m) => actionsRef.current.onOceanModeChange(m),
+        onToggleRestrictArea: () => actionsRef.current.onToggleRestrictArea(),
+        onTogglePaused: () => actionsRef.current.onTogglePaused(),
+        onSelectAll: () => actionsRef.current.onSelectAll(),
+        onClearSelection: () => actionsRef.current.onClearSelection(),
+        onDamageSelected: () => actionsRef.current.onDamageSelected(),
+        onFireDemo: () => actionsRef.current.onFireDemo(),
+        onHealAll: () => actionsRef.current.onHealAll(),
+        onReset: () => actionsRef.current.onReset(),
+        onCameraModeChange: (m) => actionsRef.current.onCameraModeChange(m),
+        onResetTilt: () => actionsRef.current.onResetTilt(),
+      },
+    );
+    guiRef.current = gui;
 
-    shipsRef.current = createShips();
-    // 先定义演示限制区（按阵营），再画船；限制区虚线框在此一次性画出
-    const restrictAreas = DEMO_ZONES.map((zone) => new RestrictAreaImpl(zone));
-    for (const area of restrictAreas) area.draw(scene);
+    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
 
-    for (const ship of shipsRef.current) {
-      // 先验证船位置是否在限制区内（在画船之前），不在则拒绝画并记录错误供 modal 显示；
-      // 然后把限制区绑定到船上（ship.bounds，供移动 / 碰撞实时读取 X/Y 边界）
-      const area = restrictAreas.find((a) => a.team === ship.team);
-      const err = area?.validate(ship);
-      if (err) {
-        setRestrictError(err);
-        continue;
-      }
-      area?.attach(ship);
-
-      // 创建舰船本体 + 头顶 HUD + 选中圈
-      const visual = createShipVisual(ship, scene, hudLayer, shipSize);
-      visualsRef.current.set(ship, visual);
-    }
-    bindPointerInput(scene, selection, { onMove: moveSelected });
-    // F 键：选中的舰船向鼠标位置开火
+    const unbindPointer = bindPointerInput(scene, selection, {
+      onMove: (x, y) => {
+        if (gui.isPointerOver()) return;
+        moveSelected(x, y);
+      },
+    });
     bindAttackKey(scene, () => demoAttack(shipsRef.current, selection, mouseRef.current));
 
-    // 将屏幕坐标转换为游戏世界坐标（按当前相机焦点换算）
-    const toWorld = (event: MouseEvent): { x: number; y: number } | null => {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-      return screenToWorld(scene, event.clientX, event.clientY, rect);
-    };
+    const unsubscribeCameraMode = subscribeCameraViewMode((mode) => {
+      setCameraModeState(mode);
+    });
 
-    // 鼠标移动时更新鼠标世界坐标
-    const handleMove = (event: MouseEvent) => {
-      const point = toWorld(event);
-      if (point) mouseRef.current = point;
-    };
-    canvas.addEventListener("mousemove", handleMove);
+    const unbindCameraEvents = bindShipCameraEvents(canvas, scene, gui, (point) => {
+      mouseRef.current = point;
+    });
 
     let last = performance.now();
     let frames = 0;
@@ -235,45 +588,92 @@ function useShipScene(
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
 
-      timeRef.current += dt;
-      oceanSurface.refresh(timeRef.current);
-      for (const area of restrictAreas) area.update(dt);
+      if (!pausedRef.current) {
+        timeRef.current += dt;
+      }
+      if (oceanSurface.mesh.isEnabled()) {
+        oceanSurface.refresh(timeRef.current);
+      }
+      for (const area of restrictAreas) area.update(pausedRef.current ? 0 : dt);
 
       selection.retain(shipsRef.current);
       for (const ship of shipsRef.current) {
-        stepShip(ship, dt);
+        if (!pausedRef.current) {
+          ship.update(dt);
+        }
         const visual = visualsRef.current.get(ship);
         const selected = selection.has(ship);
         const pinStateBubble = (selected && selection.count === 1) || selection.isHovered(ship);
         if (visual) syncShipVisual(ship, visual, selected, scene, pinStateBubble);
       }
 
+      updateCameraViewMode(scene.activeCamera as FreeCamera | null, W / 2, H / 2, dt);
       scene.render();
 
       frames += 1;
-      // 帧率统计限流，避免每帧触发 React 重渲染
-      if (frames % 15 === 0) setFps(Math.round(babylon.engine.getFps()));
+      // 定期同步选中舰船实时状态（血量/速度/AI 状态）到 Babylon GUI
+      if (frames % 12 === 0) syncGui();
     });
 
     return () => {
-      canvas.removeEventListener("mousemove", handleMove);
+      unbindCameraEvents();
+      unsubscribeCameraMode();
+      unbindPointer();
+      disposeShips();
+      for (const area of restrictAreas) area.dispose();
+      gui.dispose();
+      guiRef.current = null;
       hudLayer.dispose();
       babylon.dispose();
       runtimeRef.current = null;
+      setSceneState(null);
       setRestrictError(null);
-      for (const area of restrictAreas) area.dispose();
-      visualsRef.current.clear();
-      shipsRef.current = [];
     };
-  }, [ready, canvasRef, moveSelected, selection, shipsRef, visualsRef, shipSize]);
+  }, [ready, disposeShips, moveSelected, spawnShips, syncGui]);
 
-  // 窗口变化时只调整相机 / 海面 / HUD 尺寸，不重建场景和舰船
+  // 切换展示舰种 / 阵营 / 缩放时仅重建舰船对象，不重建引擎和海面
+  useEffect(() => {
+    if (!runtimeRef.current) return;
+    spawnShips(classFilter, teamFilter, shipSize);
+  }, [classFilter, teamFilter, shipSize, spawnShips]);
+
+  // 切换海面模式
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    if (oceanMode === "off") {
+      runtime.oceanSurface.mesh.setEnabled(false);
+    } else {
+      runtime.oceanSurface.mesh.setEnabled(true);
+      runtime.oceanSurface.setKind(oceanMode);
+    }
+    syncGui();
+  }, [oceanMode, syncGui]);
+
+  // 切换限制区显示（仅双阵营模式显示）
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const visible = showRestrictArea && teamFilter === "both";
+    for (const area of runtime.restrictAreas) {
+      area.line?.setEnabled(visible);
+    }
+    syncGui();
+  }, [showRestrictArea, teamFilter, syncGui]);
+
+  // 同步暂停 / 镜头状态到 GUI
+  useEffect(() => {
+    syncGui();
+  }, [paused, cameraMode, syncGui]);
+
+  // 窗口变化时只调整相机 / 海面 / HUD 尺寸
   useEffect(() => {
     if (!viewport) return;
     const runtime = runtimeRef.current;
     if (!runtime) return;
 
     const world = resizePlaygroundScene(runtime.engine, runtime.scene, viewport, DEMO_VIEW);
+    setCameraBaseSize(world.width, world.height);
     runtime.hudLayer.setViewportWidth(viewport.width);
     runtime.oceanSurface.setViewHeight(world.height);
     runtime.oceanSurface.mesh.scaling.set(world.width / runtime.worldWidth, world.height / runtime.worldHeight, 1);
@@ -281,72 +681,15 @@ function useShipScene(
     runtime.worldHeight = world.height;
   }, [viewport]);
 
-  return { fps, scene: sceneRef.current, restrictError };
-}
-
-// 调试页的公共控制器：维护舰船列表、可视对象、选择状态；
-// shipSize 可从外部传入，用于缩放舰船与 HUD 尺寸。
-function useShipDebug(canvasRef: RefObject<HTMLCanvasElement | null>, viewport: PlaygroundViewport | null, shipSize = 1) {
-  const shipsRef = useRef<Ship[]>([]);
-  const visualsRef = useRef<Map<Ship, ShipVisual>>(new Map());
-  const [selectedCount, setSelectedCount] = useState(0);
-  // 选择状态由共用控制器维护，React 只订阅数量用于面板显示
-  const [selection] = useState(() => new ShipSelection((ships) => setSelectedCount(ships.length)));
-
-  // 屏蔽右键菜单，否则右键移动会弹出浏览器菜单
-  usePreventContextMenu(canvasRef);
-
-  const moveSelected = useCallback((x: number, y: number) => issueSelectionSail(selection.list, x, y), [selection]);
-
-  const clearSelection = useCallback(() => selection.clear(), [selection]);
-
-  const { fps, scene, restrictError } = useShipScene(canvasRef, shipsRef, visualsRef, selection, moveSelected, shipSize, viewport);
-
-  return { fps, scene, selectedCount, clearSelection, restrictError };
-}
-
-export default function TestShip() {
-  const { t } = useTranslation();
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const previewRef = useRef<HTMLElement>(null);
-  const viewport = usePlaygroundViewport(previewRef);
-  // 舰船与 HUD 缩放比例，默认 1，可在控制面板调节
-  const [shipSize, setShipSize] = useState(1);
-  const { fps, scene, selectedCount, clearSelection, restrictError } = useShipDebug(canvasRef, viewport, shipSize);
-  // 限制区错误模态：点击确认后清除
-  const [showRestrictError, setShowRestrictError] = useState(false);
-
-  useEffect(() => {
-    if (restrictError) setShowRestrictError(true);
-  }, [restrictError]);
-
   return (
     <div className="playground">
       <div className="playground-body">
-        <section className="playground-controls">
-          <h2>{t("ship.title")}</h2>
-          <p>{t("ship.hint")}</p>
-          <p>{t("ship.classHint")}</p>
-          <button type="button" disabled={selectedCount === 0} onClick={clearSelection}>
-            {t("ship.clearSelection")}
-          </button>
-          <label className="playground-field">
-            <span>{t("ship.shipSize")}</span>
-            <input type="number" min="0.1" step="0.1" value={shipSize} onChange={(e) => setShipSize(Math.max(0.1, Number(e.target.value || 1)))} />
-          </label>
-          <p>
-            {t("ship.selected")}: {selectedCount}
-          </p>
-          <p>
-            {t("ship.fps")}: {fps}
-          </p>
-        </section>
         <section className="playground-preview" ref={previewRef}>
           <canvas ref={canvasRef} className="playground-canvas" />
         </section>
       </div>
       <Model
-        scene={scene}
+        scene={sceneState}
         open={showRestrictError}
         title={t("ship.restrictErrorTitle")}
         message={restrictError ?? ""}

@@ -15,20 +15,22 @@ import {
   type TorpedoPodModuleSpec,
 } from "./hull-spec";
 import type { Ship } from "./ship";
+import { buildBridgeWindowSlit, buildDeckAndHullDetails, buildFunnelSteamPipe } from "./hull-details";
 import { getShipClassSpec, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 
-// 舰体通用配色
-const WATERLINE_COLOR = Color3.FromHexString("#1b242c");
-const DECK_COLOR = Color3.FromHexString("#3c4650");
-const BRIDGE_COLOR = Color3.FromHexString("#7b8691");
-const BRIDGE_ROOF_COLOR = Color3.FromHexString("#9aa5b0");
-const FUNNEL_COLOR = Color3.FromHexString("#2f3740");
-const FUNNEL_CAP_COLOR = Color3.FromHexString("#191e24");
-const BARBETTE_COLOR = Color3.FromHexString("#38414a");
-const MAST_COLOR = Color3.FromHexString("#aeb7c0");
-const TORPEDO_TUBE_COLOR = Color3.FromHexString("#525c66");
-const LIFEBOAT_COLOR = Color3.FromHexString("#d8dee4");
-const BREAKWATER_COLOR = Color3.FromHexString("#4a5560");
+// 舰体通用配色（二战军舰低明度灰调：海军灰舷侧 + 深灰甲板 + 浅灰上层建筑）
+const WATERLINE_COLOR = Color3.FromHexString("#1f262c");
+const WARSHIP_HULL_GRAY = Color3.FromHexString("#7d8790");
+const DECK_COLOR = Color3.FromHexString("#434c55");
+const BRIDGE_COLOR = Color3.FromHexString("#8b949d");
+const BRIDGE_ROOF_COLOR = Color3.FromHexString("#a3acb5");
+const FUNNEL_COLOR = Color3.FromHexString("#363f48");
+const FUNNEL_CAP_COLOR = Color3.FromHexString("#1c2228");
+const BARBETTE_COLOR = Color3.FromHexString("#414a53");
+const MAST_COLOR = Color3.FromHexString("#b2bac2");
+const TORPEDO_TUBE_COLOR = Color3.FromHexString("#5a646e");
+const LIFEBOAT_COLOR = Color3.FromHexString("#d4dadf");
+const BREAKWATER_COLOR = Color3.FromHexString("#56606a");
 
 /** 某舰种或舰体配置下，甲板上炮圈顶面的局部 Z 坐标（负值表示高于海面） */
 export function getTurretMountZ(
@@ -359,6 +361,7 @@ interface ModuleBuildContext {
   wid: number;
   shipSize: number;
   bridgeColor: Color3;
+  seamAccentColor: Color3;
 }
 
 function resolveBoxColor(role: HullBoxColorRole, bridgeColor: Color3): Color3 {
@@ -378,6 +381,18 @@ function buildBridgeModule(ctx: ModuleBuildContext, mod: BridgeModuleSpec, idx: 
   const tier2H = totalH * (1 - tier1Ratio);
 
   const parts: Mesh[] = [
+    // 舰桥底部缝隙：低透明感的阵营色嵌边（仍受偏移色影响）
+    makeFlatBox(
+      `${ctx.name}_m${idx}_bridgeSeam`,
+      ctx.scene,
+      bridgeLen + 0.9 * ctx.shipSize,
+      bridgeWid + 0.9 * ctx.shipSize,
+      0.34 * ctx.shipSize,
+      baseX,
+      baseY,
+      zBase - 0.17 * ctx.shipSize,
+      ctx.seamAccentColor,
+    ),
     makeFlatBox(`${ctx.name}_m${idx}_bridge1`, ctx.scene, bridgeLen, bridgeWid, tier1H, baseX, baseY, zBase - tier1H / 2, ctx.bridgeColor),
   ];
 
@@ -398,18 +413,16 @@ function buildBridgeModule(ctx: ModuleBuildContext, mod: BridgeModuleSpec, idx: 
   }
 
   if (mod.tier2 && tier2H > 0) {
+    const t2Len = bridgeLen * mod.tier2.lenScale;
+    const t2Wid = bridgeWid * mod.tier2.widScale;
+    const t2X = baseX + bridgeLen * mod.tier2.xShiftRatio;
+    const t2Z = zBase - tier1H - tier2H / 2;
     parts.push(
-      makeFlatBox(
-        `${ctx.name}_m${idx}_bridge2`,
-        ctx.scene,
-        bridgeLen * mod.tier2.lenScale,
-        bridgeWid * mod.tier2.widScale,
-        tier2H,
-        baseX + bridgeLen * mod.tier2.xShiftRatio,
-        baseY,
-        zBase - tier1H - tier2H / 2,
-        BRIDGE_ROOF_COLOR,
-      ),
+      makeFlatBox(`${ctx.name}_m${idx}_bridge2`, ctx.scene, t2Len, t2Wid, tier2H, t2X, baseY, t2Z, BRIDGE_ROOF_COLOR),
+      ...buildBridgeWindowSlit(`${ctx.name}_m${idx}_b2`, ctx.scene, t2X, baseY, t2Z, t2Len, t2Wid, tier2H, {
+        makeFlatBox,
+        makeFlatCylinder,
+      }),
     );
   }
 
@@ -422,6 +435,19 @@ function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: 
   const capH = mod.capHeight * ctx.shipSize;
   const capOffset = (mod.capZOffset ?? 0.25) * ctx.shipSize;
   return [
+    // 烟囱底座接缝：隐约的阵营色识别环
+    makeFlatCylinder(
+      `${ctx.name}_m${idx}_funnelSeam`,
+      ctx.scene,
+      funnelD * 1.06,
+      funnelD * 1.12,
+      0.32 * ctx.shipSize,
+      8,
+      baseX,
+      baseY,
+      zBase - 0.16 * ctx.shipSize,
+      ctx.seamAccentColor,
+    ),
     makeFlatCylinder(`${ctx.name}_m${idx}_funnel`, ctx.scene, funnelD * 0.88, funnelD, funnelH, 8, baseX, baseY, zBase - funnelH / 2, FUNNEL_COLOR),
     makeFlatCylinder(
       `${ctx.name}_m${idx}_funnelCap`,
@@ -435,6 +461,10 @@ function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: 
       zBase - funnelH - capOffset,
       FUNNEL_CAP_COLOR,
     ),
+    buildFunnelSteamPipe(`${ctx.name}_m${idx}_funnel`, ctx.scene, baseX, baseY, zBase, funnelD, funnelH, ctx.shipSize, {
+      makeFlatBox,
+      makeFlatCylinder,
+    }),
   ];
 }
 
@@ -571,13 +601,19 @@ export function createShipTorpedoTubeMesh(name: string, ship: HullMeshShip, scen
   const wid = ship.wid * shipSize;
   const zDeckTop = -(hull.freeboard + hull.deckThick) * shipSize;
   const teamLight = Color3.FromHexString(ship.light);
-  const bridgeColor = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.25);
+  const bridgeColor = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.09);
+  const seamAccentColor = Color3.Lerp(DECK_COLOR, teamLight, 0.28);
 
-  const parts = buildHullModules({ name, scene, len, wid, shipSize, bridgeColor }, hull.modules, zDeckTop, (mod) => mod.kind === "torpedoPod");
+  const parts = buildHullModules(
+    { name, scene, len, wid, shipSize, bridgeColor, seamAccentColor },
+    hull.modules,
+    zDeckTop,
+    (mod) => mod.kind === "torpedoPod",
+  );
   return mergeParts(name, parts, scene);
 }
 
-/** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 数据驱动上层建筑与装备 + 炮圈底座） */
+/** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 缝隙阵营嵌边 + 数据驱动上层建筑 + 炮圈底座） */
 export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scene, shipSize: number, options?: HullMeshOptions): Mesh {
   const includeTorpedoTubes = options?.includeTorpedoTubes ?? true;
   const { hull, turrets } = resolveHullAndTurrets(ship);
@@ -585,22 +621,28 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
   const wid = ship.wid * shipSize;
   const bow = Math.min(hull.bowLength * shipSize, len * 0.48);
 
+  // 二战军舰灰为主色调，仅在缝隙/嵌边处混入较淡、似半透明的阵营色（仍读取 ship.light/dark，因此保留色相偏移）
   const teamLight = Color3.FromHexString(ship.light);
   const teamDark = Color3.FromHexString(ship.dark);
-  const hullSideColor = Color3.Lerp(teamDark, teamLight, 0.45);
-  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, 0.18);
-  const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.25);
+  const teamMid = Color3.Lerp(teamDark, teamLight, 0.5);
+  const hullSideColor = Color3.Lerp(WARSHIP_HULL_GRAY, teamMid, 0.08);
+  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, 0.07);
+  const deckEdgeSeam = Color3.Lerp(WARSHIP_HULL_GRAY, teamLight, 0.3);
+  const waterlineSeamColor = Color3.Lerp(WATERLINE_COLOR, teamLight, 0.34);
+  const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.09);
+  const seamAccentColor = Color3.Lerp(DECK_COLOR, teamLight, 0.28);
 
   const zDraft = hull.draft * shipSize;
   const zWaterlineTop = -hull.waterlineHeight * shipSize;
   const zFreeboardTop = -hull.freeboard * shipSize;
   const zDeckTop = -(hull.freeboard + hull.deckThick) * shipSize;
+  const wlSeamH = Math.min(0.42 * shipSize, Math.abs(zFreeboardTop - zWaterlineTop) * 0.14);
 
   const barbetteH = hull.barbetteHeight * shipSize;
   const turretRadius = hull.turretRadius ?? DEFAULT_TURRET_RADIUS;
 
   const superstructure = buildHullModules(
-    { name, scene, len, wid, shipSize, bridgeColor: bridgeTeamAccent },
+    { name, scene, len, wid, shipSize, bridgeColor: bridgeTeamAccent, seamAccentColor },
     hull.modules,
     zDeckTop,
     includeTorpedoTubes ? undefined : (mod) => mod.kind !== "torpedoPod",
@@ -618,18 +660,29 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       WATERLINE_COLOR,
       WATERLINE_COLOR,
     ),
-    // 2. 主船壳干舷（微外倾，凸显军舰侧舷立体感）
+    // 1b. 水线接缝细带（低饱和/半透明感的偏移阵营色）
+    createPrismMesh(
+      `${name}_waterlineSeam`,
+      scene,
+      hullPolygon(len, wid, bow, 0.986),
+      hullPolygon(len, wid, bow, 0.982),
+      zWaterlineTop - wlSeamH,
+      zWaterlineTop,
+      waterlineSeamColor,
+      waterlineSeamColor,
+    ),
+    // 2. 主船壳干舷（二战军舰灰，微外倾凸显立体感）
     createPrismMesh(
       `${name}_hull`,
       scene,
       hullPolygon(len, wid, bow, 1.0),
-      hullPolygon(len, wid, bow, 0.97),
+      hullPolygon(len, wid, bow, 0.975),
       zFreeboardTop,
-      zWaterlineTop,
+      zWaterlineTop - wlSeamH,
       hullSideColor,
       hullSideColor,
     ),
-    // 3. 主甲板层（略微内收形成舷墙/甲板边沿）
+    // 3. 主甲板层（舷墙接缝侧边带淡阵营色）
     createPrismMesh(
       `${name}_deck`,
       scene,
@@ -638,26 +691,34 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       zDeckTop,
       zFreeboardTop,
       deckTint,
-      teamLight,
+      deckEdgeSeam,
     ),
+    // 3b. 甲板拼缝、锚机锚链、系缆桩、舷侧防擦条与小舱盖细节
+    ...buildDeckAndHullDetails(name, scene, len, wid, bow, zDeckTop, zFreeboardTop, shipSize, {
+      makeFlatBox,
+      makeFlatCylinder,
+    }),
     // 4. 数据驱动上层建筑与装备细节
     ...superstructure,
-    // 5. 甲板炮圈底座（Barbette）：承接各可转动炮塔
-    ...turrets.map((mount, i) => {
+    // 5. 甲板炮圈底座（Barbette）：底圈嵌细微阵营缝隙色
+    ...turrets.flatMap((mount, i) => {
       const bx = mount.offsetRatio * len;
       const diameter = turretRadius * mount.scale * 2.15 * shipSize;
-      return makeFlatCylinder(
-        `${name}_barbette_${i}`,
-        scene,
-        diameter * 0.94,
-        diameter,
-        barbetteH,
-        12,
-        bx,
-        0,
-        zDeckTop - barbetteH / 2,
-        BARBETTE_COLOR,
-      );
+      return [
+        makeFlatCylinder(
+          `${name}_barbetteSeam_${i}`,
+          scene,
+          diameter * 1.04,
+          diameter * 1.08,
+          0.26 * shipSize,
+          12,
+          bx,
+          0,
+          zDeckTop - 0.13 * shipSize,
+          seamAccentColor,
+        ),
+        makeFlatCylinder(`${name}_barbette_${i}`, scene, diameter * 0.94, diameter, barbetteH, 12, bx, 0, zDeckTop - barbetteH / 2, BARBETTE_COLOR),
+      ];
     }),
   ];
 

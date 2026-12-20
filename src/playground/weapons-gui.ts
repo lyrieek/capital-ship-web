@@ -110,8 +110,8 @@ function styleTurretCard(card: Rectangle, active: boolean): void {
 
 /** 离屏渲染公共 3D 炮塔缩略图并写入 Babylon GUI Image */
 function renderTurretThumbnails(scene: Scene, images: Map<TurretVariant, GuiImage>, isDisposed: () => boolean): void {
-  const thumbCam = new FreeCamera("turretThumbCam", new Vector3(14, -36, -38), scene);
-  thumbCam.setTarget(new Vector3(10, 0, -2));
+  const thumbCam = new FreeCamera("turretThumbCam", new Vector3(16, -42, -44), scene);
+  thumbCam.setTarget(new Vector3(13, 0, -2));
   thumbCam.fov = 0.72;
   thumbCam.minZ = 1;
   thumbCam.maxZ = 200;
@@ -259,15 +259,15 @@ function buildTurretGrid(
     const col = i % cols;
 
     const card = new Rectangle(`turretCard_${spec.id}`);
-    card.width = "84px";
-    card.height = "82px";
+    card.width = "86px";
+    card.height = "84px";
     card.cornerRadius = 6;
     card.thickness = 1;
     card.hoverCursor = "pointer";
     card.onPointerClickObservable.add(() => onSelect(spec.id));
 
     const img = new GuiImage(`turretThumb_${spec.id}`);
-    img.width = "72px";
+    img.width = "74px";
     img.height = "54px";
     img.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
     img.top = "4px";
@@ -275,7 +275,7 @@ function buildTurretGrid(
     card.addControl(img);
 
     const label = new TextBlock(`turretLabel_${spec.id}`, spec.label);
-    label.fontSize = 11;
+    label.fontSize = 10;
     label.color = "#d8ebff";
     label.height = "18px";
     label.verticalAlignment = Control.VERTICAL_ALIGNMENT_BOTTOM;

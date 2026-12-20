@@ -11,8 +11,8 @@ const BARREL_LIGHT = "#aeb7bf";
 const BARREL_HI = "#c8d0d7";
 const BORE = "#1c2126";
 
-/** 炮塔型号：heavy=102mm炮，twin=双联装114mm炮，light=76mm炮 */
-export type TurretVariant = "heavy" | "twin" | "light";
+/** 炮塔型号：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮 */
+export type TurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127";
 
 // 一门炮管的几何参数（炮塔局部坐标，x 朝炮口方向）
 interface BarrelGeometry {
@@ -356,7 +356,7 @@ function paintMuzzleFlash(ctx: CanvasRenderingContext2D, geo: BarrelGeometry, ra
 
 function makeBarrelGeometry(radius: number, barrelLen: number, recoil: number, variant: TurretVariant): BarrelGeometry {
   const isLight = variant === "light";
-  const isTwin = variant === "twin";
+  const isTwin = variant === "twin" || variant === "twin127";
   const kick = -recoil * Math.max(2, radius * 0.35);
   return {
     start: isLight ? kick - radius * 0.22 : kick + radius * 0.32,
@@ -385,7 +385,7 @@ export function paintTurretHouse(
   if (variant === "light") {
     paintLightTurretBase(ctx, radius, light, dark);
   } else {
-    paintHeavyTurretBase(ctx, radius, light, dark, variant === "twin");
+    paintHeavyTurretBase(ctx, radius, light, dark, variant === "twin" || variant === "twin127");
   }
   ctx.restore();
 }
@@ -406,7 +406,7 @@ export function paintTurretBarrel(
   ctx.rotate(angle);
 
   const geo = makeBarrelGeometry(radius, barrelLen, recoil, variant);
-  const offsets = variant === "twin" ? [-radius * 0.3, radius * 0.3] : [0];
+  const offsets = variant === "twin" || variant === "twin127" ? [-radius * 0.3, radius * 0.3] : [0];
   for (const oy of offsets) {
     ctx.save();
     ctx.translate(0, oy);

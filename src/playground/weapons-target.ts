@@ -1,6 +1,7 @@
 // 武器调试页的 3D 移动靶船：复用主游戏 3D 船体、受击闪白、沉船动画与尾流/黑烟粒子逻辑。
 import type { Mesh, Scene, StandardMaterial } from "@babylonjs/core";
 import { emitDarkSmoke, emitWake } from "../game/fx";
+import { createShipFlags } from "../ship/flags-3d";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh } from "../ship/model-3d";
 import type { Ship } from "../ship/ship";
 import { getShipClassSpec } from "../ship/ship-class";
@@ -41,6 +42,7 @@ export function createDebugTargetShip(scene: Scene, viewport: PlaygroundViewport
   mesh.isPickable = false;
 
   const shadowMesh = createShipShadowMesh("weaponsDebugTargetShadow", shipStub, scene, 1, 1);
+  const flags = createShipFlags("weaponsDebugTarget", { ...shipStub, name: "weaponsDebugTarget" }, mesh, scene, 1, 1);
 
   let enabled = false;
   let dirY: 1 | -1 = 1;
@@ -107,7 +109,9 @@ export function createDebugTargetShip(scene: Scene, viewport: PlaygroundViewport
 
         const darken = Math.max(0.1, 1 - p ** 0.75 * 0.9);
         const alpha = p < 0.64 ? 1 : Math.max(0, 1 - (p - 0.64) / 0.36);
-        applyShipMaterialState(material, darken, hitFlash * 0.6 * (1 - p), alpha);
+        const flash = hitFlash * 0.6 * (1 - p);
+        applyShipMaterialState(material, darken, flash, alpha);
+        flags.sync(performance.now() * 0.001, 0, darken, flash, alpha);
         shadowMesh.setEnabled(false);
 
         smokeTimer += dt;
@@ -140,7 +144,9 @@ export function createDebugTargetShip(scene: Scene, viewport: PlaygroundViewport
       mesh.position.copyFrom(playgroundToScene(target.x, target.y, vp));
       mesh.rotation.set(0, 0, -target.angle);
       mesh.scaling.setAll(1);
-      applyShipMaterialState(material, 1, hitFlash * 0.85, 1);
+      const flash = hitFlash * 0.85;
+      applyShipMaterialState(material, 1, flash, 1);
+      flags.sync(performance.now() * 0.001, 0, 1, flash, 1);
 
       shadowMesh.setEnabled(true);
       shadowMesh.position.copyFrom(mesh.position);
@@ -157,6 +163,7 @@ export function createDebugTargetShip(scene: Scene, viewport: PlaygroundViewport
       }
     },
     dispose() {
+      flags.dispose();
       shadowMesh.material?.dispose();
       shadowMesh.dispose();
       material.dispose();

@@ -7,6 +7,7 @@ import { P } from "../game/utils";
 import { worldToScene } from "../babylon";
 import { createTurret3D, getTurretSpec, type Turret3DObject, type TurretVariant } from "../weapons";
 import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "./hull-spec";
+import { createShipFlags, type ShipFlagsVisual } from "./flags-3d";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh, getTurretPivotOffset } from "./model-3d";
 import { getShipClassSpec, turretRestAngle, type ShipClassSpec } from "./ship-class";
 import type { ShipHud, ShipHudLayer } from "./hud";
@@ -229,6 +230,7 @@ export interface ShipVisual {
   mesh: Mesh;
   material: StandardMaterial;
   shadowMesh: Mesh;
+  flags: ShipFlagsVisual;
   hud: ShipHud;
   ring: SelectionRing;
   line: Mesh | null;
@@ -367,6 +369,9 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   shadowMesh.position.z = -0.06;
   shadowMesh.rotation.z = -ship.angle;
 
+  // 双旗（军舰旗 + 长旒）：标准阵营色，不受舰船个体偏移色影响
+  const flags = createShipFlags(ship.name, ship, mesh, scene, shipSize, RG_SHIP);
+
   // 碰撞不在这里：game/collision.ts 用 2D 胶囊 vs 地形圆，和渲染完全解耦。
 
   // 头顶 HUD：Babylon GUI 控件，随 mesh 投影跟随，不再生成贴图平面
@@ -398,6 +403,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     mesh,
     material,
     shadowMesh,
+    flags,
     hud,
     ring,
     line: null,
@@ -489,6 +495,7 @@ export function disposeShipVisual(visual: ShipVisual): void {
   visual.mesh.dispose();
   visual.shadowMesh.material?.dispose();
   visual.shadowMesh.dispose();
+  visual.flags.dispose();
   visual.hud.dispose();
   visual.ring.dispose();
   disposeNavLine(visual);
@@ -606,6 +613,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
     for (const mat of visual.turretMaterials) {
       applyShipMaterialState(mat, darken, flash, alpha);
     }
+    visual.flags.sync(performance.now() * 0.001, visual.bobPhase, darken, flash, alpha);
 
     syncShipTurrets(visual, ship);
     return;
@@ -643,6 +651,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   for (const mat of visual.turretMaterials) {
     applyShipMaterialState(mat, 1, flash, 1);
   }
+  visual.flags.sync(performance.now() * 0.001, visual.bobPhase, 1, flash, 1);
 
   // 炮塔转向 / 后坐只改变换，舰体贴图创建后不再重绘
   syncShipTurrets(visual, ship);

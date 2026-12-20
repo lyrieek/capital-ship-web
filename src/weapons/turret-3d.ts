@@ -1,6 +1,7 @@
 // 独立可复用的 3D 炮塔集合模块：主游戏舰船（ship/render-visual.ts）与武器调试页（TestWeapons.tsx）共用同一套 3D 炮塔组装。
 import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, TransformNode, VertexBuffer, VertexData } from "@babylonjs/core";
 import type { TurretVariant } from "./launcher";
+import { create127TurretBarrelMesh, create127TurretHouseMesh, type TurretMeshBuilders } from "./turret-127";
 
 /** 公共火炮类型定义 */
 export interface TurretSpec {
@@ -20,8 +21,10 @@ export interface TurretSpec {
 /** 公共火炮类型集合（主游戏与武器调试页共用，新增火炮类型时只需在此登记） */
 export const TURRET_SPECS: readonly TurretSpec[] = [
   { id: "heavy", label: "102mm炮", scale: 1, damage: 8, range: 950, cooldownMin: 1.3, cooldownMax: 1.9 },
-  { id: "twin", label: "双联装114mm炮", scale: 1, damage: 10, range: 1100, cooldownMin: 1.6, cooldownMax: 2.4 },
+  { id: "twin", label: "114mm双联炮", scale: 1, damage: 10, range: 1100, cooldownMin: 1.6, cooldownMax: 2.4 },
   { id: "light", label: "76mm炮", scale: 0.85, damage: 6, range: 800, cooldownMin: 1.0, cooldownMax: 1.5 },
+  { id: "single127", label: "127mm单装炮", scale: 1, damage: 14, range: 1200, cooldownMin: 1.8, cooldownMax: 2.5 },
+  { id: "twin127", label: "127mm双联炮", scale: 1.06, damage: 18, range: 1280, cooldownMin: 2.1, cooldownMax: 2.9 },
 ];
 
 export function getTurretSpec(id: TurretVariant): TurretSpec {
@@ -202,12 +205,26 @@ function mergeTurretParts(name: string, parts: Mesh[], scene: Scene): Mesh {
   return merged;
 }
 
+const SHARED_BUILDERS: TurretMeshBuilders = {
+  makeFlatBox,
+  makeFlatCylinder,
+  createPrismMesh,
+  paintVerticalShade,
+  mergeTurretParts,
+};
+
 /** 构建 3D 炮塔炮室（局部原点位于炮座底面中心，朝向 +X） */
 export function createTurretHouseMesh(name: string, scene: Scene, radius: number, lightHex: string, darkHex: string, variant: TurretVariant): Mesh {
+  if (variant === "single127" || variant === "twin127") {
+    return create127TurretHouseMesh(name, scene, radius, lightHex, darkHex, variant === "twin127", SHARED_BUILDERS);
+  }
+
   const teamLight = Color3.FromHexString(lightHex);
   const teamDark = Color3.FromHexString(darkHex);
-  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, 0.22);
-  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, 0.18);
+  // 二战军舰灰基调，仅保留淡化的偏移阵营色（顶面识别条呈现半透明嵌边效果）
+  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, 0.07);
+  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, 0.06);
+  const seamStripe = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, 0.34);
 
   if (variant === "light") {
     const baseH = radius * 0.16;
@@ -266,7 +283,7 @@ export function createTurretHouseMesh(name: string, scene: Scene, radius: number
     createPrismMesh(`${name}_house`, scene, topPoly, bottomPoly, -h, 0, roofColor, sideColor),
     makeFlatBox(`${name}_earL`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
     makeFlatBox(`${name}_earR`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, -radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
-    makeFlatBox(`${name}_stripe`, scene, radius * 0.32, radius * 0.74 * w, radius * 0.08, -radius * 0.52, 0, -h - radius * 0.04, teamLight),
+    makeFlatBox(`${name}_stripe`, scene, radius * 0.32, radius * 0.74 * w, radius * 0.08, -radius * 0.52, 0, -h - radius * 0.04, seamStripe),
   ];
 
   return mergeTurretParts(name, heavyParts, scene);
@@ -274,6 +291,10 @@ export function createTurretHouseMesh(name: string, scene: Scene, radius: number
 
 /** 构建 3D 炮管网格（沿 +X 伸出，带轻微仰角与后坐基座） */
 export function createTurretBarrelMesh(name: string, scene: Scene, radius: number, barrelLen: number, variant: TurretVariant): Mesh {
+  if (variant === "single127" || variant === "twin127") {
+    return create127TurretBarrelMesh(name, scene, radius, barrelLen, variant === "twin127", SHARED_BUILDERS);
+  }
+
   const parts: Mesh[] = [];
   const elevationRad = variant === "light" ? 0.1 : 0.085;
 

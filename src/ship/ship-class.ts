@@ -16,7 +16,7 @@ export type ShipActionType = "torpedoBoat" | "frigate";
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
 
-/** 炮塔样式：heavy=102mm炮，twin=双联装114mm炮，light=76mm炮 */
+/** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮 */
 export type ShipTurretVariant = "heavy" | "twin" | "light";
 
 /** 单个炮塔在舰体上的安装位置 */
@@ -156,6 +156,15 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           height: 1.2,
           color: "barbette",
         },
+        {
+          kind: "box",
+          mountOn: "bridge",
+          xRatio: -0.025,
+          len: 2.8,
+          wid: 2.4,
+          height: 1.1,
+          color: "roof",
+        },
       ],
     },
   },
@@ -268,6 +277,25 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           height: 0.45,
           zLift: 0.22,
           color: "barbette",
+        },
+        {
+          kind: "box",
+          xRatio: -0.44,
+          yRatio: 0.28,
+          mirrorY: true,
+          len: 7.5,
+          wid: 2.4,
+          height: 1.5,
+          color: "barbette",
+        },
+        {
+          kind: "box",
+          mountOn: "bridge",
+          xRatio: 0.02,
+          len: 4.2,
+          wid: 3.4,
+          height: 1.6,
+          color: "roof",
         },
       ],
     },
