@@ -1,7 +1,8 @@
-import { Control, Grid, Rectangle, ScrollViewer, StackPanel, TextBlock } from "@babylonjs/gui";
+import { Control, Grid, Image as GuiImage, Rectangle, ScrollViewer, StackPanel, TextBlock } from "@babylonjs/gui";
 import type { DeathInfo, ShipBattleRecord } from "../game/BattleRecord";
 import { computeScoreBreakdown, rankScores, type ScoreBreakdown, type ScoreResult } from "../game/Score";
 import { MAP_TEAM_COLORS } from "../map/types";
+import { getShipSideSvgUrl } from "./ship-side-svg";
 
 export const RESULT_FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 export const HEADER_ROW_HEIGHT = 36;
@@ -11,8 +12,30 @@ export const TABLE_PADDING = 10;
 const MAX_VISIBLE_ROWS = 11;
 const MAX_TABLE_BODY_HEIGHT = MAX_VISIBLE_ROWS * ROW_HEIGHT + (MAX_VISIBLE_ROWS - 1) * ROW_GAP;
 
-// 阵营 / 舰船 / 存活时间 / 杀敌数 / 伤害 / 积分 / 死亡原因
-const COLUMN_WEIGHTS = [0.82, 1.55, 0.9, 0.72, 0.92, 1.05, 3.04] as const;
+// 阵营 / 舰影 / 舰船 / 存活时间 / 杀敌数 / 伤害 / 积分 / 死亡原因
+const SILHOUETTE_COL_WIDTH = 68;
+const SILHOUETTE_WIDTH = 54;
+const SILHOUETTE_HEIGHT = 16;
+
+interface TableColumn {
+  readonly key: string;
+  readonly sortIndex: number | null;
+  readonly width: number;
+  readonly isPixel: boolean;
+  readonly align: TextAlign;
+  readonly headerKey: string | null;
+}
+
+const COLUMNS: readonly TableColumn[] = [
+  { key: "team", sortIndex: 0, width: 0.82, isPixel: false, align: "center", headerKey: "battleRecord.team" },
+  { key: "silhouette", sortIndex: null, width: SILHOUETTE_COL_WIDTH, isPixel: true, align: "center", headerKey: null },
+  { key: "ship", sortIndex: 1, width: 1.55, isPixel: false, align: "left", headerKey: "battleRecord.ship" },
+  { key: "survival", sortIndex: 2, width: 0.9, isPixel: false, align: "center", headerKey: "battleRecord.survival" },
+  { key: "kills", sortIndex: 3, width: 0.72, isPixel: false, align: "center", headerKey: "battleRecord.kills" },
+  { key: "damage", sortIndex: 4, width: 0.92, isPixel: false, align: "center", headerKey: "battleRecord.damage" },
+  { key: "score", sortIndex: 5, width: 1.05, isPixel: false, align: "center", headerKey: "battleRecord.score" },
+  { key: "deathReason", sortIndex: 6, width: 3.04, isPixel: false, align: "left", headerKey: "battleRecord.deathReason" },
+];
 
 const HEADER_FONT_SIZE = 14;
 const TABLE_FONT_SIZE = 15;
@@ -156,11 +179,25 @@ function createRowGrid(name: string): Grid {
   const grid = new Grid(name);
   grid.width = "100%";
   grid.height = "100%";
-  for (const weight of COLUMN_WEIGHTS) {
-    grid.addColumnDefinition(weight);
+  for (const col of COLUMNS) {
+    grid.addColumnDefinition(col.width, col.isPixel);
   }
   grid.addRowDefinition(1);
   return grid;
+}
+
+function makeShipSilhouetteCell(name: string, row: ShipBattleRecord): Control {
+  const img = new GuiImage(name, getShipSideSvgUrl(row.ship.shipClass, row.ship.light, row.ship.dark));
+  img.width = `${SILHOUETTE_WIDTH}px`;
+  img.height = `${SILHOUETTE_HEIGHT}px`;
+  img.stretch = GuiImage.STRETCH_UNIFORM;
+  img.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  img.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  img.isHitTestVisible = false;
+  if (!row.alive) {
+    img.alpha = 0.42;
+  }
+  return img;
 }
 
 function makeTeamBadgeCell(name: string, team: "red" | "blue", t: Translate): Control {
@@ -406,25 +443,18 @@ function createHeaderRow(t: Translate, sort: SortState, onHeaderClick: (column: 
   const grid = createRowGrid("battleResultHeaderGrid");
   headerBar.addControl(grid);
 
-  const headers = [
-    t("battleRecord.team"),
-    t("battleRecord.ship"),
-    t("battleRecord.survival"),
-    t("battleRecord.kills"),
-    t("battleRecord.damage"),
-    t("battleRecord.score"),
-    t("battleRecord.deathReason"),
-  ];
-
-  headers.forEach((text, column) => {
-    const align: TextAlign = column === 1 || column === 6 ? "left" : "center";
-    const indicator = sortIndicator(sort, column);
+  COLUMNS.forEach((col, gridCol) => {
+    if (col.sortIndex === null || col.headerKey === null) return;
+    const text = t(col.headerKey);
+    const indicator = sortIndicator(sort, col.sortIndex);
     const label = indicator ? `${text} ${indicator}` : text;
-    const isSorted = ((sort.kind === "asc" || sort.kind === "desc") && sort.column === column) || (sort.kind === "default" && column === 5);
+    const isSorted =
+      ((sort.kind === "asc" || sort.kind === "desc") && sort.column === col.sortIndex) || (sort.kind === "default" && col.sortIndex === 5);
+    const sortIndex = col.sortIndex;
     grid.addControl(
-      makeSortableHeaderCell(`battleResultHeader_${column}`, label, isSorted, align, () => onHeaderClick(column)),
+      makeSortableHeaderCell(`battleResultHeader_${sortIndex}`, label, isSorted, col.align, () => onHeaderClick(sortIndex)),
       0,
-      column,
+      gridCol,
     );
   });
 
@@ -498,8 +528,9 @@ function createDataRow(
 
   const displayName = shipLabel(row.name, row.nameKey, t);
   grid.addControl(makeTeamBadgeCell(`battleResultCell_${index}_0`, row.team, t), 0, 0);
-  grid.addControl(makeShipCell(`battleResultCell_${index}_1`, row, scoreResult, t), 0, 1);
-  grid.addControl(makeCell(`battleResultCell_${index}_2`, formatDuration(row.survivalTime), "#cbe4f6", TABLE_FONT_SIZE, "500"), 0, 2);
+  grid.addControl(makeShipSilhouetteCell(`battleResultCell_${index}_silhouette`, row), 0, 1);
+  grid.addControl(makeShipCell(`battleResultCell_${index}_1`, row, scoreResult, t), 0, 2);
+  grid.addControl(makeCell(`battleResultCell_${index}_2`, formatDuration(row.survivalTime), "#cbe4f6", TABLE_FONT_SIZE, "500"), 0, 3);
   grid.addControl(
     makeCell(
       `battleResultCell_${index}_3`,
@@ -509,7 +540,7 @@ function createDataRow(
       row.kills > 0 ? "700" : "400",
     ),
     0,
-    3,
+    4,
   );
   const damageText = String(Math.round(row.damageDealt));
   grid.addControl(
@@ -521,10 +552,10 @@ function createDataRow(
       row.damageDealt > 0 ? "600" : "400",
     ),
     0,
-    4,
+    5,
   );
-  grid.addControl(makeScoreCell(`battleResultCell_${index}_5`, displayName, scoreResult, breakdown, scoreHover), 0, 5);
-  grid.addControl(row.alive ? makeAliveBadgeCell(`battleResultCell_${index}_6`, t) : makeDeathCell(`battleResultCell_${index}_6`, row, t), 0, 6);
+  grid.addControl(makeScoreCell(`battleResultCell_${index}_5`, displayName, scoreResult, breakdown, scoreHover), 0, 6);
+  grid.addControl(row.alive ? makeAliveBadgeCell(`battleResultCell_${index}_6`, t) : makeDeathCell(`battleResultCell_${index}_6`, row, t), 0, 7);
 
   return rowBox;
 }

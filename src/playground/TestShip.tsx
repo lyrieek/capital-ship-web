@@ -6,7 +6,9 @@ import {
   applyZoomToCamera,
   createBabylonScene,
   enterOverviewForOrbitDrag,
+  getCameraHeading,
   getCameraViewMode,
+  getViewHeight,
   resetCameraTilt,
   setCameraBaseSize,
   setCameraViewMode,
@@ -18,12 +20,14 @@ import {
 } from "../babylon";
 import { createOceanSurface, type OceanSurface } from "../expanse";
 import { screenToWorld, setCameraFocus } from "../game/camera-focus";
+import { resolveCollisions } from "../game/collision";
 import { issueSelectionSail } from "../game/movement";
 import { RestrictAreaImpl } from "../game/RestrictAreaImpl";
 import { bindAttackKey, bindPointerInput, ShipSelection } from "../game/selection";
 import { H, W } from "../game/utils";
 import type { MapZone } from "../map/types";
 import { createShip, getTeamColors, type Ship } from "../ship/index";
+import type { ShipMotionTarget } from "../ship/ship";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
 import { createShipVisual, disposeShipVisual, syncShipVisual, type ShipVisual } from "../ship/render-visual";
 import { getShipClassIds, getShipClassSpec, type ShipClassId } from "../ship/ship-class";
@@ -50,11 +54,11 @@ const DEMO_VIEW = { width: 1600, height: 900 };
 const FORMATION_OFFSET_X = 160;
 const DEMO_CENTER_X = W / 2 + FORMATION_OFFSET_X;
 const DEMO_CENTER_Y = H / 2;
-const DEMO_ZONE_W = 540;
-const DEMO_ZONE_H = 680;
-const DEMO_ZONE_GAP = 100;
+const DEMO_ZONE_W = 580;
+const DEMO_ZONE_H = 800;
+const DEMO_ZONE_GAP = 60;
 
-// 中键旋转 / 滚轮缩放参数（与海洋调试页一致）
+// 中键旋转 / 滚轮缩放参数（与主游戏及海洋调试页一致）
 const MIDDLE_ORBIT_YAW_SENSITIVITY = 0.0034;
 const MIDDLE_ORBIT_PITCH_SENSITIVITY = 0.0028;
 const MIDDLE_DRAG_DEADZONE_PX = 4;
@@ -91,84 +95,104 @@ function bindShipCameraEvents(
   scene: Scene,
   gui: ShipGuiHandle,
   onWorldCursor: (point: { x: number; y: number }) => void,
+  oceanSurface: OceanSurface,
 ): () => void {
-  const toWorld = (event: MouseEvent): { x: number; y: number } | null => {
+  const toWorld = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    return screenToWorld(scene, event.clientX, event.clientY, rect);
+    return screenToWorld(scene, clientX, clientY, rect);
   };
 
-  let middleDragging = false;
-  let middleMoved = false;
-  let middleStartX = 0;
-  let middleStartY = 0;
-  let lastMiddleX = 0;
-  let lastMiddleY = 0;
-  let lastMiddleClickMs = 0;
+  let pointerDown = false;
+  let dragActive = false;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let lastMiddleClickAt = 0;
 
-  const handleMove = (event: MouseEvent) => {
-    const point = toWorld(event);
-    if (point) onWorldCursor(point);
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.button !== 1 || gui.isPointerOver()) return;
+    if (event.cancelable) event.preventDefault();
+    pointerDown = true;
+    dragActive = false;
+    startX = event.clientX;
+    startY = event.clientY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+  };
 
-    if (!middleDragging) return;
-    const dx = event.clientX - lastMiddleX;
-    const dy = event.clientY - lastMiddleY;
-    lastMiddleX = event.clientX;
-    lastMiddleY = event.clientY;
-    if (!middleMoved && Math.hypot(event.clientX - middleStartX, event.clientY - middleStartY) < MIDDLE_DRAG_DEADZONE_PX) {
+  const onPointerMove = (event: PointerEvent) => {
+    if (pointerDown) {
+      if (!dragActive) {
+        if (Math.hypot(event.clientX - startX, event.clientY - startY) < MIDDLE_DRAG_DEADZONE_PX) return;
+        dragActive = true;
+        enterOverviewForOrbitDrag();
+        lastX = event.clientX;
+        lastY = event.clientY;
+        return;
+      }
+      const dx = event.clientX - lastX;
+      const dy = event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      adjustCameraTilt(dx * MIDDLE_ORBIT_YAW_SENSITIVITY, -dy * MIDDLE_ORBIT_PITCH_SENSITIVITY);
       return;
     }
-    middleMoved = true;
-    enterOverviewForOrbitDrag();
-    adjustCameraTilt(dx * MIDDLE_ORBIT_YAW_SENSITIVITY, dy * MIDDLE_ORBIT_PITCH_SENSITIVITY);
+
+    if (event.target !== canvas) return;
+    const point = toWorld(event.clientX, event.clientY);
+    if (point) onWorldCursor(point);
   };
 
-  const handleMouseDown = (event: MouseEvent) => {
-    if (event.button !== 1 || gui.isPointerOver()) return;
-    event.preventDefault();
-    middleDragging = true;
-    middleMoved = false;
-    middleStartX = event.clientX;
-    middleStartY = event.clientY;
-    lastMiddleX = event.clientX;
-    lastMiddleY = event.clientY;
-  };
-
-  const handleMouseUp = (event: MouseEvent) => {
-    if (event.button !== 1 || !middleDragging) return;
-    middleDragging = false;
-    if (!middleMoved) {
+  const onPointerUp = (event: PointerEvent) => {
+    if (!pointerDown || event.button !== 1) return;
+    if (!dragActive) {
       const now = performance.now();
-      if (now - lastMiddleClickMs <= MIDDLE_DBLCLICK_MS) {
-        lastMiddleClickMs = 0;
+      if (now - lastMiddleClickAt <= MIDDLE_DBLCLICK_MS) {
         resetCameraTilt();
+        lastMiddleClickAt = 0;
       } else {
-        lastMiddleClickMs = now;
+        lastMiddleClickAt = now;
       }
     }
+    pointerDown = false;
+    dragActive = false;
   };
 
-  const handleWheel = (event: WheelEvent) => {
+  const onCancel = () => {
+    pointerDown = false;
+    dragActive = false;
+  };
+
+  const onWheel = (event: WheelEvent) => {
     if (gui.isPointerOver()) return;
-    event.preventDefault();
+    if (event.cancelable) event.preventDefault();
     zoomBy(Math.exp(-event.deltaY * WHEEL_ZOOM_SENSITIVITY));
     if (scene.activeCamera) {
-      applyZoomToCamera(scene.activeCamera as Parameters<typeof applyZoomToCamera>[0]);
+      applyZoomToCamera(scene.activeCamera as FreeCamera);
     }
+    oceanSurface.setViewHeight(getViewHeight());
   };
 
-  canvas.addEventListener("mousemove", handleMove);
-  canvas.addEventListener("mousedown", handleMouseDown);
+  canvas.addEventListener("mousedown", preventMiddleDown);
+  canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("auxclick", preventMiddleDown);
-  canvas.addEventListener("wheel", handleWheel, { passive: false });
-  globalThis.addEventListener("mouseup", handleMouseUp);
+  canvas.addEventListener("wheel", onWheel, { passive: false });
+  globalThis.addEventListener("pointermove", onPointerMove);
+  globalThis.addEventListener("pointerup", onPointerUp);
+  globalThis.addEventListener("pointercancel", onCancel);
+  globalThis.addEventListener("blur", onCancel);
 
   return () => {
-    canvas.removeEventListener("mousemove", handleMove);
-    canvas.removeEventListener("mousedown", handleMouseDown);
+    canvas.removeEventListener("mousedown", preventMiddleDown);
+    canvas.removeEventListener("pointerdown", onPointerDown);
     canvas.removeEventListener("auxclick", preventMiddleDown);
-    canvas.removeEventListener("wheel", handleWheel);
-    globalThis.removeEventListener("mouseup", handleMouseUp);
+    canvas.removeEventListener("wheel", onWheel);
+    globalThis.removeEventListener("pointermove", onPointerMove);
+    globalThis.removeEventListener("pointerup", onPointerUp);
+    globalThis.removeEventListener("pointercancel", onCancel);
+    globalThis.removeEventListener("blur", onCancel);
   };
 }
 
@@ -524,8 +548,11 @@ export default function TestShip() {
     if (!canvas || !initial || !selection) return;
 
     const worldView = playgroundWorldView(initial, DEMO_VIEW);
+    setCameraViewMode("ortho");
+    resetCameraTilt();
     setCameraBaseSize(worldView.width, worldView.height);
     setZoom(1);
+    setCameraModeState(getCameraViewMode());
     const babylon = createBabylonScene({
       canvas,
       clearColor: [0.04, 0.17, 0.27, 1],
@@ -545,6 +572,7 @@ export default function TestShip() {
       viewHeight: worldView.height,
       segmentsX: Math.max(64, Math.round(worldView.width / 8)),
       segmentsY: Math.max(36, Math.round(worldView.height / 8)),
+      outerMargin: 2400,
       renderingGroupId: RG_OCEAN,
     });
     oceanSurface.mesh.setEnabled(oceanModeRef.current !== "off");
@@ -621,9 +649,15 @@ export default function TestShip() {
       setCameraModeState(mode);
     });
 
-    const unbindCameraEvents = bindShipCameraEvents(canvas, scene, gui, (point) => {
-      mouseRef.current = point;
-    });
+    const unbindCameraEvents = bindShipCameraEvents(
+      canvas,
+      scene,
+      gui,
+      (point) => {
+        mouseRef.current = point;
+      },
+      oceanSurface,
+    );
 
     let last = performance.now();
     let frames = 0;
@@ -636,15 +670,17 @@ export default function TestShip() {
         timeRef.current += dt;
       }
       if (oceanSurface.mesh.isEnabled()) {
-        oceanSurface.refresh(timeRef.current);
+        oceanSurface.refresh(timeRef.current, 0, 0, getCameraHeading());
       }
       for (const area of restrictAreas) area.update(pausedRef.current ? 0 : dt);
 
       selection.retain(shipsRef.current);
+      if (!pausedRef.current) {
+        for (const ship of shipsRef.current) ship.update(dt);
+        // 运行时均为 ShipImpl，物理求解边界提升为 ShipMotionTarget（与 Game.ts 一致）
+        resolveCollisions(shipsRef.current as unknown as ShipMotionTarget[], null);
+      }
       for (const ship of shipsRef.current) {
-        if (!pausedRef.current) {
-          ship.update(dt);
-        }
         const visual = visualsRef.current.get(ship);
         const selected = selection.has(ship);
         const pinStateBubble = (selected && selection.count === 1) || selection.isHovered(ship);

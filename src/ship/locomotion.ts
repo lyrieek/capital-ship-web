@@ -3,7 +3,7 @@
 // 手动航行指令和舰船行动模式共用这一层，避免两套移动逻辑各写一遍。
 import type { Ship, ShipMotionTarget } from "./ship";
 import { shipBounds } from "./bounds";
-import { angleDiff, approachAngle, approachValue, clamp, P } from "../game/utils";
+import { angleDiff, approachValue, clamp, P } from "../game/utils";
 import { getGameInstance } from "../game/Game";
 import { getTerrainField, type TerrainField } from "../terrain";
 
@@ -12,17 +12,44 @@ const AVOID_MARGIN = 12;
 // 边界前视距离：前方这个距离内会越界时先把航向折回来
 export const BOUNDARY_LOOK_AHEAD = 240;
 
-// ---- 转向疲劳（转动意愿） ----
-// 实际转过 180° 时累计到 1，表示「刚完成一次大转向，暂时不想再转」。
-// 疲劳越高，越小幅度的航向修正越容易被忽略；直线航行和减速会慢慢恢复意愿。
-// 地形避让 / 边界折返 / 卡位脱困属于「必须转」，不受疲劳限制。
-// 直线航行时每秒恢复
-const TURN_FATIGUE_RECOVER_STRAIGHT = 0.45;
-// 减速时额外每秒恢复
-const TURN_FATIGUE_RECOVER_SLOW = 0.9;
-// 疲劳满时忽略的最大航向偏差
-const TURN_DEAD_ZONE_MAX = (30 * Math.PI) / 180;
-// 实际转角小于该值就视为「这一帧没转」，可以开始恢复疲劳
+// ---- 舵角惯性（操舵过渡，自然产生反舵延迟） ----
+// 基准舰长（鱼雷艇 100px）；更长的舰船转舵更慢，按 sqrt(基准长 / 舰长) 缩放。
+const RUDDER_REF_LEN = 100;
+const RUDDER_LEN_SCALE_MIN = 0.55;
+const RUDDER_LEN_SCALE_MAX = 1.2;
+// 基础转舵速率（舵量/秒，rudder ∈ [-1, 1]）：满左舵(-1)切满右舵(+1)跨度为 2，
+// 基准舰约 1.82s，护卫舰(150)约 2.22s，驱逐舰(194)约 2.53s。
+const RUDDER_SHIFT_RATE = 1.1;
+// 硬紧急避让（地形/贴脸防撞/边界大转向/躲雷/脱困）时的操舵加速倍率
+const RUDDER_EMERGENCY_MULT = 1.8;
+// 玩家手动航行指令的操舵加速倍率（保持干脆响应，同时避免 1 帧瞬切）
+const RUDDER_MANUAL_MULT = 2.5;
+// 舵量比例控制带宽：航向提前量小于该角度时按比例收舵，避免过冲摆动
+const RUDDER_PROPORTIONAL_ANGLE = (25 * Math.PI) / 180;
+// 低舵量对准吸附上限：残余误差小于单步转角且舵已接近回正时直接对准，消除微抖
+const RUDDER_SETTLE_MAX = 0.2;
+// 地形避让触发「硬紧急」的最小偏角阈值（避免极小数值抖动绕过疲劳）
+const TERRAIN_FORCE_THRESHOLD = (2 * Math.PI) / 180;
+
+// ---- 转向疲劳（有符号方向性转动意愿） ----
+// ship.turnFatigue ∈ [-1, 1]：负值表示近期左转累计，正值表示近期右转累计；
+// 单向实际转过 180° 累计到 ±1，反向转向会先抵消旧方向疲劳再向新方向累计。
+// 同向继续转阻力较小；反向转向时死区更大、可用舵量压得更低，形成明显的反舵迟滞。
+const TURN_FATIGUE_FULL_ANGLE = Math.PI;
+// 满疲劳时的航向忽略死区：同向最多忽略 20°，反向最多忽略 50°
+const TURN_DEAD_ZONE_SAME = (20 * Math.PI) / 180;
+const TURN_DEAD_ZONE_REVERSE = (50 * Math.PI) / 180;
+// 满疲劳时的最大舵量折损比例（连续衰减，避免超过死区后瞬间满速甩头）：
+// 同向最多降 35%（保留 65% 舵效），反向最多降 65%（保留 35% 舵效）。
+const TURN_FATIGUE_DAMP_SAME = 0.35;
+const TURN_FATIGUE_DAMP_REVERSE = 0.65;
+// 角速度低于该值视为「基本走直线」，按帧率无关的角速度判定恢复疲劳
+const TURN_STRAIGHT_OMEGA = (4 * Math.PI) / 180;
+// 直线航行时每秒恢复（约 2.85s 从满疲劳归零）
+const TURN_FATIGUE_RECOVER_STRAIGHT = 0.35;
+// 减速时额外每秒恢复（按直线程度加权，避免满舵急转减速时反把疲劳清零）
+const TURN_FATIGUE_RECOVER_SLOW = 0.55;
+// 摇摆诊断使用的单帧最小有效转角阈值
 const TURN_EPSILON = 1e-4;
 
 // ---- 卡位检测与脱困 ----
@@ -57,7 +84,7 @@ const BOUNDARY_PARALLEL_MAX_TURN = (30 * Math.PI) / 180;
 const BOUNDARY_PARALLEL_HOLD = 2.5;
 // 连平行都转不到时只能减速掉头；减速期间额外恢复的转向意愿（每秒），
 // 与 TURN_FATIGUE_RECOVER_SLOW 叠加。
-const TURN_FATIGUE_RECOVER_BOUNDARY = 0.5;
+const TURN_FATIGUE_RECOVER_BOUNDARY = 0.45;
 
 // 「真的贴边了」的判定距离（px，船心到所贴边界的垂直距离）。
 // 这个值同时决定两件事，调整时请一起评估：
@@ -69,7 +96,7 @@ const TURN_FATIGUE_RECOVER_BOUNDARY = 0.5;
 const BOUNDARY_PARALLEL_NEAR = 120;
 // 真正贴边平行时，每秒额外恢复的转向意愿（与直线恢复 TURN_FATIGUE_RECOVER_STRAIGHT 叠加）。
 // 贴边期间船几乎不转向，如果疲劳不降，它会「赖」在边界上不愿再转回战场。
-const TURN_FATIGUE_RECOVER_EDGE = 0.4;
+const TURN_FATIGUE_RECOVER_EDGE = 0.35;
 
 export interface SteeringOptions {
   /** 撞到 minX/maxX / y 边界时反弹（AI 环绕用）；手动指令只做 clamp */
@@ -80,6 +107,8 @@ export interface SteeringOptions {
   avoidTerrain?: boolean;
   /** 是否应用转向疲劳（AI 用；手动指令保持直接响应），默认 false */
   useTurnFatigue?: boolean;
+  /** 是否为硬紧急机动（如鱼雷规避）：跳过疲劳压制并启用紧急操舵倍率，但仍更新舵角与疲劳 */
+  emergency?: boolean;
 }
 
 interface DriveMemory {
@@ -99,6 +128,8 @@ interface DriveMemory {
   // 舰船互避迟滞：锁定绕行侧向与保持时间，避免在碰撞走廊边缘反复跳变
   shipAvoidT: number;
   shipAvoidSign: 1 | -1;
+  // 当前物理舵量（-1 满左舵，0 正舵，+1 满右舵），用于模拟操舵过渡与反舵延迟
+  rudder: number;
   // 左右摇摆诊断：上一帧有效转向符号、窗口内翻转次数、窗口计时、日志节流计时
   lastTurnSign: -1 | 0 | 1;
   oscillationFlips: number;
@@ -127,6 +158,7 @@ function getDriveMemory(ship: Ship): DriveMemory {
       brake: false,
       shipAvoidT: 0,
       shipAvoidSign: 1,
+      rudder: 0,
       lastTurnSign: 0,
       oscillationFlips: 0,
       oscillationT: 0,
@@ -438,9 +470,100 @@ function findEscapeHeading(ship: Ship, field: TerrainField | null): number {
   return best;
 }
 
+/** 按舰长计算本舰基础转舵速率：舰体越长，打舵与反舵过渡越沉稳 */
+function shipRudderShiftRate(ship: Ship): number {
+  const lenScale = clamp(Math.sqrt(RUDDER_REF_LEN / Math.max(1, ship.len)), RUDDER_LEN_SCALE_MIN, RUDDER_LEN_SCALE_MAX);
+  return RUDDER_SHIFT_RATE * lenScale;
+}
+
+/**
+ * 结合有符号转向疲劳，计算本帧允许的死区与舵量折损：
+ *   - 同向续转：死区更小、舵效折损更轻；
+ *   - 反向切舵：死区更大、舵效压得更低，强化左/右反舵延迟。
+ */
+function evaluateTurnFatigue(fatigue: number, error: number): { deadZone: number; authorityScale: number } {
+  const fatigueMag = Math.abs(fatigue);
+  if (fatigueMag <= 1e-4) return { deadZone: 0, authorityScale: 1 };
+  const reversing = error !== 0 && Math.sign(error) !== Math.sign(fatigue);
+  const deadZone = fatigueMag * (reversing ? TURN_DEAD_ZONE_REVERSE : TURN_DEAD_ZONE_SAME);
+  const authorityScale = 1 - fatigueMag * (reversing ? TURN_FATIGUE_DAMP_REVERSE : TURN_FATIGUE_DAMP_SAME);
+  return { deadZone, authorityScale };
+}
+
+/** 更新有符号转向疲劳：单向累计，反向先抵消再反向累计；直线/减速/贴边向 0 衰减 */
+function updateSignedTurnFatigue(
+  ship: ShipMotionTarget,
+  signedTurn: number,
+  dt: number,
+  slowing: boolean,
+  boundarySlow: boolean,
+  edgeHugging: boolean,
+): void {
+  ship.turnFatigue = clamp(ship.turnFatigue + signedTurn / TURN_FATIGUE_FULL_ANGLE, -1, 1);
+  if (dt <= 0) return;
+
+  const omega = Math.abs(signedTurn) / dt;
+  let recover = 0;
+  // 按角速度判定是否基本在走直线（帧率无关）
+  if (omega < TURN_STRAIGHT_OMEGA) recover += TURN_FATIGUE_RECOVER_STRAIGHT;
+  if (slowing) {
+    // 减速恢复按直线程度加权，避免满舵急转的同时减速把疲劳直接抵消
+    const straightness = clamp(1 - omega / P.turnRate, 0, 1);
+    recover += TURN_FATIGUE_RECOVER_SLOW * straightness;
+    // 边界大转向的被动减速无条件额外恢复，确保能顺利转回战场
+    if (boundarySlow) recover += TURN_FATIGUE_RECOVER_BOUNDARY;
+  }
+  // 真正贴着边界平行时持续恢复：长时间巡边会让它越来越愿意转回目标方向
+  if (edgeHugging) recover += TURN_FATIGUE_RECOVER_EDGE;
+
+  if (recover > 0) {
+    ship.turnFatigue = approachValue(ship.turnFatigue, 0, recover * dt);
+  }
+}
+
+/**
+ * 执行单步舵角惯性与方向性转向疲劳计算：
+ *   1. 疲劳同时决定死区（忽略小偏差）和最大舵量折损（大角度也不瞬甩），反向切舵惩罚更强；
+ *   2. 物理舵量 memory.rudder 连续过渡，满左到满右需先回正再打反向，自然产生反舵延迟；
+ *   3. 引入制动提前量 stopAngle，确保舵回正时正好停在目标航向，不产生过冲摇摆。
+ */
+function stepRudderAngle(
+  ship: ShipMotionTarget,
+  memory: DriveMemory,
+  desired: number,
+  dt: number,
+  rudderAuthority: number,
+  useTurnFatigue: boolean,
+  hardForced: boolean,
+): { nextAngle: number; signedTurn: number } {
+  const error = angleDiff(ship.angle, desired);
+  const shiftMult = hardForced ? RUDDER_EMERGENCY_MULT : useTurnFatigue ? 1 : RUDDER_MANUAL_MULT;
+  const shiftRate = shipRudderShiftRate(ship) * shiftMult;
+
+  let targetRudder = 0;
+  const fatigueControl = useTurnFatigue && !hardForced ? evaluateTurnFatigue(ship.turnFatigue, error) : { deadZone: 0, authorityScale: 1 };
+  if (Math.abs(error) >= fatigueControl.deadZone) {
+    const maxRudder = hardForced ? 1 : clamp(rudderAuthority, 0, 1) * fatigueControl.authorityScale;
+    const stopAngle = (memory.rudder * memory.rudder * P.turnRate) / (2 * shiftRate);
+    const leadError = error - Math.sign(memory.rudder) * stopAngle;
+    targetRudder = clamp(leadError / RUDDER_PROPORTIONAL_ANGLE, -1, 1) * maxRudder;
+  }
+
+  memory.rudder = approachValue(memory.rudder, targetRudder, shiftRate * dt);
+  const prevAngle = ship.angle;
+  const rudderStep = memory.rudder * P.turnRate * dt;
+  let nextAngle = prevAngle + rudderStep;
+  // 舵接近回正且单步可覆盖剩余误差时直接对齐，防止目标航向附近微幅抖动
+  if (Math.abs(error) <= Math.abs(rudderStep) && Math.sign(rudderStep) === Math.sign(error) && Math.abs(memory.rudder) <= RUDDER_SETTLE_MAX) {
+    nextAngle = desired;
+    memory.rudder = 0;
+  }
+  return { nextAngle, signedTurn: angleDiff(prevAngle, nextAngle) };
+}
+
 /**
  * 舵角运动的内部积分器。外部控制输入只能通过 steerShip 提供舵角；
- * 此处统一做地形/边界处理、转向疲劳、速度平滑和位置积分。
+ * 此处统一做地形/边界处理、舵角惯性、方向性转向疲劳、速度平滑和位置积分。
  */
 // oxlint-disable-next-line max-statements complexity
 function integrateSteering(
@@ -464,13 +587,14 @@ function integrateSteering(
   const avoidTerrain = options.avoidTerrain !== false && field !== null;
 
   let desired = requestedHeading;
-  // forced = 地形 / 边界 / 脱困要求「必须转」，不受转向疲劳限制
-  let forced = false;
+  // hardForced = 硬紧急避让（地形/真正贴边或边界大转向/贴脸防撞/脱困/躲雷），
+  // 跳过 AI 疲劳压制并启用紧急操舵倍率；普通引导（如远处平行混合、早期船间让路）不穿透疲劳。
+  let hardForced = options.emergency === true;
   let terrainAvoided = false;
   if (avoidTerrain) {
     const avoided = field.avoidAngle(ship.x, ship.y, desired, terrainRadius, undefined, ship.angle);
-    if (Math.abs(angleDiff(avoided, desired)) > 1e-3) {
-      forced = true;
+    if (Math.abs(angleDiff(avoided, desired)) > TERRAIN_FORCE_THRESHOLD) {
+      hardForced = true;
       terrainAvoided = true;
     }
     desired = avoided;
@@ -498,7 +622,8 @@ function integrateSteering(
         const follow = followEdgeHeading(ship, plan, intentHeading);
         edgeHugging = follow.distance <= BOUNDARY_PARALLEL_NEAR;
         desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, follow.heading, terrainRadius, undefined, ship.angle) : follow.heading;
-        forced = true;
+        // 只有真正贴边时才算硬紧急；离边界较远、混入索敌意图时仍受疲劳与正常舵机约束
+        if (edgeHugging) hardForced = true;
       } else {
         memory.parallelT = 0;
       }
@@ -513,6 +638,7 @@ function integrateSteering(
         memory.brake = true;
         const reflected = reflectHeadingInsideBounds(ship, desired);
         desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, reflected, terrainRadius, undefined, ship.angle) : reflected;
+        hardForced = true;
       } else {
         // 浅转即可贴边：保持速度；贴得够近就纯平行，离得远则按距离偏向索敌意图
         memory.parallelHeading = parallel.heading;
@@ -522,8 +648,8 @@ function integrateSteering(
         const follow = followEdgeHeading(ship, parallel, intentHeading);
         edgeHugging = follow.distance <= BOUNDARY_PARALLEL_NEAR;
         desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, follow.heading, terrainRadius, undefined, ship.angle) : follow.heading;
+        if (edgeHugging) hardForced = true;
       }
-      forced = true;
     }
   }
   const boundaryHeading = desired;
@@ -532,14 +658,15 @@ function integrateSteering(
   let shipAvoided = false;
   if (escaping) {
     desired = findEscapeHeading(ship, field);
-    forced = true;
+    hardForced = true;
   } else {
     const shipAvoid = avoidNearbyShips(ship, desired, avoidTerrain ? field : null, terrainRadius, memory);
     shipAvoidSlow = shipAvoid.slowDown;
     shipAvoided = shipAvoid.avoided;
     if (shipAvoid.avoided) {
       desired = shipAvoid.heading;
-      forced = true;
+      // 只有贴近他舰需要紧急避碰时才升为硬紧急；早期提前绕行仍保留疲劳与正常操舵手感
+      if (shipAvoid.slowDown) hardForced = true;
     }
   }
 
@@ -550,18 +677,9 @@ function integrateSteering(
   const slowing = targetSpeed < ship.speedFactor - 1e-3;
   ship.speedFactor = approachValue(ship.speedFactor, targetSpeed, ship.accelRate * dt);
 
-  // 转向疲劳只压「可转可不转」的小幅修正：疲劳满时最多忽略 30° 偏差，
-  // 这样 AI 不会每帧追着径向误差来回摆，但大角度转向仍然正常执行。
-  const error = angleDiff(ship.angle, desired);
-  let turnStep = P.turnRate * dt * clamp(rudderAuthority, 0, 1);
-  // 地形、边界和脱困是安全层的强制操舵，不受玩家/AI 舵角比例限制。
-  if (forced) turnStep = P.turnRate * dt;
-  if (options.useTurnFatigue && !forced && Math.abs(error) < ship.turnFatigue * TURN_DEAD_ZONE_MAX) turnStep = 0;
-
-  const prevAngle = ship.angle;
-  let nextAngle = turnStep > 0 ? approachAngle(ship.angle, desired, turnStep) : ship.angle;
-  const signedTurn = angleDiff(prevAngle, nextAngle);
-  const turned = Math.abs(signedTurn);
+  const step = stepRudderAngle(ship, memory, desired, dt, rudderAuthority, options.useTurnFatigue === true, hardForced);
+  let { nextAngle } = step;
+  const { signedTurn } = step;
   updateOscillationLog(ship, memory, dt, signedTurn, {
     requestedHeading,
     terrainHeading: intentHeading,
@@ -574,17 +692,7 @@ function integrateSteering(
   });
 
   if (options.useTurnFatigue) {
-    // 实际转过 180° 累计到 1
-    ship.turnFatigue = clamp(ship.turnFatigue + turned / Math.PI, 0, 1);
-    // 这一帧没怎么转 = 在走直线，恢复转动意愿；减速时恢复更快
-    if (turned < TURN_EPSILON) ship.turnFatigue = Math.max(0, ship.turnFatigue - TURN_FATIGUE_RECOVER_STRAIGHT * dt);
-    if (slowing) {
-      ship.turnFatigue = Math.max(0, ship.turnFatigue - TURN_FATIGUE_RECOVER_SLOW * dt);
-      // 边界掉头这种被动的减速，除了减速本身的恢复，再额外降一点疲劳
-      if (boundarySlow) ship.turnFatigue = Math.max(0, ship.turnFatigue - TURN_FATIGUE_RECOVER_BOUNDARY * dt);
-    }
-    // 真正贴着边界平行时持续恢复：长时间巡边会让它越来越愿意转回目标方向
-    if (edgeHugging) ship.turnFatigue = Math.max(0, ship.turnFatigue - TURN_FATIGUE_RECOVER_EDGE * dt);
+    updateSignedTurnFatigue(ship, signedTurn, dt, slowing, boundarySlow, edgeHugging);
   }
 
   // 手动航行保留「航向偏得多就慢一点」的旧手感；行动模式则始终按船头速度前进
@@ -595,14 +703,18 @@ function integrateSteering(
   let nextY = ship.y + Math.sin(nextAngle) * speed * dt;
 
   if (options.bounce) {
+    let bounced = false;
     if (nextX < bounds.minX || nextX > bounds.maxX) {
       nextX = clamp(nextX, bounds.minX, bounds.maxX);
       nextAngle = Math.PI - nextAngle;
+      bounced = true;
     }
     if (nextY < bounds.minY || nextY > bounds.maxY) {
       nextY = clamp(nextY, bounds.minY, bounds.maxY);
       nextAngle = -nextAngle;
+      bounced = true;
     }
+    if (bounced) memory.rudder = 0;
   }
 
   nextX = clamp(nextX, bounds.minX, bounds.maxX);

@@ -324,7 +324,11 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
       }
 
       if (this.state === "dodge") {
-        steerToHeading(this, computeEvasionHeading(this), this.evasionSpeedFactor, dt, { bounce: true });
+        steerToHeading(this, computeEvasionHeading(this), this.evasionSpeedFactor, dt, {
+          bounce: true,
+          useTurnFatigue: true,
+          emergency: true,
+        });
         this.evasionT += dt;
         if (this.evasionT >= this.evasionDuration && !this.findThreat()) {
           this.state = "normal";

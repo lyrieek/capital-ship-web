@@ -10,7 +10,7 @@
   - `ActionMode`：行动模式（小型舰环绕炮战、无目标巡航）。
   - `EvasionBehavior`：鱼雷规避。
   - 玩家手动航行指令。
-- **执行层**：`driveShip()` 统一负责转向、平滑加减速、地形预避让、限制区边界、转向疲劳、卡位脱困，并写回 `x / y / vx / vy / dir`。
+- **执行层**：`steerToHeading()` / `steerShip()` 统一负责舵角惯性、方向性转向疲劳、平滑加减速、地形预避让、舰船互避、限制区边界、卡位脱困，并写回 `x / y / vx / vy / dir`。
 
 控制优先级（从高到低）：
 
@@ -36,22 +36,22 @@
 
 **每帧推进 `updateSailOrder()`**
 
-- 距目标 ≤ `ARRIVE_RADIUS`（6px）：直接吸附到目标点、停船、清除指令，下一帧恢复行动模式。
-- 否则用 `driveShip()` 朝目标点走：
+- 距目标 ≤ `ARRIVE_RADIUS`（6px）：停船并清除指令，下一帧恢复行动模式。
+- 否则用 `steerToHeading()` 朝目标点走：
   - `bounce: false`：不做 AI 的边界预折返 / 反弹 / 贴边平行，只在最后 clamp 到边界。
   - `alignSpeed: true`：航向偏差大时按 `max(0, cos(偏差))` 降速，先转体再前进，保留旧手感。
+  - `useTurnFatigue: false`：不套用 AI 转向疲劳，并启用手动操舵加速倍率（`RUDDER_MANUAL_MULT = 2.5`），保持干脆响应。
   - 地形预避让仍然生效。
 
 ## 3. 鱼雷规避状态机
 
-状态存放在 `ship.state`：`normal` / `dodge` / `recover`（HUD 文案仍是 normal / dodge / recover）。规避逻辑实现在 `src/ship/evasion.ts`，可替换实现。
+状态存放在 `ship.state`：`normal` / `dodge`。规避逻辑实现在 `src/ship/evasion.ts`，可替换实现。
 
 **触发**
 
 - 只在 `normal` 状态下检测。
 - `findThreat()` 只把**鱼雷**当威胁：未来 2.2 秒内、最近接近距离小于鱼雷危险半径、相对速度足够大。取最早命中的一发。
 - 有威胁时调用 `startEvasion()`：委托 `EvasionBehavior.decide()` 给出方案，然后切到 `dodge`。
-- 注意：触发规避的这一帧**不移动**（走的是 `startEvasion` 分支，不调用 `driveShip`），下一帧才执行规避机动。
 
 **默认规避行为 `DefaultEvasionBehavior`**
 
@@ -62,24 +62,12 @@
 - 输出方案：`amplitude` 自适应（42 ~ 168px）、`speedFactor` 0.65 ~ 1.6、`duration ≥ 0.9s`（且不短于最早来袭时间）。
 - 没有鱼雷数据时退化为“远离预测命中点”。
 
-**`dodge` 阶段（直接改坐标，不走 `driveShip`）**
+**`dodge` 阶段（走统一运动层 `steerToHeading`）**
 
-- 舰体向安全侧压一个明显的舵角（`EVASION_TURN` ≈ 68°），边转向边全速脱离；船头始终对准真实航迹，不再横着平移，观感是**一次急转脱离**而不是侧滑。
-- 世界航向由前进方向与规避侧合成：`atan2(side × sin(turn), dir × cos(turn))`；横移到位后转回水平航向（`0 / π`），保持 Y 不再漂移。
-- 沿船头方向前进，横向分量只有 `sin(turn)`；总速度按 `1 / sin(turn)` 补偿，确保实际横移量达到 `plan.amplitude`。`speedFactor` 自适应 0.65 ~ 1.6。
-- 左右越界时反弹并更新 `dir / baseAngle`；Y 向夹在 `P.yMin / P.yMax` 内；`amplitude` 由规避行为自适应给出。
-- `vx / vy` 由本帧实际位移反推，保证威胁预判读到真实航速。
-- **规避期间暂停开火**：进入 `dodge` 时立刻中止未打完的炮塔齐射，炮管保持原位；机动结束进入 `recover` 后恢复交战。
-- 持续时间到且已无威胁 → 进入 `recover`；仍有威胁则继续规避。
-
-**`recover` 阶段**
-
-- 以固定转向速率转回 `baseAngle`，同时把 `y` 拉回 `baseY`。
-- 每帧重新检测威胁，一旦又有鱼雷来袭立刻重新规避。
-- 航向误差 < 0.02 rad、位置误差 < 0.5px、且本次规避已持续超过 0.35s → 回到 `normal` 并吸附到位。
-
-> 规避 / 回正仍不经过统一运动层；规避阶段用“明显舵角 + 全速脱离”的自适应方案，幅度与速度由 `EvasionBehavior.decide()` 按来袭鱼雷计算。
-> 规避只做单侧脱离，暂不包含加速 / 减速与横移的组合评分。
+- 通过 `computeEvasionHeading()` 计算脱离航向，调用 `steerToHeading(..., { bounce: true, useTurnFatigue: true, emergency: true })`：
+  - `emergency: true` 标记为硬紧急机动，跳过 AI 疲劳压制并启用紧急操舵倍率（`RUDDER_EMERGENCY_MULT = 1.8`）；
+  - `useTurnFatigue: true` 保证急转规避期间照常更新舵量与有符号转向疲劳，脱离规避后保持连贯的转向惯性。
+- **规避期间暂停开火**：集中精力躲雷，持续时间到且已无威胁后回到 `normal` 并恢复交战。
 
 ## 4. 行动模式（ActionMode）
 
@@ -116,16 +104,17 @@
 
 > 行动模式**不再自己处理限制区边界**。靠近边界时的折返 / 贴边平行 / 减速全部由下面的运动层统一处理。
 
-## 5. 统一运动层 `driveShip()`
+## 5. 统一运动层 `steerToHeading()` / `steerShip()`
 
 接口：
 
 ```ts
-driveShip(ship, heading, speedFactor, dt, {
+steerToHeading(ship, heading, speedFactor, dt, {
   bounce, // AI：边界预判、反弹、贴边平行；手动指令为 false
   alignSpeed, // 手动指令：航向偏差大时减速
   avoidTerrain, // 默认 true
-  useTurnFatigue, // AI 用转向疲劳；手动指令为 false
+  useTurnFatigue, // AI 用有符号转向疲劳；手动指令为 false
+  emergency, // 硬紧急机动（如鱼雷规避）：跳过疲劳压制并启用紧急操舵倍率
 });
 ```
 
@@ -134,15 +123,15 @@ driveShip(ship, heading, speedFactor, dt, {
 1. 卡位检测（用上一时间窗的净位移判断）。
 2. 地形预避让。
 3. 限制区边界处理（仅 AI）。
-4. 卡位脱困覆盖（仅 AI）。
+4. 卡位脱困覆盖或舰船互避（仅 AI 脱困）。
 5. 目标速度与平滑加减速。
-6. 按转向疲劳决定是否转向，并累计 / 恢复疲劳。
-7. 位移、边界 clamp / 反弹、由实际位移反推 `vx / vy`，再更新 `dir`。
+6. 按**舵角惯性 + 有符号转向疲劳**计算本帧舵量与转角，并累计 / 恢复疲劳。
+7. 位移、边界 clamp / 反弹（撞线反弹时清零当前舵量）、由实际位移反推 `vx / vy`，再更新 `dir`。
 
 ### 5.1 速度
 
 - 目标速度倍率 = `clamp(意图, speedMin, speedMax)`，默认 `0.7 ~ 1.6`。
-- 脱困时压到 `0.7`（再夹进 `speedMin ~ speedMax`）；“边界大转向”时压到 `speedMin`。
+- 脱困时压到 `0.7`（再夹进 `speedMin ~ speedMax`）；“边界大转向”或贴近他舰紧急避碰时压到 `speedMin`。
 - 用 `approachValue(current, target, accelRate × dt)` 平滑逼近，默认 `accelRate = 1.2`，不会瞬间变速。
 - 实际速度 = `P.moveSpeed × cruiseFactor × speedFactor`：
   - `P.moveSpeed = 120`，`cruiseFactor` 默认 `P.normalFactor = 0.5`；
@@ -154,7 +143,7 @@ driveShip(ship, heading, speedFactor, dt, {
 
 - 碰撞半径 = `半船宽 + 12px`。
 - `avoidAngle()` 从期望航向开始尝试 `0° / ±25° / ±50° / ±75° / ±100°`，返回第一个前方通畅的方向；通畅判定在 45% / 75% / 100% 前视距离处采样。
-- 地形导致航向改变时视为“必须转”，不受转向疲劳限制。
+- 只有地形导致航向改变超过 `TERRAIN_FORCE_THRESHOLD`（2°）时才升为**硬紧急**，避免极小数值抖动绕过疲劳。
 
 ### 5.3 限制区 / 地图边界
 
@@ -174,68 +163,98 @@ driveShip(ship, heading, speedFactor, dt, {
 2. **能浅转**：转入平行并保持至少 2.5 秒，速度不降。
    - 保持期内若平行航向会撞到相邻边界，立刻结束保持并重新判断。
    - 记录跟随的是哪条边界，每帧计算船心到该边界的垂直距离 `d`：
-     - `d ≤ 120px`（`BOUNDARY_PARALLEL_NEAR`，“真的贴边了”）：保持纯平行，并**持续额外恢复转向疲劳 0.4/s**（叠加直线恢复 0.45/s）。
-     - `d > 120px`：说明离边界还远、只是前视提前触发。此时不再死板平行，而是按“索敌权重”把航向逐渐拉回行动模式的原始意图，让船主动朝目标方向压，直到真正逼近边界再转为平行，避免一条直线巡边到底。
+     - `d ≤ 120px`（`BOUNDARY_PARALLEL_NEAR`，“真的贴边了”）：保持纯平行、视为**硬紧急**，并**持续额外恢复转向疲劳 0.35/s**（叠加直线恢复 0.35/s）。
+     - `d > 120px`：说明离边界还远、只是前视提前触发。此时不做死板平行，按“索敌权重”把航向逐渐拉回行动模式的原始意图，且**不视为硬紧急**（仍受正常舵机惯性与转向疲劳约束）。
        权重 = `clamp((d − 120) / (240 − 120), 0, 1)`：
        - `d = 120px` → 权重 0（纯平行）；
        - `d ≥ 240px` → 权重 1（完全回到索敌意图）。
-   - 120px 这个阈值同时控制“是否算贴边（疲劳恢复）”和“索敌权重起点”，调整时请一起评估，代码中有详细注释。
-3. **30° 内没有平行解**：说明需要大角度转向。
+   - 120px 这个阈值同时控制“是否算贴边（硬紧急 + 疲劳恢复）”和“索敌权重起点”，调整时请一起评估，代码中有详细注释。
+3. **30° 内没有平行解**：说明需要大角度转向，视为**硬紧急**。
    - 先把航向按边界镜像折回场内。
    - **锁存减速**：目标速度压到 `speedMin`，一直减到最低速才解除（避免掉一点头又恢复巡航）。
-   - 减速期间除原有的 `0.9/s` 减速恢复外，再额外恢复转向疲劳 `0.5/s`。
-4. **兜底**：无论提前处理如何，最终都会把 `x` 夹到 `[minX, maxX]`、`y` 夹到 `[P.yMin, P.yMax]`；AI 的 `bounce` 模式在撞线时还会镜像反弹航向（左右 `π − θ`、上下 `−θ`）。
+   - 减速期间除原有的减速恢复外，再无条件额外恢复转向疲劳 `0.45/s`。
+4. **兜底**：无论提前处理如何，最终都会把 `x` 夹到 `[minX, maxX]`、`y` 夹到 `[P.yMin, P.yMax]`；AI 的 `bounce` 模式在撞线时还会镜像反弹航向（左右 `π − θ`、上下 `−θ`）并清零当前物理舵量。
 
-### 5.4 转向疲劳（转动意愿）
+### 5.4 舵角惯性与方向性转向疲劳
 
-- 范围 0 ~ 1。实际转过 180° 累计到 1（每帧 `+ 实际转角 / π`）。
-- **死区**：疲劳为 `F` 时，若当前不是“必须转”，会忽略小于 `F × 30°` 的航向修正。满疲劳时最多忽略 30° 的小修正，避免每帧追着径向误差来回摆；大角度转向仍会执行。
-- **必须转**（无视死区）：地形避让、边界处理、卡位脱困。
-- 恢复速度：
-  - 直线航行（这一帧几乎没转）：`0.45/s`；
-  - 正在减速：额外 `0.9/s`；
-  - 边界大转向减速：再额外 `0.5/s`；
-  - 真正贴边平行（距离 ≤ 120px）：额外 `0.4/s`。
-- 玩家手动指令会把疲劳清零。
+转向由**物理舵角惯性**与**有符号转向疲劳**共同控制，从根源上消除“1 帧满左切满右”的抽头感，并自然产生反舵延迟：
 
-### 5.5 卡位检测与脱困
+**1. 物理舵角惯性（`DriveMemory.rudder ∈ [-1, 1]`）**
+
+- `-1` 为满左舵，`0` 为正舵，`+1` 为满右舵；每帧实际转角 = `rudder × P.turnRate × dt`。
+- 基准转舵速率 `RUDDER_SHIFT_RATE = 1.1/s`，按舰长缩放：`clamp(sqrt(100 / len), 0.55, 1.2)`：
+  - 鱼雷艇（`len = 100`）：`1.10/s`，满左舵切满右舵约 **1.82s**；
+  - 护卫舰（`len = 150`）：`0.90/s`，满左舵切满右舵约 **2.22s**；
+  - 驱逐舰（`len = 194`）：`0.79/s`，满左舵切满右舵约 **2.53s**。
+- 操舵倍率：普通 AI 为 `1.0x`，硬紧急避让为 `1.8x`（`RUDDER_EMERGENCY_MULT`），玩家手动航行指令为 `2.5x`（`RUDDER_MANUAL_MULT`）。
+- **制动提前量防过冲**：目标舵量按 `leadError = error − sign(rudder) × stopAngle` 计算（其中 `stopAngle = rudder² × P.turnRate / (2 × shiftRate)`），在距离目标航向还剩 `RUDDER_PROPORTIONAL_ANGLE`（25°）以内时按比例收舵；舵接近回正（`|rudder| ≤ 0.2`）且单步可覆盖残余误差时直接对齐，避免目标航向附近微抖。
+
+**2. 有符号转向疲劳（`ship.turnFatigue ∈ [-1, 1]`）**
+
+- 负值表示近期左转累计，正值表示近期右转累计；单向实际转过 180° 累计到 ±1，反向转向会先抵消旧方向疲劳再向新方向累计。
+- **方向敏感的死区 + 连续舵效折损**（满疲劳 `|F| = 1` 时）：
+  - **同向续转**：忽略 `< 20°`（`TURN_DEAD_ZONE_SAME`）的小偏差，且最大舵量最多折损 `35%`（保留 65% 舵效）；
+  - **反向切舵**：忽略 `< 50°`（`TURN_DEAD_ZONE_REVERSE`）的反向意图，且最大舵量最多折损 `65%`（保留 35% 舵效），叠加舵角回正过程形成明显的左/右反舵延迟。
+- **硬紧急 vs 软引导分级**：
+  - **硬紧急**（地形避让 >2°、真正贴边 `d ≤ 120px`、边界大转向掉头、卡位脱困、贴脸他舰避碰、鱼雷规避 `dodge`）：跳过疲劳死区与折损，并启用 `1.8x` 紧急操舵倍率，但仍遵守舵角连续过渡且正常累计疲劳。
+  - **软引导**（远距离边界平行混合、早期船间提前绕行）：不穿透疲劳，保留自然沉稳的操舵手感。
+- **恢复速度（向 0 衰减，帧率无关）**：
+  - 直线航行（角速度 `< 4°/s`）：`0.35/s`；
+  - 正在减速：额外 `0.55/s × straightness`（按直线程度加权，避免满舵急转减速时把疲劳清零）；
+  - 边界大转向减速：再无条件额外 `0.45/s`；
+  - 真正贴边平行（距离 ≤ 120px）：额外 `0.35/s`。
+- 玩家手动指令会把疲劳与内部舵量清零。
+
+### 5.5 舰船互避
+
+- 前方走廊存在其他存活/沉没中的舰船时，按 `[25°, 50°, 75°, 100°, 130°]` 试探绕行，锁定绕行侧向 `SHIP_AVOID_HOLD`（0.6s）并附加横向迟滞余量，避免走廊边界高频抽头。
+- 早期提前绕行属于**软引导**（不绕过疲劳）；仅当贴近前方阻挡舰船或周围极度拥挤需要减速避碰（`slowDown = true`）时才升为**硬紧急**。
+
+### 5.6 卡位检测与脱困
 
 - 每 1.5s 比较一次净位移；只关心“想走”（`speedFactor > 0.2`）的船。
 - 净位移小于 `max(24px, 期望位移 × 0.2)` 时累计卡位时间，否则以 2 倍速度衰减。
 - 卡位时间 ≥ 1.5s 视为卡住：
   - 向 16 个方向试探，评分优先保持当前航向、前方通畅加分、越界大幅减分；
-  - 选最优方向脱困，速度压到 `0.7`（再夹进 `speedMin ~ speedMax`），全程强制转向（忽略疲劳）；
+  - 选最优方向脱困，速度压到 `0.7`（再夹进 `speedMin ~ speedMax`），全程作为**硬紧急**转向；
   - 脱困期间跳过边界贴边逻辑，但仍受最终边界 clamp。
-- 卡住会 `console.error` 输出位置与疲劳，节流 2s 一次，便于定位地形 / 边界问题（属于有意的调试输出）。
+- 卡住会 `console.error` 输出位置与有符号疲劳，节流 2s 一次，便于定位地形 / 边界问题（属于有意的调试输出）。
 
-### 5.6 位移与速度同步
+### 5.7 位移与速度同步
 
 - 按当前船头方向前进，写入位置后统一 clamp。
 - `vx / vy` 由**实际位移 / dt** 反推，保证预判瞄准、鱼雷威胁计算读到的是真实速度。
-- `|vx| > 1` 时更新 `dir`（用于 `search` 航向与规避阶段的 `moveForward`）。
+- `|vx| > 1` 时更新 `dir`（用于 `search` 航向与规避计算）。
 
 ## 6. 参数速查
 
-| 参数                            | 当前值                             | 位置                 | 作用                               |
-| ------------------------------- | ---------------------------------- | -------------------- | ---------------------------------- |
-| `P.moveSpeed`                   | 120 px/s                           | `game/utils.ts`      | 基础航速                           |
-| `P.normalFactor`                | 0.5                                | `game/utils.ts`      | 默认巡航系数，倍率 1 = 60 px/s     |
-| `P.turnRate`                    | 85°/s                              | `game/utils.ts`      | 舰体转向速率                       |
-| `P.yMin / yMax`                 | 地图高度 6% 余量                   | `game/utils.ts`      | 上下边界                           |
-| `speedMin / speedMax`           | 0.7 / 1.6                          | `ship/index.ts` 默认 | 速度倍率上下限                     |
-| `accelRate`                     | 1.2                                | `ship/index.ts` 默认 | 加减速平滑速度                     |
-| `BOUNDARY_LOOK_AHEAD`           | 240px                              | `locomotion.ts`      | 边界前视距离                       |
-| `BOUNDARY_PARALLEL_MAX_TURN`    | 30°                                | `locomotion.ts`      | 允许浅转贴边的最大转角             |
-| `BOUNDARY_PARALLEL_HOLD`        | 2.5s                               | `locomotion.ts`      | 平行保持时间                       |
-| `BOUNDARY_PARALLEL_NEAR`        | 120px                              | `locomotion.ts`      | “真的贴边”阈值，同时是索敌权重起点 |
-| `TURN_FATIGUE_RECOVER_EDGE`     | 0.4/s                              | `locomotion.ts`      | 贴边时额外恢复疲劳                 |
-| `TURN_FATIGUE_RECOVER_BOUNDARY` | 0.5/s                              | `locomotion.ts`      | 边界大转向减速时额外恢复疲劳       |
-| `TURN_DEAD_ZONE_MAX`            | 30°                                | `locomotion.ts`      | 满疲劳时的最大忽略角               |
-| `STUCK_WINDOW`                  | 1.5s                               | `locomotion.ts`      | 卡位判定窗口                       |
-| 环绕半径 `R`                    | `max(280, 4 × 舰长)`               | `SmallShipAction.ts` | 小型舰环绕半径                     |
-| 交战距离                        | 主炮射程 × 0.9                     | `SmallShipAction.ts` | 进入 `engage`                      |
-| 规避幅度 / 时长 / 速度          | 自适应 42~168px / ≥0.9s / 0.65~1.6 | `evasion.ts`         | 自适应鱼雷规避                     |
-| `EVASION_TURN`                  | 68°                                | `ShipImpl.ts`        | 规避时相对前进轴压的舵角           |
+| 参数                            | 当前值                             | 位置                 | 作用                                     |
+| ------------------------------- | ---------------------------------- | -------------------- | ---------------------------------------- |
+| `P.moveSpeed`                   | 120 px/s                           | `game/utils.ts`      | 基础航速                                 |
+| `P.normalFactor`                | 0.5                                | `game/utils.ts`      | 默认巡航系数，倍率 1 = 60 px/s           |
+| `P.turnRate`                    | 80°/s                              | `game/utils.ts`      | 舰体满舵角速度                           |
+| `P.yMin / yMax`                 | 地图高度 6% 余量                   | `game/utils.ts`      | 上下边界                                 |
+| `speedMin / speedMax`           | 0.7 / 1.6                          | `ship/index.ts` 默认 | 速度倍率上下限                           |
+| `accelRate`                     | 1.2                                | `ship/index.ts` 默认 | 加减速平滑速度                           |
+| `RUDDER_SHIFT_RATE`             | 1.1 /s（按 `sqrt(100/len)` 缩放）  | `locomotion.ts`      | 基础转舵速率（满左→满右约 1.82s~2.53s）  |
+| `RUDDER_EMERGENCY_MULT`         | 1.8x                               | `locomotion.ts`      | 硬紧急避让时的操舵加速倍率               |
+| `RUDDER_MANUAL_MULT`            | 2.5x                               | `locomotion.ts`      | 玩家手动航行指令的操舵加速倍率           |
+| `RUDDER_PROPORTIONAL_ANGLE`     | 25°                                | `locomotion.ts`      | 舵量比例收舵带宽（配合制动提前量防过冲） |
+| `TURN_DEAD_ZONE_SAME / REVERSE` | 20° / 50°                          | `locomotion.ts`      | 满疲劳时同向 / 反向最大忽略死区          |
+| `TURN_FATIGUE_DAMP_SAME / REV`  | 35% / 65%                          | `locomotion.ts`      | 满疲劳时同向 / 反向最大舵效折损          |
+| `TURN_STRAIGHT_OMEGA`           | 4°/s                               | `locomotion.ts`      | 判定直线航行恢复疲劳的角速度阈值         |
+| `TURN_FATIGUE_RECOVER_STRAIGHT` | 0.35/s                             | `locomotion.ts`      | 直线航行时疲劳向 0 恢复速率              |
+| `TURN_FATIGUE_RECOVER_SLOW`     | 0.55/s（按直线程度加权）           | `locomotion.ts`      | 减速时额外疲劳恢复速率                   |
+| `TURN_FATIGUE_RECOVER_BOUNDARY` | 0.45/s                             | `locomotion.ts`      | 边界大转向减速时额外恢复疲劳             |
+| `TURN_FATIGUE_RECOVER_EDGE`     | 0.35/s                             | `locomotion.ts`      | 贴边平行时额外恢复疲劳                   |
+| `BOUNDARY_LOOK_AHEAD`           | 240px                              | `locomotion.ts`      | 边界前视距离                             |
+| `BOUNDARY_PARALLEL_MAX_TURN`    | 30°                                | `locomotion.ts`      | 允许浅转贴边的最大转角                   |
+| `BOUNDARY_PARALLEL_HOLD`        | 2.5s                               | `locomotion.ts`      | 平行保持时间                             |
+| `BOUNDARY_PARALLEL_NEAR`        | 120px                              | `locomotion.ts`      | “真的贴边”阈值，同时是索敌权重起点       |
+| `STUCK_WINDOW`                  | 1.5s                               | `locomotion.ts`      | 卡位判定窗口                             |
+| 环绕半径 `R`                    | `max(280, 4 × 舰长)`               | `SmallShipAction.ts` | 小型舰环绕半径                           |
+| 交战距离                        | 主炮射程 × 0.9                     | `SmallShipAction.ts` | 进入 `engage`                            |
+| 规避幅度 / 时长 / 速度          | 自适应 42~168px / ≥0.9s / 0.65~1.6 | `evasion.ts`         | 自适应鱼雷规避                           |
 
 ## 7. 调试与已知 TODO
 
