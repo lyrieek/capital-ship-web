@@ -1030,6 +1030,15 @@
   display: block;
 }
 
+.fleet-chip-cost {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(125, 180, 220, 0.16);
+  color: rgba(215, 236, 255, 0.85);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .fleet-chip-empty {
   border-style: dashed;
   color: rgba(190, 220, 240, 0.4);
@@ -1224,6 +1233,28 @@
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.fleet-reroll-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(125, 180, 220, 0.32);
+  background: rgba(14, 34, 54, 0.75);
+  color: #d8ecfc;
+  font-size: 0.92rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+
+.fleet-reroll-btn:hover {
+  border-color: rgba(125, 196, 255, 0.6);
+  background: rgba(26, 56, 86, 0.85);
 }
 
 .map-select-option {

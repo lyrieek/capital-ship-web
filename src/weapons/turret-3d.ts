@@ -214,17 +214,27 @@ const SHARED_BUILDERS: TurretMeshBuilders = {
 };
 
 /** 构建 3D 炮塔炮室（局部原点位于炮座底面中心，朝向 +X） */
-export function createTurretHouseMesh(name: string, scene: Scene, radius: number, lightHex: string, darkHex: string, variant: TurretVariant): Mesh {
+export function createTurretHouseMesh(
+  name: string,
+  scene: Scene,
+  radius: number,
+  lightHex: string,
+  darkHex: string,
+  variant: TurretVariant,
+  teamTintScale = 1,
+): Mesh {
   if (variant === "single127" || variant === "twin127") {
-    return create127TurretHouseMesh(name, scene, radius, lightHex, darkHex, variant === "twin127", SHARED_BUILDERS);
+    return create127TurretHouseMesh(name, scene, radius, lightHex, darkHex, variant === "twin127", SHARED_BUILDERS, teamTintScale);
   }
 
+  const tintScale = Math.max(0, teamTintScale);
+  const tint = (weight: number) => Math.min(1, weight * tintScale);
   const teamLight = Color3.FromHexString(lightHex);
   const teamDark = Color3.FromHexString(darkHex);
   // 二战军舰灰基调，仅保留淡化的偏移阵营色（顶面识别条呈现半透明嵌边效果）
-  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, 0.07);
-  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, 0.06);
-  const seamStripe = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, 0.34);
+  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.07));
+  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, tint(0.06));
+  const seamStripe = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.34));
 
   if (variant === "light") {
     const baseH = radius * 0.16;
@@ -367,6 +377,8 @@ export interface Turret3DOptions {
   renderingGroupId?: number;
   /** 是否附带炮圈底座（武器调试页独立预览时开启，舰船已内置在甲板上） */
   includeBarbette?: boolean;
+  /** 阵营色混入倍率（默认 1；0 为纯军舰灰） */
+  teamTintScale?: number;
 }
 
 /** 组装好的独立 3D 炮塔对象 */
@@ -386,13 +398,25 @@ export interface Turret3DObject {
  * 舰船与武器调试页共用同一套实现，确保样式、比例与材质完全一致。
  */
 export function createTurret3D(options: Turret3DOptions): Turret3DObject {
-  const { name, scene, variant, radius, barrelLen, lightHex, darkHex, scale = 1, renderingGroupId, includeBarbette = false } = options;
+  const {
+    name,
+    scene,
+    variant,
+    radius,
+    barrelLen,
+    lightHex,
+    darkHex,
+    scale = 1,
+    renderingGroupId,
+    includeBarbette = false,
+    teamTintScale = 1,
+  } = options;
   const ownsMaterial = !options.material;
   const material = options.material ?? createLitVertexMaterial(`turretMat_${name}`, scene);
 
   const pivot = new TransformNode(`turretPivot_${name}`, scene);
 
-  const houseMesh = createTurretHouseMesh(`turretHouse_${name}`, scene, radius, lightHex, darkHex, variant);
+  const houseMesh = createTurretHouseMesh(`turretHouse_${name}`, scene, radius, lightHex, darkHex, variant, teamTintScale);
   houseMesh.material = material;
   houseMesh.parent = pivot;
   houseMesh.scaling.setAll(scale);

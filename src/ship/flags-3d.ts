@@ -218,7 +218,7 @@ function createCommissioningPennantMesh(name: string, scene: Scene, pennantLen: 
   return mesh;
 }
 
-/** 根据舰体模块布局定位军舰旗挂载点（优先放在后甲板室后缘，避免飘出船尾） */
+/** 根据舰体模块布局定位军舰旗挂载点（优先放在 ensignPedestal 小高台上，其次 aftHouse） */
 function resolveEnsignAnchor(
   ship: FlagShipDescriptor,
   len: number,
@@ -228,6 +228,7 @@ function resolveEnsignAnchor(
 ): { x: number; y: number; zBase: number } {
   const hull = resolveHull(ship);
   const anchors = new Map<string, { x: number; zTop: number }>();
+  let aftHouseFallback: { x: number; y: number; zBase: number } | null = null;
 
   for (const mod of hull.modules) {
     const parent = mod.mountOn ? anchors.get(mod.mountOn) : undefined;
@@ -245,16 +246,20 @@ function resolveEnsignAnchor(
       const boxH = mod.height * shipSize;
       const zCenter = mod.zLift === undefined ? zBase - boxH / 2 : zBase - mod.zLift * shipSize;
       zTop = zCenter - boxH / 2;
+      if (mod.id === "ensignPedestal") {
+        return { x: baseX, y: (mod.yRatio ?? 0) * wid, zBase: zTop };
+      }
       if (mod.id === "aftHouse") {
         const houseLen = mod.len === undefined ? (mod.lenRatio ?? 0.1) * len : mod.len * shipSize;
-        return { x: baseX - houseLen * 0.42, y: (mod.yRatio ?? 0) * wid, zBase: zTop };
+        const xOffset = houseLen > 24 * shipSize ? 0.005 * len : -houseLen * 0.42;
+        aftHouseFallback = { x: baseX + xOffset, y: (mod.yRatio ?? 0) * wid, zBase: zTop };
       }
     }
 
     if (mod.id) anchors.set(mod.id, { x: baseX, zTop });
   }
 
-  return { x: -len * 0.255, y: 0, zBase: zDeckTop };
+  return aftHouseFallback ?? { x: -len * 0.255, y: 0, zBase: zDeckTop };
 }
 
 /** 创建挂载在舰体上的旗帜可视对象（军舰旗 + 长旒，使用标准阵营色不受偏移色影响；鱼雷艇等小艇仅保留长旒） */

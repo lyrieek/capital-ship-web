@@ -23,10 +23,11 @@ import { RestrictAreaImpl } from "../game/RestrictAreaImpl";
 import { bindAttackKey, bindPointerInput, ShipSelection } from "../game/selection";
 import { H, W } from "../game/utils";
 import type { MapZone } from "../map/types";
-import { createShip, type Ship } from "../ship/index";
+import { createShip, getTeamColors, type Ship } from "../ship/index";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
 import { createShipVisual, disposeShipVisual, syncShipVisual, type ShipVisual } from "../ship/render-visual";
 import { getShipClassIds, getShipClassSpec, type ShipClassId } from "../ship/ship-class";
+import { shiftHue } from "../ship/ship-manager";
 import { usePreventContextMenu } from "../hooks/use-prevent-context-menu";
 import Model from "../components/Model";
 import {
@@ -178,19 +179,26 @@ function getShipDisplayName(classId: ShipClassId, team: "red" | "blue", t: (key:
   if (classId === "frigate") {
     return team === "red" ? { name: "红-护卫舰", nameKey: "shipHud.names.redFf" } : { name: "蓝-护卫舰", nameKey: "shipHud.names.blueFf" };
   }
+  if (classId === "destroyer") {
+    return team === "red" ? { name: "红-驱逐舰", nameKey: "shipHud.names.redDd" } : { name: "蓝-驱逐舰", nameKey: "shipHud.names.blueDd" };
+  }
   const spec = getShipClassSpec(classId);
   const className = spec.name ?? t(spec.nameKey);
   const prefix = team === "red" ? t("ship.teamRed") : t("ship.teamBlue");
   return { name: `${prefix}-${className}` };
 }
 
-function createFilteredShips(classFilter: ShipClassFilter, teamFilter: ShipTeamFilter, t: (key: string) => string): Ship[] {
-  const classes: ShipClassId[] = classFilter === "all" ? getShipClassIds() : [classFilter];
+function createFilteredShips(classFilter: ShipClassFilter, teamFilter: ShipTeamFilter, hueOffset: number, t: (key: string) => string): Ship[] {
+  const allClasses = getShipClassIds();
+  const classes: ShipClassId[] = classFilter === "all" ? allClasses : [classFilter];
   const teams: ("red" | "blue")[] = teamFilter === "both" ? ["red", "blue"] : [teamFilter];
   const result: Ship[] = [];
 
   for (const team of teams) {
     const dir = team === "red" ? 1 : -1;
+    const baseColors = getTeamColors(team);
+    const light = shiftHue(baseColors.light, hueOffset);
+    const dark = shiftHue(baseColors.dark, hueOffset);
     const isSingleTeam = teams.length === 1;
     const centerX = isSingleTeam
       ? DEMO_CENTER_X
@@ -204,11 +212,14 @@ function createFilteredShips(classFilter: ShipClassFilter, teamFilter: ShipTeamF
     for (let i = 0; i < count; i++) {
       const classId = classes[i];
       const { name, nameKey } = getShipDisplayName(classId, team, t);
-      const xOffset = count > 1 && !isSingleTeam ? (i % 2 === 0 ? -70 : 60) * dir : 0;
+      const isDestroyer = classId === "destroyer";
+      const xOffset = count > 1 && !isSingleTeam && !isDestroyer ? (i % 2 === 0 ? -70 : 60) * dir : 0;
       result.push(
         createShip({
           shipClass: classId,
           team,
+          light,
+          dark,
           name,
           nameKey,
           x: centerX + xOffset,
@@ -288,6 +299,9 @@ export default function TestShip() {
   const [classFilter, setClassFilter] = useState<ShipClassFilter>("all");
   const [teamFilter, setTeamFilter] = useState<ShipTeamFilter>("both");
   const [shipSize, setShipSize] = useState(1);
+  const [hueOffset, setHueOffset] = useState(0);
+  const [teamTintScale, setTeamTintScale] = useState(1);
+  const [grayBrightness, setGrayBrightness] = useState(1);
   const [oceanMode, setOceanMode] = useState<ShipOceanMode>("shallow");
   const [showRestrictArea, setShowRestrictArea] = useState(true);
   const [paused, setPaused] = useState(false);
@@ -314,6 +328,12 @@ export default function TestShip() {
   teamFilterRef.current = teamFilter;
   const shipSizeRef = useRef(shipSize);
   shipSizeRef.current = shipSize;
+  const hueOffsetRef = useRef(hueOffset);
+  hueOffsetRef.current = hueOffset;
+  const teamTintScaleRef = useRef(teamTintScale);
+  teamTintScaleRef.current = teamTintScale;
+  const grayBrightnessRef = useRef(grayBrightness);
+  grayBrightnessRef.current = grayBrightness;
   const cameraModeRef = useRef(cameraMode);
   cameraModeRef.current = cameraMode;
 
@@ -332,6 +352,9 @@ export default function TestShip() {
       classFilter: classFilterRef.current,
       teamFilter: teamFilterRef.current,
       shipSize: shipSizeRef.current,
+      hueOffset: hueOffsetRef.current,
+      teamTintScale: teamTintScaleRef.current,
+      grayBrightness: grayBrightnessRef.current,
       oceanMode: oceanModeRef.current,
       showRestrictArea: showRestrictRef.current,
       paused: pausedRef.current,
@@ -363,7 +386,7 @@ export default function TestShip() {
   }, []);
 
   const spawnShips = useCallback(
-    (nextClass: ShipClassFilter, nextTeam: ShipTeamFilter, nextSize: number) => {
+    (nextClass: ShipClassFilter, nextTeam: ShipTeamFilter, nextSize: number, nextHueOffset: number, nextTintScale: number) => {
       const runtime = runtimeRef.current;
       const selection = selectionRef.current;
       if (!runtime || !selection) return;
@@ -371,7 +394,7 @@ export default function TestShip() {
       disposeShips();
       selection.clear();
 
-      const ships = createFilteredShips(nextClass, nextTeam, (key) => tRef.current(key));
+      const ships = createFilteredShips(nextClass, nextTeam, nextHueOffset, (key) => tRef.current(key));
       shipsRef.current = ships;
       setRestrictError(null);
 
@@ -387,7 +410,7 @@ export default function TestShip() {
           }
           area?.attach(ship);
         }
-        const visual = createShipVisual(ship, runtime.scene, runtime.hudLayer, nextSize);
+        const visual = createShipVisual(ship, runtime.scene, runtime.hudLayer, nextSize, { teamTintScale: nextTintScale });
         visualsRef.current.set(ship, visual);
       }
 
@@ -405,6 +428,20 @@ export default function TestShip() {
     },
     onShipSizeChange: (size: number) => {
       setShipSize(size);
+    },
+    onHueOffsetChange: (deg: number) => {
+      setHueOffset(deg);
+    },
+    onTeamTintScaleChange: (scale: number) => {
+      setTeamTintScale(scale);
+    },
+    onGrayBrightnessChange: (brightness: number) => {
+      setGrayBrightness(brightness);
+    },
+    onResetColors: () => {
+      setHueOffset(0);
+      setTeamTintScale(1);
+      setGrayBrightness(1);
     },
     onOceanModeChange: (mode: ShipOceanMode) => {
       setOceanMode(mode);
@@ -440,7 +477,7 @@ export default function TestShip() {
     onHealAll: () => {
       const hasDead = shipsRef.current.some((s) => !s.alive);
       if (hasDead) {
-        spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+        spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current, hueOffsetRef.current, teamTintScaleRef.current);
         return;
       }
       for (const ship of shipsRef.current) {
@@ -449,7 +486,7 @@ export default function TestShip() {
       syncGui();
     },
     onReset: () => {
-      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current, hueOffsetRef.current, teamTintScaleRef.current);
     },
     onCameraModeChange: (mode: CameraViewMode) => {
       setCameraViewMode(mode);
@@ -461,7 +498,7 @@ export default function TestShip() {
   actionsRef.current.onHealAll = () => {
     const hasDead = shipsRef.current.some((s) => !s.alive);
     if (hasDead) {
-      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+      spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current, hueOffsetRef.current, teamTintScaleRef.current);
       return;
     }
     for (const ship of shipsRef.current) {
@@ -470,7 +507,7 @@ export default function TestShip() {
     syncGui();
   };
   actionsRef.current.onReset = () => {
-    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current, hueOffsetRef.current, teamTintScaleRef.current);
   };
 
   useEffect(() => {
@@ -534,6 +571,9 @@ export default function TestShip() {
         classFilter: classFilterRef.current,
         teamFilter: teamFilterRef.current,
         shipSize: shipSizeRef.current,
+        hueOffset: hueOffsetRef.current,
+        teamTintScale: teamTintScaleRef.current,
+        grayBrightness: grayBrightnessRef.current,
         oceanMode: oceanModeRef.current,
         showRestrictArea: showRestrictRef.current,
         paused: pausedRef.current,
@@ -548,6 +588,10 @@ export default function TestShip() {
         onClassFilterChange: (f) => actionsRef.current.onClassFilterChange(f),
         onTeamFilterChange: (f) => actionsRef.current.onTeamFilterChange(f),
         onShipSizeChange: (s) => actionsRef.current.onShipSizeChange(s),
+        onHueOffsetChange: (d) => actionsRef.current.onHueOffsetChange(d),
+        onTeamTintScaleChange: (s) => actionsRef.current.onTeamTintScaleChange(s),
+        onGrayBrightnessChange: (b) => actionsRef.current.onGrayBrightnessChange(b),
+        onResetColors: () => actionsRef.current.onResetColors(),
         onOceanModeChange: (m) => actionsRef.current.onOceanModeChange(m),
         onToggleRestrictArea: () => actionsRef.current.onToggleRestrictArea(),
         onTogglePaused: () => actionsRef.current.onTogglePaused(),
@@ -563,7 +607,7 @@ export default function TestShip() {
     );
     guiRef.current = gui;
 
-    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current);
+    spawnShips(classFilterRef.current, teamFilterRef.current, shipSizeRef.current, hueOffsetRef.current, teamTintScaleRef.current);
 
     const unbindPointer = bindPointerInput(scene, selection, {
       onMove: (x, y) => {
@@ -604,7 +648,16 @@ export default function TestShip() {
         const visual = visualsRef.current.get(ship);
         const selected = selection.has(ship);
         const pinStateBubble = (selected && selection.count === 1) || selection.isHovered(ship);
-        if (visual) syncShipVisual(ship, visual, selected, scene, pinStateBubble);
+        if (visual) {
+          syncShipVisual(ship, visual, selected, scene, pinStateBubble);
+          const bright = grayBrightnessRef.current;
+          if (Math.abs(bright - 1) > 0.005) {
+            visual.material.diffuseColor.scaleInPlace(bright);
+            for (const mat of visual.turretMaterials) {
+              mat.diffuseColor.scaleInPlace(bright);
+            }
+          }
+        }
       }
 
       updateCameraViewMode(scene.activeCamera as FreeCamera | null, W / 2, H / 2, dt);
@@ -631,11 +684,11 @@ export default function TestShip() {
     };
   }, [ready, disposeShips, moveSelected, spawnShips, syncGui]);
 
-  // 切换展示舰种 / 阵营 / 缩放时仅重建舰船对象，不重建引擎和海面
+  // 切换展示舰种 / 阵营 / 缩放 / 颜色参数时仅重建舰船对象，不重建引擎和海面
   useEffect(() => {
     if (!runtimeRef.current) return;
-    spawnShips(classFilter, teamFilter, shipSize);
-  }, [classFilter, teamFilter, shipSize, spawnShips]);
+    spawnShips(classFilter, teamFilter, shipSize, hueOffset, teamTintScale);
+  }, [classFilter, teamFilter, shipSize, hueOffset, teamTintScale, spawnShips]);
 
   // 切换海面模式
   useEffect(() => {
@@ -661,10 +714,10 @@ export default function TestShip() {
     syncGui();
   }, [showRestrictArea, teamFilter, syncGui]);
 
-  // 同步暂停 / 镜头状态到 GUI
+  // 同步暂停 / 镜头 / 明度状态到 GUI
   useEffect(() => {
     syncGui();
-  }, [paused, cameraMode, syncGui]);
+  }, [paused, cameraMode, grayBrightness, syncGui]);
 
   // 窗口变化时只调整相机 / 海面 / HUD 尺寸
   useEffect(() => {

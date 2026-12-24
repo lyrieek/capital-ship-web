@@ -581,6 +581,8 @@ export interface HullMeshShip {
 
 export interface HullMeshOptions {
   includeTorpedoTubes?: boolean;
+  /** 阵营色混入倍率（默认 1；0 为纯军舰灰，越大阵营色与缝隙嵌边越明显） */
+  teamTintScale?: number;
 }
 
 function resolveHullAndTurrets(ship: Pick<HullMeshShip, "shipClass" | "spec" | "hull" | "turrets">): {
@@ -622,15 +624,17 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
   const bow = Math.min(hull.bowLength * shipSize, len * 0.48);
 
   // 二战军舰灰为主色调，仅在缝隙/嵌边处混入较淡、似半透明的阵营色（仍读取 ship.light/dark，因此保留色相偏移）
+  const tintScale = Math.max(0, options?.teamTintScale ?? 1);
+  const tint = (weight: number) => Math.min(1, weight * tintScale);
   const teamLight = Color3.FromHexString(ship.light);
   const teamDark = Color3.FromHexString(ship.dark);
   const teamMid = Color3.Lerp(teamDark, teamLight, 0.5);
-  const hullSideColor = Color3.Lerp(WARSHIP_HULL_GRAY, teamMid, 0.08);
-  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, 0.07);
-  const deckEdgeSeam = Color3.Lerp(WARSHIP_HULL_GRAY, teamLight, 0.3);
-  const waterlineSeamColor = Color3.Lerp(WATERLINE_COLOR, teamLight, 0.34);
-  const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, 0.09);
-  const seamAccentColor = Color3.Lerp(DECK_COLOR, teamLight, 0.28);
+  const hullSideColor = Color3.Lerp(WARSHIP_HULL_GRAY, teamMid, tint(0.08));
+  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, tint(0.07));
+  const deckEdgeSeam = Color3.Lerp(WARSHIP_HULL_GRAY, teamLight, tint(0.3));
+  const waterlineSeamColor = Color3.Lerp(WATERLINE_COLOR, teamLight, tint(0.34));
+  const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, tint(0.09));
+  const seamAccentColor = Color3.Lerp(DECK_COLOR, teamLight, tint(0.28));
 
   const zDraft = hull.draft * shipSize;
   const zWaterlineTop = -hull.waterlineHeight * shipSize;
@@ -700,10 +704,12 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
     }),
     // 4. 数据驱动上层建筑与装备细节
     ...superstructure,
-    // 5. 甲板炮圈底座（Barbette）：底圈嵌细微阵营缝隙色
+    // 5. 甲板炮圈底座（Barbette）：底圈嵌细微阵营缝隙色，背负式炮塔自动增高
     ...turrets.flatMap((mount, i) => {
       const bx = mount.offsetRatio * len;
       const diameter = turretRadius * mount.scale * 2.15 * shipSize;
+      const liftH = (mount.zLift ?? 0) * shipSize;
+      const totalH = barbetteH + liftH;
       return [
         makeFlatCylinder(
           `${name}_barbetteSeam_${i}`,
@@ -717,7 +723,18 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
           zDeckTop - 0.13 * shipSize,
           seamAccentColor,
         ),
-        makeFlatCylinder(`${name}_barbette_${i}`, scene, diameter * 0.94, diameter, barbetteH, 12, bx, 0, zDeckTop - barbetteH / 2, BARBETTE_COLOR),
+        makeFlatCylinder(
+          `${name}_barbette_${i}`,
+          scene,
+          diameter * 0.94,
+          diameter * (liftH > 0 ? 1.04 : 1),
+          totalH,
+          12,
+          bx,
+          0,
+          zDeckTop - totalH / 2,
+          BARBETTE_COLOR,
+        ),
       ];
     }),
   ];

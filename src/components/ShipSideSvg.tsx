@@ -8,6 +8,57 @@ export interface ShipSideSvgProps {
 }
 
 export default function ShipSideSvg({ shipClass, light, dark, className = "fleet-chip-svg" }: ShipSideSvgProps) {
+  if (shipClass === "destroyer") {
+    return (
+      <svg className={className} viewBox="0 0 72 21" aria-hidden="true">
+        {/* 水线下修长船体与龙骨 */}
+        <path d="M2 15.8 L70 15.8 L65.5 19.5 L5 19.5 Z" fill={dark} />
+        {/* 弗莱彻级平甲板微抬首 */}
+        <path d="M3 13.6 L48 13.6 L50 12.6 L68.5 12.6 L70 15.8 L2 15.8 Z" fill={light} />
+        {/* 水线装甲带装饰 */}
+        <rect x="6" y="14.4" width="58" height="0.7" fill={dark} opacity="0.48" />
+        {/* 前背负 2 号 (B) 炮塔座台 */}
+        <rect x="49" y="10.8" width="6.5" height="2" fill={light} />
+        {/* 后高台（承载 3 号 Q 与 4 号 X 炮塔） */}
+        <rect x="13" y="11.4" width="13.5" height="2.2" fill={light} />
+        {/* 军舰旗小高台与副桅 */}
+        <rect x="18.8" y="8.8" width="2.4" height="2.6" fill={light} />
+        <rect x="19.6" y="6.6" width="0.8" height="2.2" fill={light} />
+        {/* 舰中线双座五联装鱼雷发射管 */}
+        <rect x="27.2" y="11.9" width="4.4" height="1.6" rx="0.4" fill={dark} />
+        <rect x="33.4" y="11.9" width="4.4" height="1.6" rx="0.4" fill={dark} />
+        {/* 前阶梯式方正舰桥与翼桥 */}
+        <path d="M40.5 13.6 L41.5 8.2 L47.2 8.2 L48.2 10.6 L49 12.6 Z" fill={light} />
+        <rect x="44.8" y="8.9" width="2.4" height="1.1" fill={dark} />
+        {/* Mk 37 指挥仪 */}
+        <rect x="43.5" y="6.7" width="2.6" height="1.5" fill={light} />
+        {/* 高大前主桅与横桁 */}
+        <rect x="41.8" y="2.0" width="1.1" height="6.2" fill={light} />
+        <rect x="40.0" y="3.2" width="4.7" height="0.8" fill={light} />
+        {/* 标志性双烟囱（前高后略矮） */}
+        <path d="M36.0 12.6 L36.6 5.2 L39.2 5.2 L39.7 12.6 Z" fill={light} />
+        <rect x="36.4" y="4.5" width="3.0" height="0.9" fill={dark} />
+        <path d="M29.8 12.6 L30.4 5.9 L32.8 5.9 L33.3 12.6 Z" fill={light} />
+        <rect x="30.2" y="5.2" width="2.8" height="0.9" fill={dark} />
+        {/* 1 号 (A) 舰首主炮（朝前） */}
+        <path d="M57.2 12.6 L57.7 10.6 L61.2 10.6 L61.8 12.6 Z" fill={light} />
+        <rect x="61.2" y="11.0" width="5.6" height="0.7" fill={light} />
+        {/* 2 号 (B) 舰首背负炮（朝前） */}
+        <path d="M50.2 10.8 L50.7 8.8 L54.1 8.8 L54.7 10.8 Z" fill={light} />
+        <rect x="54.1" y="9.2" width="5.6" height="0.7" fill={light} />
+        {/* 3 号 (Q) 后高台前炮（朝前） */}
+        <path d="M21.8 11.4 L22.2 9.5 L25.4 9.5 L26.0 11.4 Z" fill={light} />
+        <rect x="25.4" y="9.9" width="5.0" height="0.7" fill={light} />
+        {/* 4 号 (X) 后高台后炮（朝后） */}
+        <path d="M13.8 11.4 L14.3 9.5 L17.6 9.5 L18.1 11.4 Z" fill={light} />
+        <rect x="9.1" y="9.9" width="5.0" height="0.7" fill={light} />
+        {/* 5 号 (Y) 舰尾主炮（朝后） */}
+        <path d="M6.8 13.6 L7.3 11.6 L10.7 11.6 L11.2 13.6 Z" fill={light} />
+        <rect x="2.2" y="12.0" width="5.0" height="0.7" fill={light} />
+      </svg>
+    );
+  }
+
   const isFrigateStyle = shipClass === "frigate" || getShipClassSpec(shipClass).actionType === "frigate";
   if (isFrigateStyle) {
     return (

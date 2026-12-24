@@ -22,7 +22,9 @@
     "subtitle": "Pick a battlefield first, then configure your fleets and start the battle.",
     "selected": "Selected",
     "fleetTitle": "Battle Fleet",
-    "fleetSubtitle": "Pick {{size}} ships per side; click a ship to swap. A ship can only fight for one team.",
+    "fleetSubtitle": "Both sides roll random fleets within a {{budget}} budget (Torpedo Boat 10 / Frigate 15 / Destroyer 25). Click a fleet to reroll.",
+    "rerollTeamHint": "Click to reroll this fleet",
+    "rerollAll": "Reroll All",
     "fleetScale": "Fleet size",
     "fleetScales": {
       "skirmish": "Skirmish",
@@ -234,6 +236,11 @@
     "teamRed": "Red",
     "teamBlue": "Blue",
     "scaleLabel": "Ship & HUD Scale",
+    "colorSection": "Colors",
+    "hueOffset": "Hue Offset",
+    "teamTintScale": "Team Tint",
+    "grayBrightness": "Gray Brightness",
+    "resetColors": "Reset Colors",
     "environment": "Environment",
     "oceanOff": "No Ocean",
     "showRestrict": "Zones",
@@ -249,7 +256,8 @@
     "classHint": "Each team has one torpedo boat and one frigate: the torpedo boat is smaller with two guns; the frigate is larger with three guns and the same torpedo loadout.",
     "class": {
       "torpedoBoat": "Torpedo Boat",
-      "frigate": "Frigate"
+      "frigate": "Frigate",
+      "destroyer": "Destroyer"
     },
     "clearSelection": "Clear selection",
     "selected": "Selected ships",
@@ -299,7 +307,9 @@
       "redTb": "Red Torpedo Boat",
       "redFf": "Red Frigate",
       "blueTb": "Blue Torpedo Boat",
-      "blueFf": "Blue Frigate"
+      "blueFf": "Blue Frigate",
+      "redDd": "Red Destroyer",
+      "blueDd": "Blue Destroyer"
     },
     "state": {
       "dodge": "Dodge",

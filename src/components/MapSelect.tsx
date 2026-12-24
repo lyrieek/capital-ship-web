@@ -5,7 +5,6 @@ import { getTerrainSpec } from "../terrain/spec";
 import { createTerrainItems } from "../terrain/layout";
 import { getIslandContour } from "../terrain/coastline";
 import { WORLD_H, WORLD_W } from "../game/world";
-import type { ShipEntry } from "../ship/ship-manager";
 import { createFleetShips, FLEET_SCALE_ORDER, type FleetScale, type FleetSelection, type FleetShips, type FleetTeam } from "../game/fleet";
 import FleetPicker from "./FleetPicker";
 import { Slider } from "./Slider";
@@ -15,14 +14,14 @@ const GRID_STEPS_Y = 5;
 
 export interface MapSelectProps {
   maps: readonly GameMap[];
-  ships: readonly ShipEntry[];
   selection: FleetSelection;
   fleetScale: FleetScale;
-  fleetSize: number;
+  fleetBudget: number;
   enablePorts: boolean;
   onEnablePortsChange: (enabled: boolean) => void;
   onFleetScaleChange: (scale: FleetScale) => void;
-  onToggleShip: (team: FleetTeam, id: string) => void;
+  onRerollTeam: (team: FleetTeam) => void;
+  onRerollAll: () => void;
   onSelect: (map: GameMap, fleets: FleetShips) => void;
 }
 
@@ -110,36 +109,32 @@ function MapPreview({ map }: { map: GameMap }) {
 
 export default function MapSelect({
   maps,
-  ships,
   selection,
   fleetScale,
-  fleetSize,
+  fleetBudget,
   enablePorts,
   onEnablePortsChange,
   onFleetScaleChange,
-  onToggleShip,
+  onRerollTeam,
+  onRerollAll,
   onSelect,
 }: MapSelectProps) {
   const { t } = useTranslation();
   const [selectedMapId, setSelectedMapId] = useState<string | null>(() => maps[0]?.id ?? null);
   const selectedMap = maps.find((map) => map.id === selectedMapId) ?? maps[0] ?? null;
 
-  const ready = selection.red.length === fleetSize && selection.blue.length === fleetSize;
-  const shortage = ships.length < fleetSize * 2;
+  const totalShips = selection.red.length + selection.blue.length;
+  const ready = selection.red.length > 0 && selection.blue.length > 0;
 
   const startBattle = useCallback(
     (map: GameMap) => {
       if (!ready) return;
-      onSelect(map, createFleetShips(ships, selection));
+      onSelect(map, createFleetShips(selection));
     },
-    [onSelect, ready, selection, ships],
+    [onSelect, ready, selection],
   );
 
-  const statusText = shortage
-    ? t("mapSelect.fleetShortage", { count: ships.length, need: fleetSize * 2 })
-    : ready
-      ? t("mapSelect.fleetReady", { count: fleetSize * 2 })
-      : t("mapSelect.fleetIncomplete", { red: selection.red.length, blue: selection.blue.length, size: fleetSize });
+  const statusText = t("mapSelect.fleetReady", { count: totalShips });
 
   return (
     <section className="map-select">
@@ -183,17 +178,10 @@ export default function MapSelect({
       <section className="fleet-select" aria-label={t("mapSelect.fleetTitle")}>
         <header className="fleet-select-header">
           <h3>{t("mapSelect.fleetTitle")}</h3>
-          <p>{t("mapSelect.fleetSubtitle", { size: fleetSize })}</p>
+          <p>{t("mapSelect.fleetSubtitle", { budget: fleetBudget })}</p>
         </header>
         <div className="fleet-select-row">
-          <FleetPicker
-            team="red"
-            ships={ships}
-            selected={selection.red}
-            otherSelected={selection.blue}
-            fleetSize={fleetSize}
-            onToggle={(id) => onToggleShip("red", id)}
-          />
+          <FleetPicker team="red" ships={selection.red} budget={fleetBudget} onReroll={() => onRerollTeam("red")} />
           <div className="fleet-center">
             <span className="fleet-vs" aria-hidden="true">
               VS
@@ -214,14 +202,7 @@ export default function MapSelect({
               />
             </div>
           </div>
-          <FleetPicker
-            team="blue"
-            ships={ships}
-            selected={selection.blue}
-            otherSelected={selection.red}
-            fleetSize={fleetSize}
-            onToggle={(id) => onToggleShip("blue", id)}
-          />
+          <FleetPicker team="blue" ships={selection.blue} budget={fleetBudget} onReroll={() => onRerollTeam("blue")} />
         </div>
         <div className="fleet-select-footer">
           <p className={ready ? "fleet-status is-ready" : "fleet-status is-warning"} role="status">
@@ -232,6 +213,9 @@ export default function MapSelect({
               <input type="checkbox" checked={enablePorts} onChange={(event) => onEnablePortsChange(event.target.checked)} />
               <span>{t("mapSelect.enablePorts")}</span>
             </label>
+            <button type="button" className="fleet-reroll-btn" onClick={onRerollAll}>
+              <span>{t("mapSelect.rerollAll")}</span>
+            </button>
             <button
               type="button"
               className="map-select-start"

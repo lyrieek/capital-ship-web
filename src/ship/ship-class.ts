@@ -5,7 +5,7 @@ import { P } from "../game/utils";
 import { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, type ShipHullSpec } from "./hull-spec";
 
 /** 内置基础舰种 */
-export type BuiltinShipClassId = "torpedoBoat" | "frigate";
+export type BuiltinShipClassId = "torpedoBoat" | "frigate" | "destroyer";
 
 /** 舰种标识：支持内置舰种与编辑器注册的自定义舰种 */
 export type ShipClassId = string;
@@ -16,8 +16,8 @@ export type ShipActionType = "torpedoBoat" | "frigate";
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
 
-/** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮 */
-export type ShipTurretVariant = "heavy" | "twin" | "light";
+/** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮 */
+export type ShipTurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127";
 
 /** 单个炮塔在舰体上的安装位置 */
 export interface ShipTurretSpec {
@@ -33,6 +33,8 @@ export interface ShipTurretSpec {
   turnRateScale?: number;
   /** 非交战时的停靠朝向：缺省朝舰首；舰尾炮通常朝后 */
   facing?: "forward" | "aft";
+  /** 相对甲板标准炮圈顶面的额外抬升高度（世界单位，shipSize = 1 时，用于背负式高炮塔） */
+  zLift?: number;
 }
 
 /** 炮塔在舰体本地坐标系下的停靠朝向（0=舰首，PI=舰尾） */
@@ -60,6 +62,8 @@ export interface ShipClassSpec {
   maxHp: number;
   /** 巡航速度系数（相对 P.moveSpeed） */
   cruiseFactor: number;
+  /** 编队预算造价（未指定时默认按 10 计算） */
+  cost?: number;
   /** 主炮冷却倍率：1 = 标准射速，2 = 冷却翻倍（射速 50%） */
   gunCooldownFactor: number;
   /** 炮塔布局；数量即火炮数量 */
@@ -86,6 +90,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     wid: 26,
     maxHp: 150,
     cruiseFactor: P.normalFactor,
+    cost: 10,
     // 鱼雷艇靠雷击爆发，主炮射速只有标准的一半
     gunCooldownFactor: 2,
     turrets: [
@@ -179,6 +184,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     maxHp: 360,
     // 原 0.9，再降低 20% → 0.72；重甲炮台舰更慢
     cruiseFactor: P.normalFactor * 0.9 * 0.8,
+    cost: 15,
     // 护卫舰保留标准射速
     gunCooldownFactor: 1,
     turrets: [
@@ -300,19 +306,210 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
       ],
     },
   },
+  // 驱逐舰（参考二战美国海军弗莱彻级 Fletcher-class）：修长高速，5 门 127mm/38 单装炮，双座五联装鱼雷管
+  destroyer: {
+    id: "destroyer",
+    nameKey: "ship.class.destroyer",
+    actionType: "frigate",
+    baseColors: { light: "#9cc9ff", dark: "#2a5d99" },
+    // 弗莱彻级修长比例（略缩短收窄）：长宽比 5.54（对比护卫舰 150×36 / 鱼雷艇 100×26）
+    len: 194,
+    wid: 35,
+    maxHp: 520,
+    // 驱逐舰高速机动：介于鱼雷艇（1.0x）与护卫舰（0.72x）之间
+    cruiseFactor: P.normalFactor * 0.88,
+    cost: 25,
+    // 5 门 127mm/38 单装炮
+    gunCooldownFactor: 1.0,
+    // 历史弗莱彻级 5 门 Mark 30 127mm/38 单装炮：
+    // 1(A) 前甲板，2(B) 前背负高台，3(Q) 与 4(X) 同在后高台，5(Y) 舰尾甲板
+    turrets: [
+      // 1号 (A)：舰首主甲板
+      { offsetRatio: 0.345, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05 },
+      // 2号 (B)：舰首背负式高位炮塔
+      { offsetRatio: 0.245, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, zLift: 3.8 },
+      // 3号 (Q)：后高台前段（与前两门一致朝前，无 facing: "aft"）
+      { offsetRatio: -0.205, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, zLift: 4.2 },
+      // 4号 (X)：后高台后段
+      { offsetRatio: -0.315, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, facing: "aft", zLift: 4.2 },
+      // 5号 (Y)：舰尾主甲板
+      { offsetRatio: -0.41, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, facing: "aft" },
+    ],
+    // 双座五联装鱼雷发射管
+    torpedoSalvoMin: 4,
+    torpedoSalvoMax: 6,
+    sinkDuration: 8.0,
+    hull: {
+      bowLength: 38,
+      draft: 2.7,
+      waterlineHeight: 0.65,
+      freeboard: 6.4,
+      deckThick: 0.95,
+      barbetteHeight: 1.7,
+      turretRadius: 7.6,
+      turretBarrelLen: 19.0,
+      modules: [
+        // 1. 前阶梯式方正舰桥 + 露天翼桥 + Mk 37 指挥仪
+        {
+          id: "bridge",
+          kind: "bridge",
+          xRatio: 0.145,
+          lenRatio: 0.095,
+          widRatio: 0.56,
+          height: 10.6,
+          tier1Ratio: 0.5,
+          wings: { lenScale: 0.44, widRatio: 0.82, height: 1.15, xShiftRatio: 0.08, zOffset: 0.42 },
+          tier2: { lenScale: 0.62, widScale: 0.68, xShiftRatio: 0.05 },
+        },
+        {
+          kind: "box",
+          mountOn: "bridge",
+          xRatio: 0.018,
+          len: 4.4,
+          wid: 3.3,
+          height: 1.8,
+          color: "roof",
+        },
+        // 2. 高大前主桅（挂载长旒）
+        {
+          kind: "mast",
+          mountOn: "bridge",
+          xRatio: -0.015,
+          height: 10.6,
+          baseDia: 1.8,
+          yardWidRatio: 0.46,
+        },
+        // 3. 标志性双烟囱（前高后略矮）
+        {
+          kind: "funnel",
+          xRatio: 0.05,
+          widRatio: 0.22,
+          height: 7.8,
+          capHeight: 0.9,
+          capZOffset: 0.34,
+        },
+        {
+          kind: "funnel",
+          xRatio: -0.06,
+          widRatio: 0.21,
+          height: 7.2,
+          capHeight: 0.85,
+          capZOffset: 0.3,
+        },
+        // 4. 舰中线双座五联装鱼雷发射管（缩短尺寸，布局更紧凑）
+        {
+          kind: "torpedoPod",
+          xRatio: -0.005,
+          yRatio: 0,
+          mirrorY: false,
+          tubeLen: 11.2,
+          tubeDia: 1.15,
+          tubeCount: 5,
+          yawRad: 0,
+        },
+        {
+          kind: "torpedoPod",
+          xRatio: -0.116,
+          yRatio: 0,
+          mirrorY: false,
+          tubeLen: 10.8,
+          tubeDia: 1.12,
+          tubeCount: 5,
+          yawRad: 0,
+        },
+        // 5. 舯部双侧防空炮座 / 救生艇
+        {
+          kind: "box",
+          xRatio: -0.055,
+          yRatio: 0.37,
+          mirrorY: true,
+          len: 7.6,
+          wid: 3.2,
+          height: 1.3,
+          color: "barbette",
+        },
+        {
+          kind: "box",
+          xRatio: -0.105,
+          yRatio: 0.38,
+          mirrorY: true,
+          len: 9.2,
+          wid: 2.8,
+          height: 1.85,
+          zLift: 1.15,
+          color: "lifeboat",
+        },
+        // 6. 前 2 号 (B) 炮塔背负座台
+        {
+          kind: "box",
+          xRatio: 0.245,
+          len: 14.0,
+          widRatio: 0.46,
+          height: 3.4,
+          color: "bridge",
+        },
+        // 7. 后高台（同时承载 3 号 Q、4 号 X 炮塔）+ 军舰旗小高台（抬高副桅与军舰旗避免与舰炮穿模）
+        {
+          id: "aftHouse",
+          kind: "box",
+          xRatio: -0.263,
+          lenRatio: 0.21,
+          widRatio: 0.56,
+          height: 4.2,
+          color: "bridge",
+        },
+        {
+          id: "ensignPedestal",
+          kind: "box",
+          mountOn: "aftHouse",
+          xRatio: 0.005,
+          len: 6.0,
+          wid: 8.6,
+          height: 5.2,
+          color: "roof",
+        },
+        {
+          kind: "mast",
+          mountOn: "ensignPedestal",
+          xRatio: 0,
+          height: 4.6,
+          baseDia: 1.2,
+          yardWidRatio: 0.24,
+        },
+        // 8. 舰首 V 形防浪板
+        {
+          kind: "breakwater",
+          xRatio: 0.415,
+          halfSpanWidRatio: 0.22,
+        },
+        // 9. 舰尾深水炸弹投放滑轨
+        {
+          kind: "box",
+          xRatio: -0.465,
+          yRatio: 0.24,
+          mirrorY: true,
+          len: 7.5,
+          wid: 2.2,
+          height: 1.4,
+          color: "barbette",
+        },
+      ],
+    },
+  },
 };
 
 /** 运行时舰种注册表（初始包含内置舰种，支持编辑器注册/更新自定义舰种） */
 const shipClassRegistry = new Map<string, ShipClassSpec>([
   ["torpedoBoat", SHIP_CLASS_SPECS.torpedoBoat],
   ["frigate", SHIP_CLASS_SPECS.frigate],
+  ["destroyer", SHIP_CLASS_SPECS.destroyer],
 ]);
 
 /** 全部内置舰种（按展示顺序） */
-export const SHIP_CLASS_IDS: BuiltinShipClassId[] = ["torpedoBoat", "frigate"];
+export const SHIP_CLASS_IDS: BuiltinShipClassId[] = ["torpedoBoat", "frigate", "destroyer"];
 
 export function isBuiltinShipClass(id: string): id is BuiltinShipClassId {
-  return id === "torpedoBoat" || id === "frigate";
+  return id === "torpedoBoat" || id === "frigate" || id === "destroyer";
 }
 
 /** 注册或覆盖一个舰种配置（供编辑器或自定义预设使用） */
@@ -339,4 +536,9 @@ export function getShipClassIds(): ShipClassId[] {
 /** 取舰种参数；未知 id 时安全回落到 torpedoBoat */
 export function getShipClassSpec(id: ShipClassId): ShipClassSpec {
   return shipClassRegistry.get(id) ?? SHIP_CLASS_SPECS.torpedoBoat;
+}
+
+/** 取舰种编队预算造价（缺省 10） */
+export function getShipClassCost(id: ShipClassId): number {
+  return getShipClassSpec(id).cost ?? 10;
 }

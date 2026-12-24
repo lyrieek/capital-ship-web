@@ -3,7 +3,7 @@ import type { Scene } from "@babylonjs/core";
 import { Button, Control, Rectangle, ScrollViewer, Slider, StackPanel, TextBlock } from "@babylonjs/gui";
 import type { CameraViewMode } from "../babylon";
 import { acquireGuiLayer } from "../babylon/gui";
-import { getShipClassIds, getShipClassSpec, type ShipClassId } from "../ship/ship-class";
+import { getShipClassIds, getShipClassSpec, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
 import { P } from "../game/utils";
 
 export type ShipClassFilter = "all" | ShipClassId;
@@ -13,6 +13,18 @@ export type ShipOceanMode = "shallow" | "deep" | "off";
 export const SHIP_SIZE_MIN = 0.5;
 export const SHIP_SIZE_MAX = 2.0;
 export const SHIP_SIZE_STEP = 0.1;
+
+export const HUE_OFFSET_MIN = -180;
+export const HUE_OFFSET_MAX = 180;
+export const HUE_OFFSET_STEP = 5;
+
+export const TEAM_TINT_MIN = 0;
+export const TEAM_TINT_MAX = 2.5;
+export const TEAM_TINT_STEP = 0.1;
+
+export const GRAY_BRIGHTNESS_MIN = 0.7;
+export const GRAY_BRIGHTNESS_MAX = 1.3;
+export const GRAY_BRIGHTNESS_STEP = 0.05;
 
 export interface SelectedShipSnapshot {
   name: string;
@@ -28,6 +40,9 @@ export interface ShipGuiState {
   classFilter: ShipClassFilter;
   teamFilter: ShipTeamFilter;
   shipSize: number;
+  hueOffset: number;
+  teamTintScale: number;
+  grayBrightness: number;
   oceanMode: ShipOceanMode;
   showRestrictArea: boolean;
   paused: boolean;
@@ -43,6 +58,10 @@ export interface ShipGuiCallbacks {
   onClassFilterChange: (filter: ShipClassFilter) => void;
   onTeamFilterChange: (filter: ShipTeamFilter) => void;
   onShipSizeChange: (size: number) => void;
+  onHueOffsetChange: (deg: number) => void;
+  onTeamTintScaleChange: (scale: number) => void;
+  onGrayBrightnessChange: (brightness: number) => void;
+  onResetColors: () => void;
   onOceanModeChange: (mode: ShipOceanMode) => void;
   onToggleRestrictArea: () => void;
   onTogglePaused: () => void;
@@ -110,6 +129,66 @@ function makeRow(name: string, height = 30, spacing = 8): StackPanel {
   return row;
 }
 
+interface SliderControl {
+  sync(value: number): void;
+}
+
+function addSliderControl(
+  stack: StackPanel,
+  options: {
+    name: string;
+    label: string;
+    min: number;
+    max: number;
+    step: number;
+    initialValue: number;
+    format: (value: number) => string;
+    isSyncing: () => boolean;
+    onChange: (value: number) => void;
+  },
+): SliderControl {
+  const header = makeRow(`${options.name}Header`, 20, 0);
+  const title = makeLabel(options.label, "#cfe4f7", 13, 20);
+  title.width = "194px";
+  const valueLabel = makeLabel(options.format(options.initialValue), "#8ce0b0", 13, 20, true);
+  valueLabel.width = "70px";
+  valueLabel.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+  header.addControl(title);
+  header.addControl(valueLabel);
+  stack.addControl(header);
+
+  const slider = new Slider(`${options.name}Slider`);
+  slider.minimum = options.min;
+  slider.maximum = options.max;
+  slider.step = options.step;
+  slider.value = options.initialValue;
+  slider.height = "20px";
+  slider.width = "100%";
+  slider.color = "#5fb5ff";
+  slider.background = "#1d3347";
+  slider.borderColor = "#355a7a";
+  slider.isThumbCircle = true;
+  slider.thumbWidth = "15px";
+  slider.onValueChangedObservable.add((val) => {
+    const snapped = Math.round(val / options.step) * options.step;
+    const clamped = Math.min(options.max, Math.max(options.min, snapped));
+    valueLabel.text = options.format(clamped);
+    if (!options.isSyncing()) {
+      options.onChange(clamped);
+    }
+  });
+  stack.addControl(slider);
+
+  return {
+    sync(value: number) {
+      if (Math.abs(slider.value - value) > options.step * 0.25) {
+        slider.value = value;
+      }
+      valueLabel.text = options.format(value);
+    },
+  };
+}
+
 function createFpsBlock(scene: Scene, root: Control & { addControl(control: Control): void }) {
   const fpsBlock = new TextBlock("shipHudFps");
   fpsBlock.color = "#8ce0b0";
@@ -141,9 +220,17 @@ function createFpsBlock(scene: Scene, root: Control & { addControl(control: Cont
   };
 }
 
+function resolveShipSpecForGui(classId: ShipClassId): ShipClassSpec {
+  return getShipClassSpec(classId);
+}
+
 function resolveClassLabel(classId: ShipClassId, t: (key: string) => string): string {
-  const spec = getShipClassSpec(classId);
+  const spec = resolveShipSpecForGui(classId);
   return spec.name ?? t(spec.nameKey);
+}
+
+function getPlaygroundShipClassIds(): ShipClassId[] {
+  return getShipClassIds();
 }
 
 // oxlint-disable-next-line max-statements max-lines-per-function
@@ -203,7 +290,7 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
   stack.addControl(allClassBtn);
   classButtons.set("all", allClassBtn);
 
-  const classIds = getShipClassIds();
+  const classIds = getPlaygroundShipClassIds();
   for (let i = 0; i < classIds.length; i += 2) {
     const row = makeRow(`classRow_${i}`, 28, 8);
     const pair = classIds.slice(i, i + 2);
@@ -233,37 +320,56 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
 
   // 3. 缩放比例滑块
   stack.addControl(makeSectionHeader(t("ship.shipSize")));
-  const sizeHeader = makeRow("sizeHeader", 20, 0);
-  const sizeTitle = makeLabel(t("ship.scaleLabel"), "#cfe4f7", 13, 20);
-  sizeTitle.width = "194px";
-  const sizeValue = makeLabel(`${initialState.shipSize.toFixed(1)}x`, "#8ce0b0", 13, 20, true);
-  sizeValue.width = "70px";
-  sizeValue.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
-  sizeHeader.addControl(sizeTitle);
-  sizeHeader.addControl(sizeValue);
-  stack.addControl(sizeHeader);
-
-  const sizeSlider = new Slider("shipSizeSlider");
-  sizeSlider.minimum = SHIP_SIZE_MIN;
-  sizeSlider.maximum = SHIP_SIZE_MAX;
-  sizeSlider.step = SHIP_SIZE_STEP;
-  sizeSlider.value = initialState.shipSize;
-  sizeSlider.height = "20px";
-  sizeSlider.width = "100%";
-  sizeSlider.color = "#5fb5ff";
-  sizeSlider.background = "#1d3347";
-  sizeSlider.borderColor = "#355a7a";
-  sizeSlider.isThumbCircle = true;
-  sizeSlider.thumbWidth = "15px";
-  sizeSlider.onValueChangedObservable.add((val) => {
-    const snapped = Math.round(val / SHIP_SIZE_STEP) * SHIP_SIZE_STEP;
-    const clamped = Math.min(SHIP_SIZE_MAX, Math.max(SHIP_SIZE_MIN, snapped));
-    sizeValue.text = `${clamped.toFixed(1)}x`;
-    if (!syncing) {
-      callbacks.onShipSizeChange(clamped);
-    }
+  const sizeSlider = addSliderControl(stack, {
+    name: "shipSize",
+    label: t("ship.scaleLabel"),
+    min: SHIP_SIZE_MIN,
+    max: SHIP_SIZE_MAX,
+    step: SHIP_SIZE_STEP,
+    initialValue: initialState.shipSize,
+    format: (v) => `${v.toFixed(1)}x`,
+    isSyncing: () => syncing,
+    onChange: callbacks.onShipSizeChange,
   });
-  stack.addControl(sizeSlider);
+
+  // 3b. 颜色参数（色相偏移 / 阵营色浓度 / 军舰灰明度）
+  stack.addControl(makeSectionHeader(t("ship.colorSection")));
+  const hueSlider = addSliderControl(stack, {
+    name: "hueOffset",
+    label: t("ship.hueOffset"),
+    min: HUE_OFFSET_MIN,
+    max: HUE_OFFSET_MAX,
+    step: HUE_OFFSET_STEP,
+    initialValue: initialState.hueOffset,
+    format: (v) => `${v > 0 ? "+" : ""}${Math.round(v)}°`,
+    isSyncing: () => syncing,
+    onChange: callbacks.onHueOffsetChange,
+  });
+  const tintSlider = addSliderControl(stack, {
+    name: "teamTintScale",
+    label: t("ship.teamTintScale"),
+    min: TEAM_TINT_MIN,
+    max: TEAM_TINT_MAX,
+    step: TEAM_TINT_STEP,
+    initialValue: initialState.teamTintScale,
+    format: (v) => `${v.toFixed(1)}x`,
+    isSyncing: () => syncing,
+    onChange: callbacks.onTeamTintScaleChange,
+  });
+  const brightnessSlider = addSliderControl(stack, {
+    name: "grayBrightness",
+    label: t("ship.grayBrightness"),
+    min: GRAY_BRIGHTNESS_MIN,
+    max: GRAY_BRIGHTNESS_MAX,
+    step: GRAY_BRIGHTNESS_STEP,
+    initialValue: initialState.grayBrightness,
+    format: (v) => v.toFixed(2),
+    isSyncing: () => syncing,
+    onChange: callbacks.onGrayBrightnessChange,
+  });
+  const resetColorsBtn = makePillButton("resetColorsBtn", t("ship.resetColors"), "100%", 26);
+  resetColorsBtn.onPointerClickObservable.add(() => callbacks.onResetColors());
+  stack.addControl(resetColorsBtn);
 
   // 4. 海面与辅助显示
   stack.addControl(makeSectionHeader(t("ship.environment")));
@@ -360,10 +466,10 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
       styleSelectableButton(teamRedBtn, state.teamFilter === "red");
       styleSelectableButton(teamBlueBtn, state.teamFilter === "blue");
 
-      if (Math.abs(sizeSlider.value - state.shipSize) > SHIP_SIZE_STEP * 0.25) {
-        sizeSlider.value = state.shipSize;
-      }
-      sizeValue.text = `${state.shipSize.toFixed(1)}x`;
+      sizeSlider.sync(state.shipSize);
+      hueSlider.sync(state.hueOffset);
+      tintSlider.sync(state.teamTintScale);
+      brightnessSlider.sync(state.grayBrightness);
 
       styleSelectableButton(oceanShallowBtn, state.oceanMode === "shallow");
       styleSelectableButton(oceanDeepBtn, state.oceanMode === "deep");
@@ -385,7 +491,7 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
 
       if (state.selectedShip) {
         const s = state.selectedShip;
-        const spec = getShipClassSpec(s.shipClass);
+        const spec = resolveShipSpecForGui(s.shipClass);
         const teamLabel = s.team === "red" ? t("ship.teamRed") : t("ship.teamBlue");
         lines.push(
           `${s.name} (${teamLabel} · ${resolveClassLabel(s.shipClass, t)})`,
@@ -396,7 +502,7 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
       } else if (state.classFilter === "all") {
         lines.push(t("ship.classHint"));
       } else {
-        const spec = getShipClassSpec(state.classFilter);
+        const spec = resolveShipSpecForGui(state.classFilter);
         lines.push(
           `${resolveClassLabel(spec.id, t)} (${spec.id})`,
           `${t("ships.size")}: ${spec.len}×${spec.wid}    ${t("ships.hp")}: ${spec.maxHp}`,

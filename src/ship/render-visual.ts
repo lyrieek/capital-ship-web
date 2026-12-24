@@ -9,7 +9,7 @@ import { createTurret3D, getTurretSpec, type Turret3DObject, type TurretVariant 
 import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "./hull-spec";
 import { createShipFlags, type ShipFlagsVisual } from "./flags-3d";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh, getTurretPivotOffset } from "./model-3d";
-import { getShipClassSpec, turretRestAngle, type ShipClassSpec } from "./ship-class";
+import { getShipClassSpec, turretRestAngle, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 import type { ShipHud, ShipHudLayer } from "./hud";
 import type { Ship } from "./ship";
 
@@ -259,13 +259,13 @@ function createTurret(
   ship: Ship,
   shipSize: number,
   scene: Scene,
-  offsetRatio: number,
-  scale: number,
+  mount: ShipTurretSpec,
   turretMaterial: StandardMaterial,
-  variant: TurretVariant,
-  restAngle = 0,
+  teamTintScale = 1,
 ): TurretVisual {
   const classSpec = resolveClassSpec(ship);
+  const restAngle = mount.facing === "aft" ? Math.PI : 0;
+  const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
   const turret = createTurret3D({
     name,
     scene,
@@ -274,15 +274,18 @@ function createTurret(
     barrelLen: (classSpec.hull.turretBarrelLen ?? DEFAULT_TURRET_BARREL) * shipSize,
     lightHex: ship.light,
     darkHex: ship.dark,
-    scale,
+    scale: mount.scale,
     material: turretMaterial,
     renderingGroupId: RG_SHIP,
+    teamTintScale,
   });
   turret.pivot.parent = hull;
-  turret.pivot.position.copyFrom(getTurretPivotOffset(ship, offsetRatio, shipSize));
+  const pos = getTurretPivotOffset(ship, mount.offsetRatio, shipSize);
+  pos.z -= (mount.zLift ?? 0) * shipSize;
+  turret.pivot.position.copyFrom(pos);
   turret.setAimAngle(restAngle);
 
-  return { ...turret, scale, restAngle };
+  return { ...turret, scale: mount.scale, restAngle };
 }
 
 // 创建单门炮的射程扇形：以 (0,0) 为中心、局部 +X 为基准方向，从 -turnRate 到 +turnRate 的扇形区域。
@@ -353,9 +356,15 @@ function createRangeArc(
  * 注意：限制区虚线不在此处创建，应在画船前由 RestrictArea 统一画出。
  * 若舰船位置超出其限制区，由 RestrictArea.validate 在画前抛错拒绝画。
  */
-export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLayer, shipSize = 1): ShipVisual {
+export interface ShipVisualOptions {
+  /** 阵营色混入倍率（默认 1；0 为纯军舰灰） */
+  teamTintScale?: number;
+}
+
+export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLayer, shipSize = 1, options?: ShipVisualOptions): ShipVisual {
+  const teamTintScale = options?.teamTintScale ?? 1;
   // 舰船本体 3D 网格（纯顶点色 + 受光材质，沿 -Z 抬升高度）
-  const mesh = createShipHullMesh(`ship_${ship.name}`, ship, scene, shipSize);
+  const mesh = createShipHullMesh(`ship_${ship.name}`, ship, scene, shipSize, { teamTintScale });
   const material = createLitShipMaterial(`shipMaterial_${ship.name}`, scene);
   mesh.material = material;
   mesh.renderingGroupId = RG_SHIP;
@@ -386,11 +395,9 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   const turretMaterial = createLitShipMaterial(`shipTurretMaterial_${ship.name}`, scene);
 
   const classSpec = resolveClassSpec(ship);
-  const turrets = classSpec.turrets.map((mount, index) => {
-    const restAngle = mount.facing === "aft" ? Math.PI : 0;
-    const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
-    return createTurret(`${ship.name}_${index}`, mesh, ship, shipSize, scene, mount.offsetRatio, mount.scale, turretMaterial, variant, restAngle);
-  });
+  const turrets = classSpec.turrets.map((mount, index) =>
+    createTurret(`${ship.name}_${index}`, mesh, ship, shipSize, scene, mount, turretMaterial, teamTintScale),
+  );
 
   // 射程扇形：选中时显示每门炮 1 秒内可转到的扇形区域，跟随各炮当前朝向旋转，射程按各自 TurretSpec 定义
   const rangeArcs = classSpec.turrets.map((mount, index) => {

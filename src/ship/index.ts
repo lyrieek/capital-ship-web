@@ -6,9 +6,11 @@ export { createShip, getTeamColors } from "./create-ship";
 export { shipBounds } from "./bounds";
 export { TorpedoBoat } from "./classes/TorpedoBoat";
 export { Frigate } from "./classes/Frigate";
+export { Destroyer } from "./classes/Destroyer";
 export {
   SHIP_CLASS_IDS,
   SHIP_CLASS_SPECS,
+  getShipClassCost,
   getShipClassIds,
   getShipClassSpec,
   hasShipClass,

@@ -209,14 +209,17 @@ export function create127TurretHouseMesh(
   darkHex: string,
   isTwin: boolean,
   b: TurretMeshBuilders,
+  teamTintScale = 1,
 ): Mesh {
+  const tintScale = Math.max(0, teamTintScale);
+  const tint = (weight: number) => Math.min(1, weight * tintScale);
   const teamLight = Color3.FromHexString(lightHex);
   const teamDark = Color3.FromHexString(darkHex);
   // 二战军舰灰基调，仅保留淡化的偏移阵营色与半透明感嵌边条纹
-  const roofColor = Color3.Lerp(STEEL_LIGHT, teamLight, 0.07);
-  const sideColor = Color3.Lerp(STEEL_MID, teamDark, 0.06);
-  const bevelColor = Color3.Lerp(TRIM_STEEL_COLOR, teamLight, 0.08);
-  const seamStripe = Color3.Lerp(STEEL_LIGHT, teamLight, 0.34);
+  const roofColor = Color3.Lerp(STEEL_LIGHT, teamLight, tint(0.07));
+  const sideColor = Color3.Lerp(STEEL_MID, teamDark, tint(0.06));
+  const bevelColor = Color3.Lerp(TRIM_STEEL_COLOR, teamLight, tint(0.08));
+  const seamStripe = Color3.Lerp(STEEL_LIGHT, teamLight, tint(0.34));
 
   const w = isTwin ? 1.24 : 0.92;
   const h = radius * (isTwin ? 0.62 : 0.56);
