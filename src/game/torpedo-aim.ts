@@ -58,7 +58,7 @@ export function cancelTorpedoAim(): void {
 }
 
 export function enterTorpedoAim(ships: readonly Ship[], x: number, y: number): void {
-  const alive = ships.filter((ship) => ship.alive);
+  const alive = ships.filter((ship) => ship.alive && ship.torpedoSalvoMax > 0);
   if (alive.length === 0) return;
 
   cancelTorpedoAim();
@@ -80,7 +80,7 @@ export function confirmTorpedoAim(x: number, y: number): boolean {
   if (!aimingActive) return false;
   let anyFired = false;
   for (const ship of targetShips) {
-    if (!ship.alive || ship.torpCD > 0) continue;
+    if (!ship.alive || ship.torpedoSalvoMax <= 0 || ship.torpCD > 0) continue;
     if (ship.fireManualTorpedo(x, y, ship.torpedoSalvoMax, true)) {
       anyFired = true;
     }

@@ -22,7 +22,7 @@
     "subtitle": "Pick a battlefield first, then configure your fleets and start the battle.",
     "selected": "Selected",
     "fleetTitle": "Battle Fleet",
-    "fleetSubtitle": "Both sides roll random fleets within a {{budget}} budget (Torpedo Boat 10 / Frigate 15 / Destroyer 25). Click a fleet to reroll.",
+    "fleetSubtitle": "Both sides roll random fleets within a {{budget}} budget (Torpedo Boat 10 / Frigate 15 / Destroyer 25 / Light Cruiser 40). Click a fleet to reroll.",
     "rerollTeamHint": "Click to reroll this fleet",
     "rerollAll": "Reroll All",
     "fleetScale": "Fleet size",
@@ -257,7 +257,8 @@
     "class": {
       "torpedoBoat": "Torpedo Boat",
       "frigate": "Frigate",
-      "destroyer": "Destroyer"
+      "destroyer": "Destroyer",
+      "lightCruiser": "Light Cruiser"
     },
     "clearSelection": "Clear selection",
     "selected": "Selected ships",
@@ -309,7 +310,9 @@
       "blueTb": "Blue Torpedo Boat",
       "blueFf": "Blue Frigate",
       "redDd": "Red Destroyer",
-      "blueDd": "Blue Destroyer"
+      "blueDd": "Blue Destroyer",
+      "redCl": "Red Light Cruiser",
+      "blueCl": "Blue Light Cruiser"
     },
     "state": {
       "dodge": "Dodge",

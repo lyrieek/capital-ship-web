@@ -7,6 +7,7 @@ export { shipBounds } from "./bounds";
 export { TorpedoBoat } from "./classes/TorpedoBoat";
 export { Frigate } from "./classes/Frigate";
 export { Destroyer } from "./classes/Destroyer";
+export { LightCruiser } from "./classes/LightCruiser";
 export {
   SHIP_CLASS_IDS,
   SHIP_CLASS_SPECS,

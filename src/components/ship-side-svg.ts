@@ -18,6 +18,53 @@ export type ShipSideShape =
       readonly opacity?: number;
     };
 
+const LIGHT_CRUISER_SHAPES: readonly ShipSideShape[] = [
+  // 水线下厚重巡洋舰船体与龙骨
+  { tag: "path", d: "M1 15.8 L71 15.8 L66.5 19.8 L4.5 19.8 Z", fill: "dark" },
+  // 克利夫兰级高干舷平甲板微抬首
+  { tag: "path", d: "M2 13.0 L47 13.0 L49 12.1 L69.5 12.1 L71 15.8 L1 15.8 Z", fill: "light" },
+  // 水线主装甲带装饰
+  { tag: "rect", x: 5, y: 14.1, width: 60, height: 0.9, fill: "dark", opacity: 0.5 },
+  // 前背负 2 号 (B) 炮塔座台
+  { tag: "rect", x: 48.2, y: 10.2, width: 7.4, height: 2.0, fill: "light" },
+  // 后背负 3 号 (X) 炮塔座台
+  { tag: "rect", x: 14.6, y: 10.9, width: 7.4, height: 2.1, fill: "light" },
+  // 前阶梯式高大舰桥与翼桥
+  { tag: "path", d: "M38.2 13.0 L39.2 6.8 L45.8 6.8 L47.0 9.6 L48.2 12.1 Z", fill: "light" },
+  { tag: "rect", x: 43.2, y: 7.6, width: 2.8, height: 1.2, fill: "dark" },
+  // 前 Mk 37 指挥仪
+  { tag: "rect", x: 41.8, y: 5.2, width: 2.8, height: 1.6, fill: "light" },
+  // 高大前主桅与横桁
+  { tag: "rect", x: 40.0, y: 1.4, width: 1.2, height: 5.4, fill: "light" },
+  { tag: "rect", x: 38.0, y: 2.6, width: 5.2, height: 0.85, fill: "light" },
+  // 克利夫兰级间距拉开的双烟囱
+  { tag: "path", d: "M34.0 13.0 L34.6 4.6 L37.5 4.6 L38.0 13.0 Z", fill: "light" },
+  { tag: "rect", x: 34.4, y: 3.9, width: 3.3, height: 0.9, fill: "dark" },
+  { tag: "path", d: "M27.6 13.0 L28.2 5.1 L31.0 5.1 L31.5 13.0 Z", fill: "light" },
+  { tag: "rect", x: 28.0, y: 4.4, width: 3.2, height: 0.9, fill: "dark" },
+  // 后舰桥指挥塔 + 后指挥仪 + 后桅
+  { tag: "path", d: "M22.2 13.0 L22.8 8.2 L27.0 8.2 L27.6 13.0 Z", fill: "light" },
+  { tag: "rect", x: 23.6, y: 6.9, width: 2.4, height: 1.3, fill: "light" },
+  { tag: "rect", x: 25.0, y: 3.4, width: 1.0, height: 4.8, fill: "light" },
+  { tag: "rect", x: 23.6, y: 4.6, width: 3.8, height: 0.75, fill: "light" },
+  // 1 号 (A) 舰首 152mm 三联主炮（朝前）
+  { tag: "path", d: "M56.2 12.1 L56.8 9.8 L61.2 9.8 L61.9 12.1 Z", fill: "light" },
+  { tag: "rect", x: 61.2, y: 10.1, width: 6.8, height: 0.75, fill: "light" },
+  { tag: "rect", x: 61.2, y: 11.0, width: 6.2, height: 0.65, fill: "light" },
+  // 2 号 (B) 舰首背负 152mm 三联主炮（朝前）
+  { tag: "path", d: "M49.2 10.2 L49.8 7.9 L54.2 7.9 L54.9 10.2 Z", fill: "light" },
+  { tag: "rect", x: 54.2, y: 8.2, width: 6.8, height: 0.75, fill: "light" },
+  { tag: "rect", x: 54.2, y: 9.1, width: 6.2, height: 0.65, fill: "light" },
+  // 3 号 (X) 舰尾背负 152mm 三联主炮（朝后）
+  { tag: "path", d: "M15.6 10.9 L16.2 8.6 L20.6 8.6 L21.3 10.9 Z", fill: "light" },
+  { tag: "rect", x: 9.4, y: 8.9, width: 6.8, height: 0.75, fill: "light" },
+  { tag: "rect", x: 10.0, y: 9.8, width: 6.2, height: 0.65, fill: "light" },
+  // 4 号 (Y) 舰尾 152mm 三联主炮（朝后）
+  { tag: "path", d: "M7.6 13.0 L8.2 10.7 L12.6 10.7 L13.3 13.0 Z", fill: "light" },
+  { tag: "rect", x: 1.4, y: 11.0, width: 6.8, height: 0.75, fill: "light" },
+  { tag: "rect", x: 2.0, y: 11.9, width: 6.2, height: 0.65, fill: "light" },
+];
+
 const DESTROYER_SHAPES: readonly ShipSideShape[] = [
   // 水线下修长船体与龙骨
   { tag: "path", d: "M2 15.8 L70 15.8 L65.5 19.5 L5 19.5 Z", fill: "dark" },
@@ -120,12 +167,14 @@ function escapeAttr(value: string): string {
 }
 
 export function getShipSideShapes(shipClass: ShipClassId): readonly ShipSideShape[] {
+  if (shipClass === "lightCruiser") return LIGHT_CRUISER_SHAPES;
   if (shipClass === "destroyer") return DESTROYER_SHAPES;
   if (shipClass === "frigate" || getShipClassSpec(shipClass).actionType === "frigate") return FRIGATE_SHAPES;
   return TORPEDO_BOAT_SHAPES;
 }
 
-function resolveStyleKey(shipClass: ShipClassId): "destroyer" | "frigate" | "torpedoBoat" {
+function resolveStyleKey(shipClass: ShipClassId): "lightCruiser" | "destroyer" | "frigate" | "torpedoBoat" {
+  if (shipClass === "lightCruiser") return "lightCruiser";
   if (shipClass === "destroyer") return "destroyer";
   if (shipClass === "frigate" || getShipClassSpec(shipClass).actionType === "frigate") return "frigate";
   return "torpedoBoat";

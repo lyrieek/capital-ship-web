@@ -433,9 +433,7 @@ function ShipPreview({ ship, onClose }: { ship: ShipEntry; onClose: () => void }
         </div>
         <div>
           <dt>{t("ships.torpedoSalvo")}</dt>
-          <dd>
-            {spec.torpedoSalvoMin}–{spec.torpedoSalvoMax}
-          </dd>
+          <dd>{spec.torpedoSalvoMax > 0 ? `${spec.torpedoSalvoMin}–${spec.torpedoSalvoMax}` : "—"}</dd>
         </div>
         <div>
           <dt>{t("ships.speed")}</dt>

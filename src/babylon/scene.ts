@@ -51,7 +51,7 @@ export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
     clearColor = [0.04, 0.17, 0.27, 1],
     width = 1600,
     height = 900,
-    positionZ = -100,
+    positionZ = -240,
     antialias = msaaEnabled,
     preserveDrawingBuffer = false,
     autoResize = true,

@@ -28,6 +28,8 @@ export interface FireParams {
   bend?: number;
   /** 炮口回调（每发一次，带炮口位置与发射角） */
   onMuzzle?: (point: Point, angle: number) => void;
+  /** 可选覆盖炮口坐标（多联装炮塔逐管发射时使用真实炮口位置） */
+  muzzleOverride?: Point;
   /** 世界边界：给定后目标点与散布落点都会被限制在画面内 */
   bounds?: WorldBounds;
   /** 随机源 */
@@ -173,7 +175,7 @@ export function fireWeaponShot(id: WeaponId, owner: ProjectileOwner, from: Point
   const scattered = shotIndex < spec.accurateCount ? target : scatterPoint(target, effectiveScatter, random, params.bounds);
   const aimPoint = clampToRange(from, scattered, range);
   const angle = Math.atan2(aimPoint.y - from.y, aimPoint.x - from.x);
-  const muzzle = muzzlePoint(from, angle, spec.muzzleOffset);
+  const muzzle = params.muzzleOverride ?? muzzlePoint(from, angle, spec.muzzleOffset);
   params.onMuzzle?.(muzzle, angle);
   return createProjectile(spec, owner, muzzle, aimPoint, bend, random, damage, range);
 }

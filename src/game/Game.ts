@@ -12,7 +12,6 @@ import { BattleRecord } from "./BattleRecord";
 // 武器的发射逻辑与弹药更新已抽离到 src/weapons
 import {
   clampToBounds,
-  fireWeapon,
   fireWeaponShot,
   getTurretSpec,
   getWeaponSpec,
@@ -200,13 +199,25 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
       const aim = predictAim(origin, target, spec.speed);
-      const projectiles = fireWeapon("shell", ship, origin, aim, {
-        damage: turret?.damage,
-        range: turret?.range,
-        bounds: { width: W, height: H, margin: 20 },
-        onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
-      });
-      for (const projectile of projectiles) this.projectiles.push(projectile);
+      const barrels = turret?.barrels ?? 1;
+      const aimAngle = Math.atan2(aim.y - origin.y, aim.x - origin.x);
+      const perpX = -Math.sin(aimAngle);
+      const perpY = Math.cos(aimAngle);
+      const barrelSpacing = barrels === 3 ? 3.8 : barrels === 2 ? 3.2 : 0;
+      const bounds = { width: W, height: H, margin: 20 };
+      for (let i = 0; i < barrels; i++) {
+        const lateral = (i - (barrels - 1) / 2) * barrelSpacing;
+        const barrelOrigin = { x: origin.x + perpX * lateral, y: origin.y + perpY * lateral };
+        const projectile = fireWeaponShot("shell", ship, barrelOrigin, aim, {
+          salvo: barrels,
+          shotIndex: i,
+          damage: turret?.damage,
+          range: turret?.range,
+          bounds,
+          onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
+        });
+        this.projectiles.push(projectile);
+      }
     },
 
     focusFireAt(ships: readonly Ship[], x: number, y: number): void {
@@ -236,19 +247,31 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
     fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
-      const projectiles = fireWeapon(
-        "shell",
-        ship,
-        origin,
-        { x, y },
-        {
-          damage: turret?.damage,
-          range: turret?.range,
-          bounds: { width: W, height: H, margin: 20 },
-          onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
-        },
-      );
-      for (const projectile of projectiles) this.projectiles.push(projectile);
+      const barrels = turret?.barrels ?? 1;
+      const aimAngle = Math.atan2(y - origin.y, x - origin.x);
+      const perpX = -Math.sin(aimAngle);
+      const perpY = Math.cos(aimAngle);
+      const barrelSpacing = barrels === 3 ? 3.8 : barrels === 2 ? 3.2 : 0;
+      const bounds = { width: W, height: H, margin: 20 };
+      for (let i = 0; i < barrels; i++) {
+        const lateral = (i - (barrels - 1) / 2) * barrelSpacing;
+        const barrelOrigin = { x: origin.x + perpX * lateral, y: origin.y + perpY * lateral };
+        const projectile = fireWeaponShot(
+          "shell",
+          ship,
+          barrelOrigin,
+          { x, y },
+          {
+            salvo: barrels,
+            shotIndex: i,
+            damage: turret?.damage,
+            range: turret?.range,
+            bounds,
+            onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
+          },
+        );
+        this.projectiles.push(projectile);
+      }
     },
 
     // 向世界坐标点发射一发鱼雷（不预测目标，直取给定点）；

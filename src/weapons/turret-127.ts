@@ -1,57 +1,23 @@
-// 精致的 127mm 单装/双联装海军炮塔 3D 模型构建（暂时仅用于武器调试页预览，尚未挂载到舰船）。
+// 精致的 127mm 单装/双联装海军炮塔 3D 模型构建（支持耳轴俯仰与多管独立后坐）。
 import { Color3, MeshBuilder, type Mesh, type Scene } from "@babylonjs/core";
+import {
+  makeBaseContactShadow,
+  makeHorizontalBarrelCyl,
+  scalePolygon,
+  TURRET_BARREL_COLOR,
+  TURRET_BARREL_DARK,
+  TURRET_BOOT_COLOR,
+  TURRET_BORE_COLOR,
+  TURRET_OPTIC_LENS_COLOR,
+  TURRET_STEEL_DARK,
+  TURRET_STEEL_LIGHT,
+  TURRET_STEEL_MID,
+  TURRET_TRIM_STEEL_COLOR,
+  type TurretBarrelRig,
+  type TurretMeshBuilders,
+} from "./turret-parts";
 
-export interface TurretMeshBuilders {
-  makeFlatBox: (
-    name: string,
-    scene: Scene,
-    width: number,
-    depthY: number,
-    heightZ: number,
-    x: number,
-    y: number,
-    zCenter: number,
-    color: Color3,
-  ) => Mesh;
-  makeFlatCylinder: (
-    name: string,
-    scene: Scene,
-    diameterTop: number,
-    diameterBottom: number,
-    height: number,
-    tessellation: number,
-    x: number,
-    y: number,
-    zCenter: number,
-    color: Color3,
-  ) => Mesh;
-  createPrismMesh: (
-    name: string,
-    scene: Scene,
-    polygonTop: readonly [number, number][],
-    polygonBottom: readonly [number, number][],
-    zTop: number,
-    zBottom: number,
-    topColor: Color3,
-    sideColor: Color3,
-  ) => Mesh;
-  paintVerticalShade: (mesh: Mesh, color: Color3, topTint?: number, bottomTint?: number) => void;
-  mergeTurretParts: (name: string, parts: Mesh[], scene: Scene) => Mesh;
-}
-
-const STEEL_DARK = Color3.FromHexString("#475059");
-const STEEL_MID = Color3.FromHexString("#6a737d");
-const STEEL_LIGHT = Color3.FromHexString("#8e98a2");
-const BARREL_COLOR = Color3.FromHexString("#77808a");
-const BARREL_DARK = Color3.FromHexString("#434b53");
-const BOOT_COLOR = Color3.FromHexString("#2f373f");
-const OPTIC_LENS_COLOR = Color3.FromHexString("#1b232b");
-const TRIM_STEEL_COLOR = Color3.FromHexString("#59636e");
-const BORE_COLOR = Color3.FromHexString("#14191f");
-
-function scalePolygon(points: readonly [number, number][], sx: number, sy: number): [number, number][] {
-  return points.map(([x, y]) => [x * sx, y * sy]);
-}
+export type { TurretBarrelRig, TurretMeshBuilders } from "./turret-parts";
 
 const BASE_OCTAGON: readonly [number, number][] = [
   [-1.04, -0.44],
@@ -121,7 +87,7 @@ function buildHullOpticsAndTrim(
       -radius * 0.26,
       isTwin ? radius * 0.28 * w : radius * 0.2,
       -h - radius * 0.085,
-      STEEL_DARK,
+      TURRET_STEEL_DARK,
     ),
     b.makeFlatCylinder(
       `${name}_cupolaCap`,
@@ -136,8 +102,8 @@ function buildHullOpticsAndTrim(
       bevelColor,
     ),
     // 前缘潜望镜观察窗及镜头
-    b.makeFlatBox(`${name}_periL`, scene, radius * 0.18, radius * 0.14, radius * 0.09, radius * 0.16, periY, -h - radius * 0.065, STEEL_DARK),
-    b.makeFlatBox(`${name}_periR`, scene, radius * 0.18, radius * 0.14, radius * 0.09, radius * 0.16, -periY, -h - radius * 0.065, STEEL_DARK),
+    b.makeFlatBox(`${name}_periL`, scene, radius * 0.18, radius * 0.14, radius * 0.09, radius * 0.16, periY, -h - radius * 0.065, TURRET_STEEL_DARK),
+    b.makeFlatBox(`${name}_periR`, scene, radius * 0.18, radius * 0.14, radius * 0.09, radius * 0.16, -periY, -h - radius * 0.065, TURRET_STEEL_DARK),
     b.makeFlatBox(
       `${name}_periLensL`,
       scene,
@@ -147,7 +113,7 @@ function buildHullOpticsAndTrim(
       radius * 0.25,
       periY,
       -h - radius * 0.065,
-      OPTIC_LENS_COLOR,
+      TURRET_OPTIC_LENS_COLOR,
     ),
     b.makeFlatBox(
       `${name}_periLensR`,
@@ -158,11 +124,31 @@ function buildHullOpticsAndTrim(
       radius * 0.25,
       -periY,
       -h - radius * 0.065,
-      OPTIC_LENS_COLOR,
+      TURRET_OPTIC_LENS_COLOR,
     ),
     // 两侧测距仪护罩（耳包）与镜筒
-    b.makeFlatBox(`${name}_rfHousingL`, scene, radius * 0.36, radius * 0.24, h * 0.36, -radius * 0.04, radius * 0.8 * w, -h * 0.56, STEEL_DARK),
-    b.makeFlatBox(`${name}_rfHousingR`, scene, radius * 0.36, radius * 0.24, h * 0.36, -radius * 0.04, -radius * 0.8 * w, -h * 0.56, STEEL_DARK),
+    b.makeFlatBox(
+      `${name}_rfHousingL`,
+      scene,
+      radius * 0.36,
+      radius * 0.24,
+      h * 0.36,
+      -radius * 0.04,
+      radius * 0.8 * w,
+      -h * 0.56,
+      TURRET_STEEL_DARK,
+    ),
+    b.makeFlatBox(
+      `${name}_rfHousingR`,
+      scene,
+      radius * 0.36,
+      radius * 0.24,
+      h * 0.36,
+      -radius * 0.04,
+      -radius * 0.8 * w,
+      -h * 0.56,
+      TURRET_STEEL_DARK,
+    ),
     // 两侧扶手 / 边条
     b.makeFlatBox(
       `${name}_railL`,
@@ -173,7 +159,7 @@ function buildHullOpticsAndTrim(
       -radius * 0.22,
       radius * 0.62 * w,
       -h - radius * 0.02,
-      TRIM_STEEL_COLOR,
+      TURRET_TRIM_STEEL_COLOR,
     ),
     b.makeFlatBox(
       `${name}_railR`,
@@ -184,7 +170,7 @@ function buildHullOpticsAndTrim(
       -radius * 0.22,
       -radius * 0.62 * w,
       -h - radius * 0.02,
-      TRIM_STEEL_COLOR,
+      TURRET_TRIM_STEEL_COLOR,
     ),
     rfTube,
   ];
@@ -193,11 +179,101 @@ function buildHullOpticsAndTrim(
     const cap = MeshBuilder.CreateCylinder(`${name}_rfCap_${side}`, { diameter: radius * 0.2, height: radius * 0.07, tessellation: 12 }, scene);
     cap.position.set(-radius * 0.04, side * (rfSpanY / 2 + radius * 0.025), -h * 0.56);
     cap.convertToFlatShadedMesh();
-    b.paintVerticalShade(cap, OPTIC_LENS_COLOR);
+    b.paintVerticalShade(cap, TURRET_OPTIC_LENS_COLOR);
     parts.push(cap);
   }
 
   return parts;
+}
+
+function build127VariantDetails(
+  name: string,
+  scene: Scene,
+  radius: number,
+  w: number,
+  h: number,
+  isTwin: boolean,
+  bevelColor: Color3,
+  b: TurretMeshBuilders,
+): Mesh[] {
+  if (isTwin) {
+    return [
+      b.makeFlatCylinder(
+        `${name}_cupola2`,
+        scene,
+        radius * 0.26,
+        radius * 0.3,
+        radius * 0.09,
+        12,
+        -radius * 0.26,
+        -radius * 0.28 * w,
+        -h - radius * 0.075,
+        TURRET_STEEL_DARK,
+      ),
+      b.makeFlatCylinder(
+        `${name}_cupola2Cap`,
+        scene,
+        radius * 0.2,
+        radius * 0.22,
+        radius * 0.04,
+        12,
+        -radius * 0.26,
+        -radius * 0.28 * w,
+        -h - radius * 0.13,
+        bevelColor,
+      ),
+      b.makeFlatBox(`${name}_portDivider`, scene, radius * 0.26, radius * 0.12, h * 0.58, radius * 0.78, 0, -h * 0.48, bevelColor),
+      b.makeFlatCylinder(
+        `${name}_antBase`,
+        scene,
+        radius * 0.08,
+        radius * 0.12,
+        radius * 0.18,
+        8,
+        -radius * 0.74,
+        radius * 0.36 * w,
+        -h - radius * 0.09,
+        TURRET_STEEL_DARK,
+      ),
+      b.makeFlatCylinder(
+        `${name}_antStub`,
+        scene,
+        radius * 0.026,
+        radius * 0.04,
+        radius * 0.5,
+        8,
+        -radius * 0.74,
+        radius * 0.36 * w,
+        -h - radius * 0.42,
+        TURRET_TRIM_STEEL_COLOR,
+      ),
+    ];
+  }
+  return [
+    b.makeFlatCylinder(
+      `${name}_vent`,
+      scene,
+      radius * 0.16,
+      radius * 0.18,
+      radius * 0.08,
+      10,
+      -radius * 0.62,
+      -radius * 0.18,
+      -h - radius * 0.06,
+      TURRET_STEEL_DARK,
+    ),
+    b.makeFlatBox(
+      `${name}_sightVane`,
+      scene,
+      radius * 0.22,
+      radius * 0.08,
+      radius * 0.12,
+      radius * 0.26,
+      0,
+      -h - radius * 0.08,
+      TURRET_TRIM_STEEL_COLOR,
+    ),
+  ];
 }
 
 /** 构建精致的 127mm 系列 3D 炮塔炮室（局部原点位于炮座底面中心，朝向 +X） */
@@ -215,11 +291,10 @@ export function create127TurretHouseMesh(
   const tint = (weight: number) => Math.min(1, weight * tintScale);
   const teamLight = Color3.FromHexString(lightHex);
   const teamDark = Color3.FromHexString(darkHex);
-  // 二战军舰灰基调，仅保留淡化的偏移阵营色与半透明感嵌边条纹
-  const roofColor = Color3.Lerp(STEEL_LIGHT, teamLight, tint(0.07));
-  const sideColor = Color3.Lerp(STEEL_MID, teamDark, tint(0.06));
-  const bevelColor = Color3.Lerp(TRIM_STEEL_COLOR, teamLight, tint(0.08));
-  const seamStripe = Color3.Lerp(STEEL_LIGHT, teamLight, tint(0.34));
+  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.07));
+  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, tint(0.06));
+  const bevelColor = Color3.Lerp(TURRET_TRIM_STEEL_COLOR, teamLight, tint(0.08));
+  const seamStripe = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.34));
 
   const w = isTwin ? 1.24 : 0.92;
   const h = radius * (isTwin ? 0.62 : 0.56);
@@ -231,7 +306,8 @@ export function create127TurretHouseMesh(
   const roofPoly = scalePolygon(ROOF_OCTAGON, radius, radius * w);
 
   const parts: Mesh[] = [
-    // 16 边底部旋转座圈
+    // 底部接触阴影环（AO）+ 16 边底部旋转座圈
+    makeBaseContactShadow(`${name}_aoShadow`, scene, radius * 1.94 * collarScale, -radius * 0.04, b, 16),
     b.makeFlatCylinder(
       `${name}_baseCollar`,
       scene,
@@ -242,7 +318,7 @@ export function create127TurretHouseMesh(
       -radius * 0.04,
       0,
       -collarH / 2,
-      STEEL_DARK,
+      TURRET_STEEL_DARK,
     ),
     // 两段式斜面装甲壳体
     b.createPrismMesh(`${name}_hullLower`, scene, midPoly, bottomPoly, -h * 0.74, -collarH, sideColor, sideColor),
@@ -272,8 +348,18 @@ export function create127TurretHouseMesh(
       seamStripe,
     ),
     // 前装甲防盾与尾部散热百叶箱
-    b.makeFlatBox(`${name}_mantletFrame`, scene, radius * 0.22, radius * (isTwin ? 0.96 : 0.5), h * 0.54, radius * 0.74, 0, -h * 0.48, STEEL_DARK),
-    b.makeFlatBox(`${name}_bustleBox`, scene, radius * 0.22, radius * 0.68 * w, h * 0.42, -radius * 0.98, 0, -h * 0.54, STEEL_DARK),
+    b.makeFlatBox(
+      `${name}_mantletFrame`,
+      scene,
+      radius * 0.22,
+      radius * (isTwin ? 0.96 : 0.5),
+      h * 0.54,
+      radius * 0.74,
+      0,
+      -h * 0.48,
+      TURRET_STEEL_DARK,
+    ),
+    b.makeFlatBox(`${name}_bustleBox`, scene, radius * 0.22, radius * 0.68 * w, h * 0.42, -radius * 0.98, 0, -h * 0.54, TURRET_STEEL_DARK),
     b.makeFlatBox(
       `${name}_bustleLouverL`,
       scene,
@@ -283,7 +369,7 @@ export function create127TurretHouseMesh(
       -radius * 1.1,
       radius * 0.18 * w,
       -h * 0.54,
-      TRIM_STEEL_COLOR,
+      TURRET_TRIM_STEEL_COLOR,
     ),
     b.makeFlatBox(
       `${name}_bustleLouverR`,
@@ -294,163 +380,150 @@ export function create127TurretHouseMesh(
       -radius * 1.1,
       -radius * 0.18 * w,
       -h * 0.54,
-      TRIM_STEEL_COLOR,
+      TURRET_TRIM_STEEL_COLOR,
     ),
     ...buildHullOpticsAndTrim(name, scene, radius, w, h, isTwin, bevelColor, b),
+    ...build127VariantDetails(name, scene, radius, w, h, isTwin, bevelColor, b),
   ];
-
-  if (isTwin) {
-    parts.push(
-      b.makeFlatCylinder(
-        `${name}_cupola2`,
-        scene,
-        radius * 0.26,
-        radius * 0.3,
-        radius * 0.09,
-        12,
-        -radius * 0.26,
-        -radius * 0.28 * w,
-        -h - radius * 0.075,
-        STEEL_DARK,
-      ),
-      b.makeFlatCylinder(
-        `${name}_cupola2Cap`,
-        scene,
-        radius * 0.2,
-        radius * 0.22,
-        radius * 0.04,
-        12,
-        -radius * 0.26,
-        -radius * 0.28 * w,
-        -h - radius * 0.13,
-        bevelColor,
-      ),
-      b.makeFlatBox(`${name}_portDivider`, scene, radius * 0.26, radius * 0.12, h * 0.58, radius * 0.78, 0, -h * 0.48, bevelColor),
-      b.makeFlatCylinder(
-        `${name}_antBase`,
-        scene,
-        radius * 0.08,
-        radius * 0.12,
-        radius * 0.18,
-        8,
-        -radius * 0.74,
-        radius * 0.36 * w,
-        -h - radius * 0.09,
-        STEEL_DARK,
-      ),
-      b.makeFlatCylinder(
-        `${name}_antStub`,
-        scene,
-        radius * 0.026,
-        radius * 0.04,
-        radius * 0.5,
-        8,
-        -radius * 0.74,
-        radius * 0.36 * w,
-        -h - radius * 0.42,
-        TRIM_STEEL_COLOR,
-      ),
-    );
-  } else {
-    parts.push(
-      b.makeFlatCylinder(
-        `${name}_vent`,
-        scene,
-        radius * 0.16,
-        radius * 0.18,
-        radius * 0.08,
-        10,
-        -radius * 0.62,
-        -radius * 0.18,
-        -h - radius * 0.06,
-        STEEL_DARK,
-      ),
-      b.makeFlatBox(`${name}_sightVane`, scene, radius * 0.22, radius * 0.08, radius * 0.12, radius * 0.26, 0, -h - radius * 0.08, TRIM_STEEL_COLOR),
-    );
-  }
 
   return b.mergeTurretParts(name, parts, scene);
 }
 
-/** 构建精致的 127mm 系列 3D 炮管网格（12 边圆筒、帆布防爆靴、后坐滑轨、抽烟器、膛口与炮膛） */
-export function create127TurretBarrelMesh(
+/** 构建精致的 127mm 系列 3D 炮管耳轴组装（单装 1 根 / 双联 2 根独立可后坐炮管） */
+export function create127TurretBarrelRig(
   name: string,
   scene: Scene,
   radius: number,
   barrelLen: number,
   isTwin: boolean,
   b: TurretMeshBuilders,
-): Mesh {
-  const parts: Mesh[] = [];
-  const elevationRad = 0.095;
-  const startX = radius * 0.6;
-  const zBase = -radius * 0.33;
+): TurretBarrelRig {
+  const trunnionX = radius * 0.62;
+  const trunnionZ = -radius * 0.32;
 
-  const makeHorizontalCyl = (
-    partName: string,
-    diameterTop: number,
-    diameterBottom: number,
-    length: number,
-    xCenter: number,
-    y: number,
-    z: number,
-    color: Color3,
-  ) => {
-    const cyl = MeshBuilder.CreateCylinder(partName, { diameterTop, diameterBottom, height: length, tessellation: 12 }, scene);
-    cyl.rotation.z = -Math.PI / 2;
-    cyl.position.set(xCenter, y, z);
-    cyl.bakeCurrentTransformIntoVertices();
-    cyl.convertToFlatShadedMesh();
-    b.paintVerticalShade(cyl, color);
-    return cyl;
-  };
-
-  const addRefinedBarrel = (suffix: string, yOffset: number, len: number, r: number) => {
-    const bootLen = len * 0.12;
+  const buildOneBarrel = (suffix: string, yOffset: number, len: number, r: number): { mesh: Mesh; tipX: number } => {
+    const bootLen = len * 0.14;
     const cradleLen = len * 0.28;
-    const cradleX = startX + bootLen * 0.65;
+    const cradleX = bootLen * 0.65;
     const midStart = cradleX + cradleLen * 0.88;
     const midLen = len * 0.36;
     const chaseStart = midStart + midLen - len * 0.02;
-    const chaseLen = Math.max(len * 0.26, startX + len - chaseStart);
+    const chaseLen = Math.max(len * 0.26, len - chaseStart);
     const evacLen = len * 0.11;
     const muzzleLen = len * 0.085;
     const tipX = chaseStart + chaseLen;
 
-    parts.push(
-      makeHorizontalCyl(`${name}_boot_${suffix}`, r * 2.95, r * 3.35, bootLen, startX + bootLen * 0.42, yOffset, zBase, BOOT_COLOR),
-      makeHorizontalCyl(`${name}_cradle_${suffix}`, r * 2.48, r * 2.72, cradleLen, cradleX + cradleLen / 2, yOffset, zBase, BARREL_DARK),
-      makeHorizontalCyl(
-        `${name}_recup_${suffix}`,
-        r * 0.78,
-        r * 0.88,
-        cradleLen * 0.82,
-        cradleX + cradleLen * 0.46,
-        yOffset,
-        zBase - r * 1.42,
-        TRIM_STEEL_COLOR,
-      ),
-      makeHorizontalCyl(`${name}_mid_${suffix}`, r * 1.98, r * 2.26, midLen, midStart + midLen / 2, yOffset, zBase, BARREL_COLOR),
-      makeHorizontalCyl(`${name}_chase_${suffix}`, r * 1.66, r * 1.92, chaseLen, chaseStart + chaseLen / 2, yOffset, zBase, BARREL_COLOR),
-      makeHorizontalCyl(`${name}_evac_${suffix}`, r * 2.22, r * 2.26, evacLen, midStart + midLen * 0.78, yOffset, zBase, TRIM_STEEL_COLOR),
-      makeHorizontalCyl(`${name}_muzzle_${suffix}`, r * 2.18, r * 2.08, muzzleLen, tipX - muzzleLen / 2, yOffset, zBase, BARREL_DARK),
-      makeHorizontalCyl(`${name}_bore_${suffix}`, r * 1.15, r * 1.15, len * 0.02, tipX + len * 0.005, yOffset, zBase, BORE_COLOR),
-    );
+    const parts: Mesh[] = [
+      // 向耳轴后方略微延伸的防爆根部，保证大仰角抬起时不露出炮盾空洞
+      makeHorizontalBarrelCyl(`${name}_bootTail_${suffix}`, scene, b, {
+        diameterTop: r * 3.3,
+        diameterBottom: r * 3.1,
+        length: bootLen * 0.55,
+        xCenter: -bootLen * 0.16,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BOOT_COLOR,
+      }),
+      makeHorizontalBarrelCyl(`${name}_boot_${suffix}`, scene, b, {
+        diameterTop: r * 2.95,
+        diameterBottom: r * 3.35,
+        length: bootLen,
+        xCenter: bootLen * 0.42,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BOOT_COLOR,
+      }),
+      makeHorizontalBarrelCyl(`${name}_cradle_${suffix}`, scene, b, {
+        diameterTop: r * 2.48,
+        diameterBottom: r * 2.72,
+        length: cradleLen,
+        xCenter: cradleX + cradleLen / 2,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_DARK,
+      }),
+      makeHorizontalBarrelCyl(`${name}_recup_${suffix}`, scene, b, {
+        diameterTop: r * 0.78,
+        diameterBottom: r * 0.88,
+        length: cradleLen * 0.82,
+        xCenter: cradleX + cradleLen * 0.46,
+        y: yOffset,
+        z: -r * 1.42,
+        color: TURRET_TRIM_STEEL_COLOR,
+      }),
+      makeHorizontalBarrelCyl(`${name}_mid_${suffix}`, scene, b, {
+        diameterTop: r * 1.98,
+        diameterBottom: r * 2.26,
+        length: midLen,
+        xCenter: midStart + midLen / 2,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_COLOR,
+      }),
+      makeHorizontalBarrelCyl(`${name}_chase_${suffix}`, scene, b, {
+        diameterTop: r * 1.66,
+        diameterBottom: r * 1.92,
+        length: chaseLen,
+        xCenter: chaseStart + chaseLen / 2,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_COLOR,
+        muzzleSmoke: 0.24,
+      }),
+      makeHorizontalBarrelCyl(`${name}_evac_${suffix}`, scene, b, {
+        diameterTop: r * 2.22,
+        diameterBottom: r * 2.26,
+        length: evacLen,
+        xCenter: midStart + midLen * 0.78,
+        y: yOffset,
+        z: 0,
+        color: TURRET_TRIM_STEEL_COLOR,
+      }),
+      makeHorizontalBarrelCyl(`${name}_muzzle_${suffix}`, scene, b, {
+        diameterTop: r * 2.18,
+        diameterBottom: r * 2.08,
+        length: muzzleLen,
+        xCenter: tipX - muzzleLen / 2,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_DARK,
+        muzzleSmoke: 0.2,
+      }),
+      makeHorizontalBarrelCyl(`${name}_bore_${suffix}`, scene, b, {
+        diameterTop: r * 1.15,
+        diameterBottom: r * 1.15,
+        length: len * 0.02,
+        xCenter: tipX + len * 0.005,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BORE_COLOR,
+      }),
+    ];
+
+    return { mesh: b.mergeTurretParts(`${name}_${suffix}`, parts, scene), tipX };
   };
 
   if (isTwin) {
     const gap = radius * 0.32;
     const len = barrelLen * 1.04;
     const r = radius * 0.132;
-    addRefinedBarrel("l", gap, len, r);
-    addRefinedBarrel("r", -gap, len, r);
-    parts.push(b.makeFlatBox(`${name}_yoke`, scene, radius * 0.16, gap * 2 + r, r * 1.1, startX + len * 0.12, 0, zBase - r * 1.1, STEEL_DARK));
-  } else {
-    addRefinedBarrel("c", 0, barrelLen * 1.08, radius * 0.145);
+    const left = buildOneBarrel("l", gap, len, r);
+    const right = buildOneBarrel("r", -gap, len, r);
+    return {
+      trunnionX,
+      trunnionZ,
+      barrels: [left.mesh, right.mesh],
+      barrelYOffsets: [gap, -gap],
+      muzzleLength: left.tipX,
+    };
   }
 
-  const merged = b.mergeTurretParts(name, parts, scene);
-  merged.rotation.y = elevationRad;
-  merged.bakeCurrentTransformIntoVertices();
-  return merged;
+  const center = buildOneBarrel("c", 0, barrelLen * 1.08, radius * 0.145);
+  return {
+    trunnionX,
+    trunnionZ,
+    barrels: [center.mesh],
+    barrelYOffsets: [0],
+    muzzleLength: center.tipX,
+  };
 }

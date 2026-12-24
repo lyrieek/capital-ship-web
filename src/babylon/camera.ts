@@ -216,16 +216,16 @@ export function resetCameraEffect(): void {
 }
 
 export function createOrthoCamera(scene: Scene, options: OrthoCameraOptions): FreeCamera {
-  const camera = new FreeCamera("camera", new Vector3(0, 0, options.positionZ ?? -100), scene);
+  const posZ = options.positionZ ?? -240;
+  const camera = new FreeCamera("camera", new Vector3(0, 0, posZ), scene);
   camera.setTarget(Vector3.Zero());
   camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
   baseWidth = options.width;
   baseHeight = options.height;
   applyZoomToCamera(camera);
-  // 正交俯视只用到相机到场景的一小段深度：收紧 near/far 能显著提高深度精度。
-  // 相机在 positionZ（默认 -100），场景对象大概在 z = [-34, 0]，所以 [1, 200] 足够。
+  // 相机位于 -240，确保高抛物线主炮弹道（最高约 z = -116）远离近裁剪面不被裁切，同时保持良好深度精度。
   camera.minZ = options.minZ ?? 1;
-  camera.maxZ = options.maxZ ?? 200;
+  camera.maxZ = options.maxZ ?? Math.abs(posZ) + 120;
   scene.activeCamera = camera;
   return camera;
 }
@@ -467,9 +467,9 @@ export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, 
       camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
       applyZoomToCamera(camera);
     }
-    camera.position.set(sceneX, sceneY, -100);
+    camera.position.set(sceneX, sceneY, -240);
     camera.minZ = 1;
-    camera.maxZ = 200;
+    camera.maxZ = 360;
     camera.setTarget(new Vector3(sceneX, sceneY, 0));
     return;
   }

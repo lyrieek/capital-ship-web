@@ -497,7 +497,7 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
           `${s.name} (${teamLabel} · ${resolveClassLabel(s.shipClass, t)})`,
           `${t("shipHud.panel.hp")}: ${Math.round(s.hp)}/${s.maxHp}    ${t("shipHud.panel.speed")}: ${Math.round(s.speed)}`,
           `${t("ships.size")}: ${spec.len}×${spec.wid}    ${t("ships.guns")}: ${spec.turrets.length}`,
-          `${t("ships.torpedoSalvo")}: ${spec.torpedoSalvoMin}~${spec.torpedoSalvoMax}`,
+          `${t("ships.torpedoSalvo")}: ${spec.torpedoSalvoMax > 0 ? `${spec.torpedoSalvoMin}~${spec.torpedoSalvoMax}` : "—"}`,
         );
       } else if (state.classFilter === "all") {
         lines.push(t("ship.classHint"));
@@ -507,7 +507,7 @@ export function createShipGui(scene: Scene, initialState: ShipGuiState, callback
           `${resolveClassLabel(spec.id, t)} (${spec.id})`,
           `${t("ships.size")}: ${spec.len}×${spec.wid}    ${t("ships.hp")}: ${spec.maxHp}`,
           `${t("ships.guns")}: ${spec.turrets.length}    ${t("ships.speed")}: ${Math.round(P.moveSpeed * spec.cruiseFactor)}`,
-          `${t("ships.torpedoSalvo")}: ${spec.torpedoSalvoMin}~${spec.torpedoSalvoMax}`,
+          `${t("ships.torpedoSalvo")}: ${spec.torpedoSalvoMax > 0 ? `${spec.torpedoSalvoMin}~${spec.torpedoSalvoMax}` : "—"}`,
         );
       }
 

@@ -103,7 +103,7 @@ function startTorpedoVolley(
 
 /** 手动指令：在冷却就绪且航线安全时向目标点发射一轮鱼雷 */
 export function fireManualTorpedo(host: TorpedoHost, x: number, y: number, salvo?: number, skipFriendlyCheck = false): boolean {
-  if (!host.alive || host.torpCD > 0) return false;
+  if (!host.alive || host.torpedoSalvoMax <= 0 || host.torpCD > 0) return false;
   const actualSalvo = salvo ?? rollTorpedoSalvo(host);
   const game = getGameInstance();
   if (!game || actualSalvo <= 0) return false;
@@ -118,6 +118,7 @@ export function fireManualTorpedo(host: TorpedoHost, x: number, y: number, salvo
 
 /** 自动鱼雷评估：与主炮对准解耦，满足射程、冷却与安全航线即齐射 */
 export function tryAutoTorpedo(host: TorpedoHost, target: CombatTarget): void {
+  if (host.torpedoSalvoMax <= 0) return;
   const canTorpedoTarget = "shipClass" in target || target.hp > target.maxHp * 0.7;
   if (
     !canTorpedoTarget ||

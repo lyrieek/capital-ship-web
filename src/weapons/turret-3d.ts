@@ -1,13 +1,31 @@
 // 独立可复用的 3D 炮塔集合模块：主游戏舰船（ship/render-visual.ts）与武器调试页（TestWeapons.tsx）共用同一套 3D 炮塔组装。
 import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, TransformNode, VertexBuffer, VertexData } from "@babylonjs/core";
 import type { TurretVariant } from "./launcher";
-import { create127TurretBarrelMesh, create127TurretHouseMesh, type TurretMeshBuilders } from "./turret-127";
+import { create127TurretBarrelRig, create127TurretHouseMesh } from "./turret-127";
+import { create152TripleTurretBarrelRig, create152TripleTurretHouseMesh } from "./turret-152";
+import {
+  makeBaseContactShadow,
+  makeHorizontalBarrelCyl,
+  TURRET_BARREL_COLOR,
+  TURRET_BARREL_DARK,
+  TURRET_STEEL_DARK,
+  TURRET_STEEL_LIGHT,
+  TURRET_STEEL_MID,
+  type TurretBarrelRig,
+  type TurretMeshBuilders,
+} from "./turret-parts";
 
 /** 公共火炮类型定义 */
 export interface TurretSpec {
   id: TurretVariant;
   label: string;
   scale: number;
+  /** 炮管数量（单装 1 / 双联 2 / 三联 3） */
+  barrels: 1 | 2 | 3;
+  /** 最小仰角（度） */
+  minElevationDeg: number;
+  /** 最大仰角（度） */
+  maxElevationDeg: number;
   /** 单发伤害值 */
   damage: number;
   /** 最大射程（像素），超出射程不发射；弹药最多也只飞到这么远 */
@@ -20,23 +38,86 @@ export interface TurretSpec {
 
 /** 公共火炮类型集合（主游戏与武器调试页共用，新增火炮类型时只需在此登记） */
 export const TURRET_SPECS: readonly TurretSpec[] = [
-  { id: "heavy", label: "102mm炮", scale: 1, damage: 8, range: 950, cooldownMin: 1.3, cooldownMax: 1.9 },
-  { id: "twin", label: "114mm双联炮", scale: 1, damage: 10, range: 1100, cooldownMin: 1.6, cooldownMax: 2.4 },
-  { id: "light", label: "76mm炮", scale: 0.85, damage: 6, range: 800, cooldownMin: 1.0, cooldownMax: 1.5 },
-  { id: "single127", label: "127mm单装炮", scale: 1, damage: 14, range: 1200, cooldownMin: 1.8, cooldownMax: 2.5 },
-  { id: "twin127", label: "127mm双联炮", scale: 1.06, damage: 18, range: 1280, cooldownMin: 2.1, cooldownMax: 2.9 },
+  {
+    id: "heavy",
+    label: "102mm炮",
+    scale: 1,
+    barrels: 1,
+    minElevationDeg: 4,
+    maxElevationDeg: 38,
+    damage: 8,
+    range: 950,
+    cooldownMin: 1.3,
+    cooldownMax: 1.9,
+  },
+  {
+    id: "twin",
+    label: "114mm双联炮",
+    scale: 1,
+    barrels: 2,
+    minElevationDeg: 4,
+    maxElevationDeg: 40,
+    damage: 7,
+    range: 1100,
+    cooldownMin: 1.7,
+    cooldownMax: 2.5,
+  },
+  {
+    id: "light",
+    label: "76mm炮",
+    scale: 0.85,
+    barrels: 1,
+    minElevationDeg: 4,
+    maxElevationDeg: 45,
+    damage: 6,
+    range: 800,
+    cooldownMin: 1.0,
+    cooldownMax: 1.5,
+  },
+  {
+    id: "single127",
+    label: "127mm单装炮",
+    scale: 1,
+    barrels: 1,
+    minElevationDeg: 4,
+    maxElevationDeg: 45,
+    damage: 14,
+    range: 1200,
+    cooldownMin: 1.8,
+    cooldownMax: 2.5,
+  },
+  {
+    id: "twin127",
+    label: "127mm双联炮",
+    scale: 1.06,
+    barrels: 2,
+    minElevationDeg: 4,
+    maxElevationDeg: 45,
+    damage: 11,
+    range: 1280,
+    cooldownMin: 2.1,
+    cooldownMax: 2.9,
+  },
+  {
+    id: "triple152",
+    label: "152mm三联炮",
+    scale: 1.08,
+    barrels: 3,
+    minElevationDeg: 4,
+    maxElevationDeg: 42,
+    damage: 12,
+    range: 1450,
+    cooldownMin: 3.0,
+    cooldownMax: 3.8,
+  },
 ];
 
 export function getTurretSpec(id: TurretVariant): TurretSpec {
   return TURRET_SPECS.find((item) => item.id === id) ?? TURRET_SPECS[0];
 }
 
-const TURRET_STEEL_DARK = Color3.FromHexString("#475059");
-const TURRET_STEEL_MID = Color3.FromHexString("#6a737d");
-const TURRET_STEEL_LIGHT = Color3.FromHexString("#8e98a2");
-const BARREL_COLOR = Color3.FromHexString("#77808a");
-const BARREL_DARK = Color3.FromHexString("#434b53");
 const BARBETTE_COLOR = Color3.FromHexString("#38414a");
+const DEFAULT_ELEVATION_RAD = 0.09;
 
 /** 创建受光顶点色标准材质（炮塔与舰船共用同一套光照参数） */
 export function createLitVertexMaterial(name: string, scene: Scene): StandardMaterial {
@@ -226,6 +307,9 @@ export function createTurretHouseMesh(
   if (variant === "single127" || variant === "twin127") {
     return create127TurretHouseMesh(name, scene, radius, lightHex, darkHex, variant === "twin127", SHARED_BUILDERS, teamTintScale);
   }
+  if (variant === "triple152") {
+    return create152TripleTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
+  }
 
   const tintScale = Math.max(0, teamTintScale);
   const tint = (weight: number) => Math.min(1, weight * tintScale);
@@ -240,6 +324,7 @@ export function createTurretHouseMesh(
     const baseH = radius * 0.16;
     const shieldH = radius * 0.44;
     const lightParts: Mesh[] = [
+      makeBaseContactShadow(`${name}_aoShadow`, scene, radius * 1.78, 0, SHARED_BUILDERS, 12),
       makeFlatCylinder(`${name}_base`, scene, radius * 1.65, radius * 1.75, baseH, 10, 0, 0, -baseH / 2, TURRET_STEEL_DARK),
       makeFlatBox(`${name}_frontShield`, scene, radius * 0.24, radius * 1.18, shieldH, radius * 0.44, 0, -baseH - shieldH / 2, roofColor),
       makeFlatBox(
@@ -290,7 +375,19 @@ export function createTurretHouseMesh(
   ];
 
   const heavyParts: Mesh[] = [
+    makeBaseContactShadow(`${name}_aoShadow`, scene, radius * 1.84 * Math.min(w, 1.05), 0, SHARED_BUILDERS, 14),
     createPrismMesh(`${name}_house`, scene, topPoly, bottomPoly, -h, 0, roofColor, sideColor),
+    makeFlatBox(
+      `${name}_mantlet`,
+      scene,
+      radius * 0.22,
+      radius * (variant === "twin" ? 0.92 : 0.48),
+      h * 0.52,
+      radius * 0.72,
+      0,
+      -h * 0.48,
+      TURRET_STEEL_DARK,
+    ),
     makeFlatBox(`${name}_earL`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
     makeFlatBox(`${name}_earR`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, -radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
     makeFlatBox(`${name}_stripe`, scene, radius * 0.32, radius * 0.74 * w, radius * 0.08, -radius * 0.52, 0, -h - radius * 0.04, seamStripe),
@@ -299,66 +396,95 @@ export function createTurretHouseMesh(
   return mergeTurretParts(name, heavyParts, scene);
 }
 
-/** 构建 3D 炮管网格（沿 +X 伸出，带轻微仰角与后坐基座） */
-export function createTurretBarrelMesh(name: string, scene: Scene, radius: number, barrelLen: number, variant: TurretVariant): Mesh {
+/** 构建 3D 炮管耳轴组装（所有炮管局部原点位于耳轴，沿 +X 伸出，支持动态俯仰与独立后坐） */
+export function createTurretBarrelRig(name: string, scene: Scene, radius: number, barrelLen: number, variant: TurretVariant): TurretBarrelRig {
   if (variant === "single127" || variant === "twin127") {
-    return create127TurretBarrelMesh(name, scene, radius, barrelLen, variant === "twin127", SHARED_BUILDERS);
+    return create127TurretBarrelRig(name, scene, radius, barrelLen, variant === "twin127", SHARED_BUILDERS);
+  }
+  if (variant === "triple152") {
+    return create152TripleTurretBarrelRig(name, scene, radius, barrelLen, SHARED_BUILDERS);
   }
 
-  const parts: Mesh[] = [];
-  const elevationRad = variant === "light" ? 0.1 : 0.085;
+  const trunnionX = variant === "light" ? radius * 0.22 : radius * 0.58;
+  const trunnionZ = -radius * (variant === "light" ? 0.32 : 0.28);
 
-  const addSingleBarrel = (suffix: string, yOffset: number, len: number, r: number) => {
-    const startX = variant === "light" ? radius * 0.18 : radius * 0.55;
-    const zBase = -radius * (variant === "light" ? 0.32 : 0.28);
-
-    const tube = MeshBuilder.CreateCylinder(
-      `${name}_tube_${suffix}`,
-      { diameterTop: r * 1.75, diameterBottom: r * 2.1, height: len, tessellation: 8 },
-      scene,
+  const buildOneBarrel = (suffix: string, yOffset: number, len: number, r: number): { mesh: Mesh; tipX: number } => {
+    const parts: Mesh[] = [];
+    const sleeveLen = len * 0.26;
+    parts.push(
+      makeHorizontalBarrelCyl(`${name}_sleeve_${suffix}`, scene, SHARED_BUILDERS, {
+        diameterTop: r * 2.5,
+        diameterBottom: r * 2.7,
+        length: sleeveLen,
+        xCenter: sleeveLen * 0.36,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_DARK,
+        tessellation: 8,
+      }),
+      makeHorizontalBarrelCyl(`${name}_tube_${suffix}`, scene, SHARED_BUILDERS, {
+        diameterTop: r * 1.75,
+        diameterBottom: r * 2.1,
+        length: len,
+        xCenter: len / 2,
+        y: yOffset,
+        z: 0,
+        color: TURRET_BARREL_COLOR,
+        tessellation: 8,
+        muzzleSmoke: 0.22,
+      }),
     );
-    tube.rotation.z = -Math.PI / 2;
-    tube.position.set(startX + len / 2, yOffset, zBase);
-    tube.bakeCurrentTransformIntoVertices();
-    tube.convertToFlatShadedMesh();
-    paintVerticalShade(tube, BARREL_COLOR);
-    parts.push(tube);
-
-    const sleeveLen = len * 0.24;
-    const sleeve = MeshBuilder.CreateCylinder(`${name}_sleeve_${suffix}`, { diameter: r * 2.6, height: sleeveLen, tessellation: 8 }, scene);
-    sleeve.rotation.z = -Math.PI / 2;
-    sleeve.position.set(startX + sleeveLen / 2, yOffset, zBase);
-    sleeve.bakeCurrentTransformIntoVertices();
-    sleeve.convertToFlatShadedMesh();
-    paintVerticalShade(sleeve, BARREL_DARK);
-    parts.push(sleeve);
-
     if (variant !== "light") {
       const muzzleLen = len * 0.09;
-      const muzzle = MeshBuilder.CreateCylinder(`${name}_muzzle_${suffix}`, { diameter: r * 2.25, height: muzzleLen, tessellation: 8 }, scene);
-      muzzle.rotation.z = -Math.PI / 2;
-      muzzle.position.set(startX + len - muzzleLen / 2, yOffset, zBase);
-      muzzle.bakeCurrentTransformIntoVertices();
-      muzzle.convertToFlatShadedMesh();
-      paintVerticalShade(muzzle, BARREL_DARK);
-      parts.push(muzzle);
+      parts.push(
+        makeHorizontalBarrelCyl(`${name}_muzzle_${suffix}`, scene, SHARED_BUILDERS, {
+          diameterTop: r * 2.25,
+          diameterBottom: r * 2.25,
+          length: muzzleLen,
+          xCenter: len - muzzleLen / 2,
+          y: yOffset,
+          z: 0,
+          color: TURRET_BARREL_DARK,
+          tessellation: 8,
+          muzzleSmoke: 0.18,
+        }),
+      );
     }
+    return { mesh: mergeTurretParts(`${name}_${suffix}`, parts, scene), tipX: len };
   };
 
   if (variant === "twin") {
     const gap = radius * 0.29;
-    addSingleBarrel("l", gap, barrelLen * 0.94, radius * 0.115);
-    addSingleBarrel("r", -gap, barrelLen * 0.94, radius * 0.115);
-  } else if (variant === "light") {
-    addSingleBarrel("c", 0, barrelLen * 0.72, radius * 0.1);
-  } else {
-    addSingleBarrel("c", 0, barrelLen, radius * 0.145);
+    const left = buildOneBarrel("l", gap, barrelLen * 0.94, radius * 0.115);
+    const right = buildOneBarrel("r", -gap, barrelLen * 0.94, radius * 0.115);
+    return {
+      trunnionX,
+      trunnionZ,
+      barrels: [left.mesh, right.mesh],
+      barrelYOffsets: [gap, -gap],
+      muzzleLength: left.tipX,
+    };
   }
 
-  const merged = mergeTurretParts(name, parts, scene);
-  merged.rotation.y = elevationRad;
-  merged.bakeCurrentTransformIntoVertices();
-  return merged;
+  if (variant === "light") {
+    const center = buildOneBarrel("c", 0, barrelLen * 0.72, radius * 0.1);
+    return {
+      trunnionX,
+      trunnionZ,
+      barrels: [center.mesh],
+      barrelYOffsets: [0],
+      muzzleLength: center.tipX,
+    };
+  }
+
+  const center = buildOneBarrel("c", 0, barrelLen, radius * 0.145);
+  return {
+    trunnionX,
+    trunnionZ,
+    barrels: [center.mesh],
+    barrelYOffsets: [0],
+    muzzleLength: center.tipX,
+  };
 }
 
 /** 3D 炮塔组装参数 */
@@ -381,20 +507,35 @@ export interface Turret3DOptions {
   teamTintScale?: number;
 }
 
+/** 单根炮口在世界平面中的相对偏移（供多炮口开火点与炮口焰使用） */
+export interface MuzzleWorldOffset {
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
 /** 组装好的独立 3D 炮塔对象 */
 export interface Turret3DObject {
   pivot: TransformNode;
+  trunnionPivot: TransformNode;
   houseMesh: Mesh;
+  /** 兼容主游戏旧引用（指向首根炮管） */
   barrelMesh: Mesh;
+  /** 所有独立炮管网格（单装 1 / 双联 2 / 三联 3） */
+  barrelMeshes: Mesh[];
   barbetteMesh: Mesh | null;
   material: StandardMaterial;
   setAimAngle(localAngle: number): void;
+  setElevation(elevationRad: number): void;
   setRecoil(kickRatio: number, kickDistance: number): void;
+  setBarrelRecoils(kickRatios: readonly number[], kickDistance: number): void;
+  /** 计算当前朝向与仰角下，每根炮管炮口相对炮塔中心的世界坐标偏移（世界 Y 向下、Z 负值向上） */
+  getMuzzleOffsets(aimAngle: number): MuzzleWorldOffset[];
   dispose(): void;
 }
 
 /**
- * 组装一门完整的 3D 炮塔对象（pivot + 炮室 + 炮管 + 可选炮圈底座）。
+ * 组装一门完整的 3D 炮塔对象（pivot + 炮室 + 耳轴节点 + 独立炮管组 + 可选炮圈底座）。
  * 舰船与武器调试页共用同一套实现，确保样式、比例与材质完全一致。
  */
 export function createTurret3D(options: Turret3DOptions): Turret3DObject {
@@ -423,18 +564,27 @@ export function createTurret3D(options: Turret3DOptions): Turret3DObject {
   houseMesh.isPickable = false;
   if (typeof renderingGroupId === "number") houseMesh.renderingGroupId = renderingGroupId;
 
-  const barrelMesh = createTurretBarrelMesh(`turretBarrel_${name}`, scene, radius, barrelLen, variant);
-  barrelMesh.material = material;
-  barrelMesh.parent = pivot;
-  barrelMesh.scaling.setAll(scale);
-  barrelMesh.isPickable = false;
-  if (typeof renderingGroupId === "number") barrelMesh.renderingGroupId = renderingGroupId;
+  const rig = createTurretBarrelRig(`turretBarrel_${name}`, scene, radius, barrelLen, variant);
+  const trunnionPivot = new TransformNode(`turretTrunnion_${name}`, scene);
+  trunnionPivot.parent = pivot;
+  trunnionPivot.position.set(rig.trunnionX * scale, 0, rig.trunnionZ * scale);
+  let currentElevation = DEFAULT_ELEVATION_RAD;
+  trunnionPivot.rotation.y = currentElevation;
+
+  const barrelMeshes = rig.barrels;
+  for (const barrel of barrelMeshes) {
+    barrel.material = material;
+    barrel.parent = trunnionPivot;
+    barrel.scaling.setAll(scale);
+    barrel.isPickable = false;
+    if (typeof renderingGroupId === "number") barrel.renderingGroupId = renderingGroupId;
+  }
 
   let barbetteMesh: Mesh | null = null;
   if (includeBarbette) {
     const barbetteH = radius * 0.22;
     const dia = radius * 2.15 * scale;
-    barbetteMesh = makeFlatCylinder(`turretBarbette_${name}`, scene, dia * 0.94, dia, barbetteH, 12, 0, 0, barbetteH / 2, BARBETTE_COLOR);
+    barbetteMesh = makeFlatCylinder(`turretBarbette_${name}`, scene, dia * 0.94, dia, barbetteH, 14, 0, 0, barbetteH / 2, BARBETTE_COLOR);
     barbetteMesh.removeVerticesData(VertexBuffer.UVKind);
     barbetteMesh.material = material;
     barbetteMesh.parent = pivot;
@@ -444,15 +594,45 @@ export function createTurret3D(options: Turret3DOptions): Turret3DObject {
 
   return {
     pivot,
+    trunnionPivot,
     houseMesh,
-    barrelMesh,
+    barrelMesh: barrelMeshes[0],
+    barrelMeshes,
     barbetteMesh,
     material,
     setAimAngle(localAngle: number) {
       pivot.rotation.z = -localAngle;
     },
+    setElevation(elevationRad: number) {
+      currentElevation = elevationRad;
+      trunnionPivot.rotation.y = elevationRad;
+    },
     setRecoil(kickRatio: number, kickDistance: number) {
-      barrelMesh.position.x = -kickRatio * kickDistance * scale;
+      const offset = -kickRatio * kickDistance * scale;
+      for (const barrel of barrelMeshes) {
+        barrel.position.x = offset;
+      }
+    },
+    setBarrelRecoils(kickRatios: readonly number[], kickDistance: number) {
+      for (let i = 0; i < barrelMeshes.length; i++) {
+        const kick = kickRatios[i] ?? 0;
+        barrelMeshes[i].position.x = -kick * kickDistance * scale;
+      }
+    },
+    getMuzzleOffsets(aimAngle: number): MuzzleWorldOffset[] {
+      const cosA = Math.cos(aimAngle);
+      const sinA = Math.sin(aimAngle);
+      const forwardLocal = (rig.trunnionX + rig.muzzleLength * Math.cos(currentElevation)) * scale;
+      const zLocal = (rig.trunnionZ - rig.muzzleLength * Math.sin(currentElevation)) * scale;
+      return rig.barrelYOffsets.map((localY) => {
+        // 炮塔局部 Y 轴在 Babylon 场景中朝上，换算到世界坐标（Y 向下）需取反
+        const lateralWorld = -localY * scale;
+        return {
+          dx: cosA * forwardLocal - sinA * lateralWorld,
+          dy: sinA * forwardLocal + cosA * lateralWorld,
+          dz: zLocal,
+        };
+      });
     },
     dispose() {
       pivot.dispose();

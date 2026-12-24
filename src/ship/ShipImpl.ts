@@ -172,7 +172,7 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
       (_, i) => rand(CANNON.initialCooldownMin, CANNON.initialCooldownMax) * this.gunCooldownFactor + i * GUN_SALVO_INTERVAL,
     );
     this.gunMode = "all";
-    this.torpCD = rand(TORPEDO.initialCooldownMin, TORPEDO.initialCooldownMax);
+    this.torpCD = spec.torpedoSalvoMax > 0 ? rand(TORPEDO.initialCooldownMin, TORPEDO.initialCooldownMax) : 0;
     this.torpRetryCD = 0;
     this.torpVolley = null;
     this.turretRecoil = Array.from({ length: this.gunCount }, () => 0);

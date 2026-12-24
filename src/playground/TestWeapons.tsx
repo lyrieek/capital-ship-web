@@ -13,8 +13,9 @@ import {
   createLauncherMesh,
   createMarkerPool,
   createPreviewTurret,
+  createWeaponsCameraRig,
   stepWeaponsFrame,
-  type PreviewTurret,
+  type WeaponsCameraRig,
 } from "./weapons-scene";
 import { createDebugTargetShip, type DebugTargetShip } from "./weapons-target";
 import "./playground.css";
@@ -30,8 +31,23 @@ export default function TestWeapons() {
   const viewport = usePlaygroundViewport(previewRef);
   const viewportRef = useRef<PlaygroundViewport | null>(viewport);
   viewportRef.current = viewport;
-  const { state, actions, onLiveChange, onHit, renderRef, particleFxRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, fireAt } =
-    useWeaponsDebug(viewport);
+  const {
+    state,
+    actions,
+    onLiveChange,
+    onHit,
+    renderRef,
+    particleFxRef,
+    previewTurretRef,
+    turretAngleRef,
+    projectilesRef,
+    markersRef,
+    timeRef,
+    barrelRecoilsRef,
+    pendingKicksRef,
+    targetAimRef,
+    fireAt,
+  } = useWeaponsDebug(viewport);
   const stateRef = useRef(state);
   stateRef.current = state;
   const actionsRef = useRef(actions);
@@ -40,10 +56,10 @@ export default function TestWeapons() {
   tRef.current = t;
 
   const launcherRef = useRef<Mesh | null>(null);
-  const previewTurretRef = useRef<PreviewTurret | null>(null);
   const targetShipRef = useRef<DebugTargetShip | null>(null);
   const guiRef = useRef<WeaponsGuiHandle | null>(null);
-  const turretAngleRef = useRef(0);
+  const cameraRigRef = useRef<WeaponsCameraRig | null>(null);
+  const elevationRadRef = useRef(0.12);
   const autoFireTimerRef = useRef(0);
   const lastCursorRef = useRef<{ x: number; y: number } | null>(null);
   const weaponKindRef = useRef(getWeaponSpec(state.weapon).kind);
@@ -64,11 +80,18 @@ export default function TestWeapons() {
     const thisScene = babylon.scene;
     sceneRef.current = thisScene;
 
+    const cameraRig = createWeaponsCameraRig(thisScene, viewport);
+    cameraRig.setView(stateRef.current.cameraView);
+    cameraRigRef.current = cameraRig;
+
     const gui = createWeaponsGui(thisScene, stateRef.current, {
       t: (key) => tRef.current(key),
       onWeaponChange: (w) => actionsRef.current.onWeaponChange(w),
       onTurretChange: (v) => actionsRef.current.onTurretChange(v),
       onTeamChange: (team) => actionsRef.current.onTeamChange(team),
+      onCameraViewChange: (view) => actionsRef.current.onCameraViewChange(view),
+      onAutoElevationToggle: (auto) => actionsRef.current.onAutoElevationToggle(auto),
+      onElevationChange: (deg) => actionsRef.current.onElevationChange(deg),
       onSalvoChange: (n) => actionsRef.current.onSalvoChange(n),
       onBendChange: (b) => actionsRef.current.onBendChange(b),
       onPathToggle: (v) => actionsRef.current.onPathToggle(v),
@@ -119,11 +142,14 @@ export default function TestWeapons() {
         dt,
         viewport,
         state: stateRef.current,
+        gui,
         targetShip: targetShipRef.current,
         lastCursor: lastCursorRef.current,
         autoFireTimer: autoFireTimerRef.current,
         turretAngle: turretAngleRef.current,
-        recoil: recoilRef.current,
+        elevationRad: elevationRadRef.current,
+        barrelRecoils: barrelRecoilsRef.current,
+        pendingKicks: pendingKicksRef.current,
         targetAim: targetAimRef.current,
         time: timeRef.current,
         projectiles: projectilesRef.current,
@@ -137,7 +163,7 @@ export default function TestWeapons() {
       });
       autoFireTimerRef.current = next.autoFireTimer;
       turretAngleRef.current = next.turretAngle;
-      recoilRef.current = next.recoil;
+      elevationRadRef.current = next.elevationRad;
 
       thisScene.render();
 
@@ -147,6 +173,7 @@ export default function TestWeapons() {
     });
 
     const unbindEvents = bindWeaponsCanvasEvents({
+      scene: thisScene,
       canvas,
       viewport,
       gui,
@@ -161,6 +188,8 @@ export default function TestWeapons() {
 
     return () => {
       unbindEvents();
+      cameraRig.dispose();
+      cameraRigRef.current = null;
       gui.dispose();
       guiRef.current = null;
       targetShipRef.current?.dispose();
@@ -176,11 +205,30 @@ export default function TestWeapons() {
       sceneRef.current = null;
       renderRef.current = null;
     };
-  }, [fireAt, onHit, onLiveChange, particleFxRef, projectilesRef, markersRef, timeRef, recoilRef, targetAimRef, renderRef, viewport]);
+  }, [
+    fireAt,
+    onHit,
+    onLiveChange,
+    particleFxRef,
+    previewTurretRef,
+    turretAngleRef,
+    projectilesRef,
+    markersRef,
+    timeRef,
+    barrelRecoilsRef,
+    pendingKicksRef,
+    targetAimRef,
+    renderRef,
+    viewport,
+  ]);
 
   useEffect(() => {
     guiRef.current?.sync(state);
   }, [state]);
+
+  useEffect(() => {
+    cameraRigRef.current?.setView(state.cameraView);
+  }, [state.cameraView]);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -191,7 +239,11 @@ export default function TestWeapons() {
     launcherRef.current = isCannon ? null : createLauncherMesh(scene, state.weapon, currentViewport);
     previewTurretRef.current?.dispose();
     previewTurretRef.current = isCannon ? createPreviewTurret(scene, state.turret, state.team, currentViewport) : null;
-  }, [state.weapon, state.turret, state.team]);
+    if (previewTurretRef.current) {
+      previewTurretRef.current.setAimAngle(turretAngleRef.current);
+      previewTurretRef.current.setElevation(elevationRadRef.current);
+    }
+  }, [state.weapon, state.turret, state.team, previewTurretRef, turretAngleRef]);
 
   useEffect(() => {
     const scene = sceneRef.current;

@@ -1,4 +1,17 @@
-import { Color3, DynamicTexture, MeshBuilder, Vector3, type LinesMesh, type Mesh, type Scene, type StandardMaterial } from "@babylonjs/core";
+import {
+  Color3,
+  DynamicTexture,
+  FreeCamera,
+  Matrix,
+  MeshBuilder,
+  Plane,
+  Vector3,
+  type Camera,
+  type LinesMesh,
+  type Mesh,
+  type Scene,
+  type StandardMaterial,
+} from "@babylonjs/core";
 import { createPlane, createSpriteMaterial, toCanvas2D } from "../babylon";
 import { emitBurst, emitSplash } from "../game/fx";
 import type { ParticleFx } from "../game/particle-fx";
@@ -13,12 +26,13 @@ import {
   updateProjectiles,
   type Projectile,
   type Turret3DObject,
+  type TurretSpec,
   type TurretVariant,
   type WeaponId,
   type WeaponRender,
 } from "../weapons";
 import { playgroundToScene, type PlaygroundViewport } from "./viewport";
-import type { DebugTeam, WeaponsGuiHandle, WeaponsGuiState } from "./weapons-gui";
+import type { DebugTeam, WeaponsCameraView, WeaponsGuiHandle, WeaponsGuiState } from "./weapons-gui";
 import type { DebugTargetShip } from "./weapons-target";
 
 const TEAM_COLORS: Record<DebugTeam, { light: string; dark: string }> = {
@@ -27,9 +41,13 @@ const TEAM_COLORS: Record<DebugTeam, { light: string; dark: string }> = {
 };
 
 const TAU = Math.PI * 2;
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+const ELEVATION_RATE = 1.45; // 俯仰角速度（弧度/秒）
+const SEA_PLANE = new Plane(0, 0, 1, 0);
 
-// 发射平台位置：留出左侧 Babylon GUI 控制面板宽度（276px），水平适当右移
-const LAUNCHER_X_RATIO = 0.28;
+// 发射平台位置：留出左侧 Babylon GUI 控制面板宽度（308px），水平适当右移
+const LAUNCHER_X_RATIO = 0.3;
 const LAUNCHER_Y_RATIO = 0.5;
 
 // 落点标记数量、存活时间与颜色（贴图本身画成白色，用材质自发光染色）
@@ -52,6 +70,14 @@ export function worldBounds(viewport: PlaygroundViewport): { width: number; heig
   return { width: viewport.width, height: viewport.height, margin: 40 };
 }
 
+/** 按瞄准距离与火炮最大射程映射目标仰角（弧度）：近距离平射，远距离抬起炮口 */
+export function computeAutoElevationRad(distance: number, spec: TurretSpec): number {
+  const ratio = clamp(distance / Math.max(200, spec.range), 0, 1);
+  const curved = ratio ** 0.85;
+  const deg = spec.minElevationDeg + (spec.maxElevationDeg - spec.minElevationDeg) * curved;
+  return deg * DEG_TO_RAD;
+}
+
 /** 一次射击的落点标记 */
 export interface ShotMarker {
   x: number;
@@ -61,7 +87,13 @@ export interface ShotMarker {
   kind: "shot" | "splash";
 }
 
-/** 预览窗内可旋转的 3D 炮塔（与舰船共用 weapons/turret-3d 组装 + 252° 射界边界线） */
+/** 待触发的单管后坐事件（用于多联装波浪式错峰后坐） */
+export interface PendingBarrelKick {
+  barrelIndex: number;
+  delay: number;
+}
+
+/** 预览窗内可旋转/俯仰的 3D 炮塔（与舰船共用 weapons/turret-3d 组装 + 252° 射界边界线） */
 export interface PreviewTurret extends Turret3DObject {
   arcEdge: LinesMesh;
 }
@@ -69,6 +101,36 @@ export interface PreviewTurret extends Turret3DObject {
 /** 落点准星标记 */
 export interface MarkerMesh {
   shot: Mesh;
+}
+
+/** 调试页双视角相机控制器（俯视正交 / 侧斜特写透视） */
+export interface WeaponsCameraRig {
+  setView(view: WeaponsCameraView): void;
+  dispose(): void;
+}
+
+/** 创建俯视 + 侧斜特写双视角相机 */
+export function createWeaponsCameraRig(scene: Scene, viewport: PlaygroundViewport): WeaponsCameraRig {
+  const topCam: Camera | null = scene.activeCamera;
+  const mount = turretMountPoint(viewport);
+  const mountScene = playgroundToScene(mount.x, mount.y, viewport);
+
+  // 侧斜特写透视相机：从右前上方俯瞰炮塔，清晰呈现前斜装甲、三段身管、防爆靴与炮口抬起效果
+  const angledCam = new FreeCamera("weaponsAngledCam", new Vector3(mountScene.x + 150, mountScene.y - 210, -145), scene);
+  angledCam.setTarget(new Vector3(mountScene.x + 30, mountScene.y + 4, -14));
+  angledCam.fov = 0.54;
+  angledCam.minZ = 1;
+  angledCam.maxZ = 2400;
+
+  return {
+    setView(view: WeaponsCameraView) {
+      scene.activeCamera = view === "angled" ? angledCam : topCam;
+    },
+    dispose() {
+      if (scene.activeCamera === angledCam) scene.activeCamera = topCam;
+      angledCam.dispose();
+    },
+  };
 }
 
 function paintMarker(ctx: CanvasRenderingContext2D, width: number, height: number): void {
@@ -100,12 +162,14 @@ function paintAim(ctx: CanvasRenderingContext2D, width: number, height: number):
 
 export function createPreviewTurret(scene: Scene, variant: TurretVariant, team: DebugTeam, viewport: PlaygroundViewport): PreviewTurret {
   const palette = TEAM_COLORS[team];
+  const spec = getTurretSpec(variant);
   const turret = createTurret3D({
     name: `previewTurret_${variant}_${team}`,
     scene,
     variant,
     radius: 32,
     barrelLen: 76,
+    scale: spec.scale,
     lightHex: palette.light,
     darkHex: palette.dark,
     includeBarbette: true,
@@ -115,7 +179,7 @@ export function createPreviewTurret(scene: Scene, variant: TurretVariant, team: 
   turret.pivot.position.copyFrom(playgroundToScene(mount.x, mount.y, viewport));
 
   // 252° 有效射界边界线（后方 30% 为盲区）
-  const arcR = 120;
+  const arcR = 128;
   const arcPts: Vector3[] = [];
   for (let i = 0; i <= 36; i++) {
     const a = -DEFAULT_TURRET_HALF_ARC + (DEFAULT_TURRET_HALF_ARC * 2 * i) / 36;
@@ -208,6 +272,7 @@ export function updateMarkers(pool: MarkerMesh[], markers: ShotMarker[], now: nu
 }
 
 export interface WeaponsCanvasEventsOptions {
+  scene: Scene;
   canvas: HTMLCanvasElement;
   viewport: PlaygroundViewport;
   gui: WeaponsGuiHandle;
@@ -217,16 +282,22 @@ export interface WeaponsCanvasEventsOptions {
   onAimUpdate: (point: { x: number; y: number }, clampedAngle: number | null) => void;
 }
 
-/** 绑定武器预览画布的鼠标瞄准与点击开火事件 */
+/** 绑定武器预览画布的鼠标瞄准与点击开火事件（使用射线与海平面求交，兼容俯视与侧斜视角） */
 export function bindWeaponsCanvasEvents(options: WeaponsCanvasEventsOptions): () => void {
-  const { canvas, viewport, gui, aimMesh, isCannon, onFire, onAimUpdate } = options;
+  const { scene, canvas, viewport, gui, aimMesh, isCannon, onFire, onAimUpdate } = options;
 
   const toWorld = (event: MouseEvent) => {
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0 || !scene.activeCamera) return null;
+    const cssX = event.clientX - rect.left;
+    const cssY = event.clientY - rect.top;
+    const ray = scene.createPickingRay(cssX, cssY, Matrix.Identity(), scene.activeCamera);
+    const dist = ray.intersectsPlane(SEA_PLANE);
+    if (dist === null || dist < 0) return null;
+    const hit = ray.origin.add(ray.direction.scale(dist));
     return {
-      x: ((event.clientX - rect.left) / rect.width) * viewport.width,
-      y: ((event.clientY - rect.top) / rect.height) * viewport.height,
+      x: hit.x + viewport.width / 2,
+      y: viewport.height / 2 - hit.y,
     };
   };
 
@@ -276,11 +347,14 @@ export interface WeaponsFrameContext {
   dt: number;
   viewport: PlaygroundViewport;
   state: WeaponsGuiState;
+  gui: WeaponsGuiHandle;
   targetShip: DebugTargetShip | null;
   lastCursor: { x: number; y: number } | null;
   autoFireTimer: number;
   turretAngle: number;
-  recoil: number;
+  elevationRad: number;
+  barrelRecoils: number[];
+  pendingKicks: PendingBarrelKick[];
   targetAim: number;
   time: number;
   projectiles: Projectile[];
@@ -296,13 +370,29 @@ export interface WeaponsFrameContext {
 export interface WeaponsFrameResult {
   autoFireTimer: number;
   turretAngle: number;
-  recoil: number;
+  elevationRad: number;
 }
 
-/** 单帧推进武器预览场景：靶船、自动连射、弹道、粒子、落点标记与炮塔转向/后坐 */
+/** 单帧推进武器预览场景：靶船、自动连射、弹道、粒子、落点标记与炮塔转向/俯仰/逐管后坐 */
 export function stepWeaponsFrame(ctx: WeaponsFrameContext): WeaponsFrameResult {
-  const { dt, viewport, state, targetShip, lastCursor, projectiles, markers, markerPool, previewTurret, weaponRender, particleFx, fireAt, onHit } =
-    ctx;
+  const {
+    dt,
+    viewport,
+    state,
+    gui,
+    targetShip,
+    lastCursor,
+    projectiles,
+    markers,
+    markerPool,
+    previewTurret,
+    weaponRender,
+    particleFx,
+    fireAt,
+    onHit,
+    barrelRecoils,
+    pendingKicks,
+  } = ctx;
   targetShip?.update(dt, viewport);
 
   let autoFireTimer = ctx.autoFireTimer;
@@ -347,16 +437,44 @@ export function stepWeaponsFrame(ctx: WeaponsFrameContext): WeaponsFrameResult {
   updateMarkers(markerPool, markers, ctx.time, viewport);
 
   let turretAngle = ctx.turretAngle;
-  let recoil = ctx.recoil;
+  let elevationRad = ctx.elevationRad;
   if (previewTurret) {
-    const turnScale = state.turret === "light" ? 1.8 : state.turret === "twin" ? 0.9 : 1;
+    const turretSpec = getTurretSpec(state.turret);
+    const turnScale = state.turret === "light" ? 1.8 : state.turret === "triple152" ? 0.78 : state.turret === "twin" ? 0.9 : 1;
     const clampedTarget = clamp(ctx.targetAim, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
     turretAngle = approachValue(turretAngle, clampedTarget, P.turretTurnRate * turnScale * dt);
     previewTurret.setAimAngle(turretAngle);
 
-    recoil = Math.max(0, recoil - dt * 4.5);
-    previewTurret.setRecoil(recoil, 9 / getTurretSpec(state.turret).scale);
+    // 动态仰角：自动模式下按瞄准点（或靶船）距离平滑抬起炮口；手动模式下按滑块角度平滑调整
+    let targetElevationRad = state.elevationDeg * DEG_TO_RAD;
+    if (state.autoElevation) {
+      const mount = turretMountPoint(viewport);
+      const aimPoint = lastCursor ?? (state.showTarget && targetShip ? { x: targetShip.x, y: targetShip.y } : null);
+      if (aimPoint) {
+        const dist = Math.hypot(aimPoint.x - mount.x, aimPoint.y - mount.y);
+        targetElevationRad = computeAutoElevationRad(dist, turretSpec);
+      } else {
+        targetElevationRad = turretSpec.minElevationDeg * DEG_TO_RAD;
+      }
+    }
+    elevationRad = approachValue(elevationRad, targetElevationRad, ELEVATION_RATE * dt);
+    previewTurret.setElevation(elevationRad);
+    gui.setLiveElevationDeg(elevationRad * RAD_TO_DEG);
+
+    // 推进多联装错峰后坐队列与各管独立衰减
+    for (let i = pendingKicks.length - 1; i >= 0; i--) {
+      pendingKicks[i].delay -= dt;
+      if (pendingKicks[i].delay <= 0) {
+        const idx = pendingKicks[i].barrelIndex;
+        if (idx >= 0 && idx < barrelRecoils.length) barrelRecoils[idx] = 1;
+        pendingKicks.splice(i, 1);
+      }
+    }
+    for (let i = 0; i < barrelRecoils.length; i++) {
+      barrelRecoils[i] = Math.max(0, barrelRecoils[i] - dt * 4.5);
+    }
+    previewTurret.setBarrelRecoils(barrelRecoils, 9 / turretSpec.scale);
   }
 
-  return { autoFireTimer, turretAngle, recoil };
+  return { autoFireTimer, turretAngle, elevationRad };
 }

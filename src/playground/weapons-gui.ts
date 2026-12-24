@@ -1,4 +1,4 @@
-// 武器调试页的 Babylon GUI 控制面板（含 Grid 3D 火炮预览）与右上角 FPS 显示
+// 武器调试页的 Babylon GUI 控制面板（含 Grid 3D 火炮预览、仰角控制与视角切换）与右上角 FPS 显示
 import { Color4, FreeCamera, RenderTargetTexture, Vector3, type Scene } from "@babylonjs/core";
 import { Button, Control, Grid, Image as GuiImage, Rectangle, ScrollViewer, Slider, StackPanel, TextBlock } from "@babylonjs/gui";
 import { acquireGuiLayer } from "../babylon/gui";
@@ -25,11 +25,15 @@ const TURRET_GRID_COLS = 3;
 const THUMB_LAYER = 268_435_456;
 
 export type DebugTeam = "blue" | "red";
+export type WeaponsCameraView = "top" | "angled";
 
 export interface WeaponsGuiState {
   weapon: WeaponId;
   turret: TurretVariant;
   team: DebugTeam;
+  cameraView: WeaponsCameraView;
+  autoElevation: boolean;
+  elevationDeg: number;
   salvo: number;
   bend: number;
   showPath: boolean;
@@ -46,6 +50,9 @@ export interface WeaponsGuiCallbacks {
   onWeaponChange: (weapon: WeaponId) => void;
   onTurretChange: (turret: TurretVariant) => void;
   onTeamChange: (team: DebugTeam) => void;
+  onCameraViewChange: (view: WeaponsCameraView) => void;
+  onAutoElevationToggle: (auto: boolean) => void;
+  onElevationChange: (deg: number) => void;
   onSalvoChange: (salvo: number) => void;
   onBendChange: (bend: number) => void;
   onPathToggle: (value: boolean) => void;
@@ -59,6 +66,7 @@ export interface WeaponsGuiCallbacks {
 
 export interface WeaponsGuiHandle {
   sync(state: WeaponsGuiState): void;
+  setLiveElevationDeg(deg: number): void;
   isPointerOver(): boolean;
   dispose(): void;
 }
@@ -110,8 +118,8 @@ function styleTurretCard(card: Rectangle, active: boolean): void {
 
 /** 离屏渲染公共 3D 炮塔缩略图并写入 Babylon GUI Image */
 function renderTurretThumbnails(scene: Scene, images: Map<TurretVariant, GuiImage>, isDisposed: () => boolean): void {
-  const thumbCam = new FreeCamera("turretThumbCam", new Vector3(16, -42, -44), scene);
-  thumbCam.setTarget(new Vector3(13, 0, -2));
+  const thumbCam = new FreeCamera("turretThumbCam", new Vector3(18, -48, -50), scene);
+  thumbCam.setTarget(new Vector3(14, 0, -4));
   thumbCam.fov = 0.72;
   thumbCam.minZ = 1;
   thumbCam.maxZ = 200;
@@ -162,15 +170,20 @@ function renderTurretThumbnails(scene: Scene, images: Map<TurretVariant, GuiImag
       includeBarbette: true,
     });
     turret.setAimAngle(-0.42);
+    // 缩略图给予轻微上扬的炮口仰角（~14°），展示炮塔与炮管的立体层次
+    turret.setElevation(0.24);
     turret.pivot.computeWorldMatrix(true);
+    turret.trunnionPivot.computeWorldMatrix(true);
     turret.houseMesh.computeWorldMatrix(true);
-    turret.barrelMesh.computeWorldMatrix(true);
+    for (const barrel of turret.barrelMeshes) {
+      barrel.computeWorldMatrix(true);
+      barrel.layerMask = THUMB_LAYER;
+    }
     turret.barbetteMesh?.computeWorldMatrix(true);
     thumbCam.getViewMatrix(true);
     turret.houseMesh.layerMask = THUMB_LAYER;
-    turret.barrelMesh.layerMask = THUMB_LAYER;
     if (turret.barbetteMesh) turret.barbetteMesh.layerMask = THUMB_LAYER;
-    rtt.renderList = [turret.houseMesh, turret.barrelMesh, ...(turret.barbetteMesh ? [turret.barbetteMesh] : [])];
+    rtt.renderList = [turret.houseMesh, ...turret.barrelMeshes, ...(turret.barbetteMesh ? [turret.barbetteMesh] : [])];
 
     turret.material.forceCompilation(turret.houseMesh, () => {
       if (isDisposed()) {
@@ -242,11 +255,13 @@ function buildTurretGrid(
 } {
   const cols = Math.min(TURRET_GRID_COLS, Math.max(1, specs.length));
   const rows = Math.ceil(specs.length / cols);
-  const rowHeight = 88;
+  const rowHeight = 104;
 
   const grid = new Grid("turretGrid");
   grid.width = "100%";
-  grid.height = `${rows * rowHeight}px`;
+  grid.height = `${rows * rowHeight + 8}px`;
+  grid.paddingTop = "4px";
+  grid.paddingBottom = "4px";
   for (let c = 0; c < cols; c++) grid.addColumnDefinition(1 / cols);
   for (let r = 0; r < rows; r++) grid.addRowDefinition(rowHeight, true);
 
@@ -259,27 +274,27 @@ function buildTurretGrid(
     const col = i % cols;
 
     const card = new Rectangle(`turretCard_${spec.id}`);
-    card.width = "86px";
-    card.height = "84px";
+    card.width = "84px";
+    card.height = "96px";
     card.cornerRadius = 6;
     card.thickness = 1;
     card.hoverCursor = "pointer";
     card.onPointerClickObservable.add(() => onSelect(spec.id));
 
     const img = new GuiImage(`turretThumb_${spec.id}`);
-    img.width = "74px";
-    img.height = "54px";
+    img.width = "76px";
+    img.height = "64px";
     img.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
-    img.top = "4px";
+    img.top = "5px";
     img.stretch = GuiImage.STRETCH_UNIFORM;
     card.addControl(img);
 
     const label = new TextBlock(`turretLabel_${spec.id}`, spec.label);
-    label.fontSize = 10;
+    label.fontSize = 11;
     label.color = "#d8ebff";
-    label.height = "18px";
+    label.height = "20px";
     label.verticalAlignment = Control.VERTICAL_ALIGNMENT_BOTTOM;
-    label.top = "-3px";
+    label.top = "-4px";
     card.addControl(label);
 
     grid.addControl(card, row, col);
@@ -328,6 +343,8 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
   const root = layer.container;
   let pointerOver = false;
   let disposed = false;
+  let syncingElevationSlider = false;
+  let latestState = initialState;
 
   const updateFps = createFpsBlock(scene, root);
 
@@ -390,7 +407,71 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
     if (!disposed) renderTurretThumbnails(scene, turretImages, () => disposed);
   });
 
-  // 3. 阵营涂装切换（红方 / 蓝方）
+  // 3. 视角切换（俯视作战 / 侧斜特写）
+  stack.addControl(makeSectionHeader("预览视角"));
+  const viewRow = new StackPanel("viewRow");
+  viewRow.isVertical = false;
+  viewRow.height = "30px";
+  viewRow.width = "100%";
+  viewRow.spacing = 8;
+  const topViewBtn = makePillButton("viewTopBtn", "俯视作战", "130px", 28);
+  const angledViewBtn = makePillButton("viewAngledBtn", "侧斜特写", "130px", 28);
+  topViewBtn.onPointerClickObservable.add(() => callbacks.onCameraViewChange("top"));
+  angledViewBtn.onPointerClickObservable.add(() => callbacks.onCameraViewChange("angled"));
+  viewRow.addControl(topViewBtn);
+  viewRow.addControl(angledViewBtn);
+  stack.addControl(viewRow);
+
+  // 4. 炮口仰角控制（随瞄准距离自动抬起 / 手动调节）
+  stack.addControl(makeSectionHeader("炮口仰角"));
+  const elevModeRow = new StackPanel("elevModeRow");
+  elevModeRow.isVertical = false;
+  elevModeRow.height = "30px";
+  elevModeRow.width = "100%";
+  elevModeRow.spacing = 8;
+  const autoElevBtn = makePillButton("autoElevBtn", "随距离自动", "130px", 28);
+  const manualElevBtn = makePillButton("manualElevBtn", "手动仰角", "130px", 28);
+  autoElevBtn.onPointerClickObservable.add(() => callbacks.onAutoElevationToggle(true));
+  manualElevBtn.onPointerClickObservable.add(() => callbacks.onAutoElevationToggle(false));
+  elevModeRow.addControl(autoElevBtn);
+  elevModeRow.addControl(manualElevBtn);
+  stack.addControl(elevModeRow);
+
+  const elevHeader = new StackPanel("elevHeader");
+  elevHeader.isVertical = false;
+  elevHeader.height = "20px";
+  elevHeader.width = "100%";
+  const elevTitle = makeLabel("当前仰角", "#cfe4f7", 13, 20);
+  elevTitle.width = "194px";
+  const elevValue = makeLabel(`${Math.round(initialState.elevationDeg)}°`, "#8ce0b0", 13, 20, true);
+  elevValue.width = "70px";
+  elevValue.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+  elevHeader.addControl(elevTitle);
+  elevHeader.addControl(elevValue);
+  stack.addControl(elevHeader);
+
+  const elevSlider = new Slider("elevSlider");
+  elevSlider.minimum = 0;
+  elevSlider.maximum = 45;
+  elevSlider.step = 1;
+  elevSlider.value = initialState.elevationDeg;
+  elevSlider.height = "20px";
+  elevSlider.width = "100%";
+  elevSlider.color = "#5fb5ff";
+  elevSlider.background = "#1d3347";
+  elevSlider.borderColor = "#355a7a";
+  elevSlider.isThumbCircle = true;
+  elevSlider.thumbWidth = "15px";
+  elevSlider.onValueChangedObservable.add((val) => {
+    if (syncingElevationSlider) return;
+    const rounded = Math.round(val);
+    elevValue.text = `${rounded}°`;
+    if (latestState.autoElevation) callbacks.onAutoElevationToggle(false);
+    callbacks.onElevationChange(rounded);
+  });
+  stack.addControl(elevSlider);
+
+  // 5. 阵营涂装切换（红方 / 蓝方）
   stack.addControl(makeSectionHeader("阵营涂装"));
   const teamRow = new StackPanel("teamRow");
   teamRow.isVertical = false;
@@ -405,7 +486,7 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
   teamRow.addControl(redTeamBtn);
   stack.addControl(teamRow);
 
-  // 4. 靶船与连射测试开关
+  // 6. 靶船与连射测试开关
   stack.addControl(makeSectionHeader("靶船与连射"));
   const testRow = new StackPanel("testRow");
   testRow.isVertical = false;
@@ -414,14 +495,13 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
   testRow.spacing = 8;
   const targetBtn = makePillButton("targetToggle", "移动靶船", "130px", 28);
   const autoFireBtn = makePillButton("autoFireToggle", "自动连射", "130px", 28);
-  let latestState = initialState;
   targetBtn.onPointerClickObservable.add(() => callbacks.onTargetToggle(!latestState.showTarget));
   autoFireBtn.onPointerClickObservable.add(() => callbacks.onAutoFireToggle(!latestState.autoFire));
   testRow.addControl(targetBtn);
   testRow.addControl(autoFireBtn);
   stack.addControl(testRow);
 
-  // 5. 规划中武器
+  // 7. 规划中武器
   if (PLANNED_WEAPON_KINDS.length > 0) {
     stack.addControl(makeSectionHeader(t("weapons.planned")));
     for (const kind of PLANNED_WEAPON_KINDS) {
@@ -430,7 +510,7 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
     }
   }
 
-  // 6. 发射参数
+  // 8. 发射参数
   stack.addControl(makeSectionHeader(t("weapons.fire")));
 
   const salvoRow = new StackPanel("salvoRow");
@@ -532,11 +612,21 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
     latestState = state;
     for (const [id, btn] of weaponButtons) styleSelectableButton(btn, state.weapon === id);
     for (const [id, card] of turretCards) styleTurretCard(card, state.turret === id);
+    styleSelectableButton(topViewBtn, state.cameraView === "top");
+    styleSelectableButton(angledViewBtn, state.cameraView === "angled");
+    styleSelectableButton(autoElevBtn, state.autoElevation);
+    styleSelectableButton(manualElevBtn, !state.autoElevation);
     styleSelectableButton(blueTeamBtn, state.team === "blue");
     styleSelectableButton(redTeamBtn, state.team === "red");
     styleSelectableButton(targetBtn, state.showTarget);
     styleSelectableButton(autoFireBtn, state.autoFire);
     salvoValue.text = String(state.salvo);
+    if (!state.autoElevation && Math.abs(elevSlider.value - state.elevationDeg) > 0.5) {
+      syncingElevationSlider = true;
+      elevSlider.value = state.elevationDeg;
+      elevValue.text = `${Math.round(state.elevationDeg)}°`;
+      syncingElevationSlider = false;
+    }
     if (Math.abs(bendSlider.value - state.bend) > 0.001) {
       bendSlider.value = state.bend;
     }
@@ -554,17 +644,31 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
     statsBlock.text = [
       `${t("weapons.live")}: ${state.live}    ${t("weapons.fired")}: ${state.fired}`,
       `命中: ${state.hits}    命中率: ${hitRate}%`,
-      `${t("weapons.defaultSalvo")}: ${spec.salvoMin}~${spec.salvoMax}`,
+      `${t("weapons.defaultSalvo")}: ${turretSpec ? `${turretSpec.barrels}管` : `${spec.salvoMin}~${spec.salvoMax}`}`,
       `${t("weapons.speed")}: ${spec.speed}    ${t("weapons.range")}: ${range}`,
       `${t("weapons.damage")}: ${damage}`,
       `${t("weapons.cooldown")}: ${cooldownMin}~${cooldownMax}`,
     ].join("\n");
   };
 
+  let lastLiveElev = -1;
+  const setLiveElevationDeg = (deg: number) => {
+    const rounded = Math.round(deg);
+    if (rounded === lastLiveElev) return;
+    lastLiveElev = rounded;
+    elevValue.text = `${rounded}°`;
+    if (latestState.autoElevation && Math.abs(elevSlider.value - rounded) > 0.5) {
+      syncingElevationSlider = true;
+      elevSlider.value = rounded;
+      syncingElevationSlider = false;
+    }
+  };
+
   sync(initialState);
 
   return {
     sync,
+    setLiveElevationDeg,
     isPointerOver: () => pointerOver,
     dispose() {
       disposed = true;

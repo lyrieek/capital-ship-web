@@ -22,7 +22,7 @@
     "subtitle": "先选择战场地图，再配置出战舰队并开始战斗；战斗结束后可重新选择。",
     "selected": "已选择",
     "fleetTitle": "出战舰队",
-    "fleetSubtitle": "红蓝双方各按 {{budget}} 预算随机编队（鱼雷艇 10 / 护卫舰 15 / 驱逐舰 25）；点击舰队可重新随机。",
+    "fleetSubtitle": "红蓝双方各按 {{budget}} 预算随机编队（鱼雷艇 10 / 护卫舰 15 / 驱逐舰 25 / 轻巡洋舰 40）；点击舰队可重新随机。",
     "rerollTeamHint": "点击重新随机本队",
     "rerollAll": "全部随机",
     "fleetScale": "舰队规模",
@@ -257,7 +257,8 @@
     "class": {
       "torpedoBoat": "鱼雷艇",
       "frigate": "护卫舰",
-      "destroyer": "驱逐舰"
+      "destroyer": "驱逐舰",
+      "lightCruiser": "轻巡洋舰"
     },
     "clearSelection": "清除选择",
     "selected": "选中舰船",
@@ -309,7 +310,9 @@
       "blueTb": "蓝-鱼雷艇",
       "blueFf": "蓝-护卫舰",
       "redDd": "红-驱逐舰",
-      "blueDd": "蓝-驱逐舰"
+      "blueDd": "蓝-驱逐舰",
+      "redCl": "红-轻巡洋舰",
+      "blueCl": "蓝-轻巡洋舰"
     },
     "state": {
       "dodge": "避鱼雷",

@@ -5,6 +5,7 @@ const CLASS_BASE: Record<BuiltinShipClassId, { light: string; dark: string }> = 
   torpedoBoat: { light: "#7cc4ff", dark: "#1d5c9e" },
   frigate: { light: "#ffb86b", dark: "#b85c2a" },
   destroyer: { light: "#9cc9ff", dark: "#2a5d99" },
+  lightCruiser: { light: "#ffd27d", dark: "#9c6322" },
 };
 
 // 按阵营的舰船亮/暗面颜色
@@ -60,9 +61,12 @@ const NAME_POOL = [
   "青州",
 ];
 
-/** 新对局默认舰船池：共 30 艘，驱逐舰 4 艘、护卫舰 10 艘排在前面，其余为鱼雷艇；红蓝各 15 艘 */
+/** 新对局默认舰船池：共 32 艘，轻巡 2 艘、驱逐舰 4 艘、护卫舰 10 艘排在前面，其余为鱼雷艇；红蓝各 16 艘 */
 const DEFAULT_ROSTER: { shipClass: ShipClassId; team: "red" | "blue" }[] = [
-  // 驱逐舰（排在最前）
+  // 轻巡洋舰（排在最前）
+  { shipClass: "lightCruiser", team: "red" },
+  { shipClass: "lightCruiser", team: "blue" },
+  // 驱逐舰
   { shipClass: "destroyer", team: "red" },
   { shipClass: "destroyer", team: "red" },
   { shipClass: "destroyer", team: "blue" },

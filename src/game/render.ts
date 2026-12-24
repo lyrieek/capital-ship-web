@@ -136,7 +136,7 @@ function updateTorpedoAimGuides(targetScene: Scene): void {
   let activeCount = 0;
   if (aim) {
     for (const ship of ships) {
-      if (!ship.alive) continue;
+      if (!ship.alive || ship.torpedoSalvoMax <= 0) continue;
       const dx = aim.x - ship.x;
       const dy = aim.y - ship.y;
       const dist = Math.hypot(dx, dy);

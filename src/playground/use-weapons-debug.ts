@@ -6,6 +6,7 @@ import { DEFAULT_TURRET_HALF_ARC } from "../ship/ship-class";
 import {
   clampToBounds,
   fireWeapon,
+  fireWeaponShot,
   getTurretSpec,
   getWeaponSpec,
   type Projectile,
@@ -14,14 +15,25 @@ import {
   type WeaponRender,
 } from "../weapons";
 import type { PlaygroundViewport } from "./viewport";
-import type { DebugTeam, WeaponsGuiState } from "./weapons-gui";
-import { launcherPoint, MARKER_COUNT, turretMountPoint, worldBounds, type ShotMarker } from "./weapons-scene";
+import type { DebugTeam, WeaponsCameraView, WeaponsGuiState } from "./weapons-gui";
+import {
+  launcherPoint,
+  MARKER_COUNT,
+  turretMountPoint,
+  worldBounds,
+  type PendingBarrelKick,
+  type PreviewTurret,
+  type ShotMarker,
+} from "./weapons-scene";
 
 /** 调试页的控件操作：由 Babylon GUI 面板交互触发 */
 export interface WeaponsActions {
   onWeaponChange: (weapon: WeaponId) => void;
   onTurretChange: (turret: TurretVariant) => void;
   onTeamChange: (team: DebugTeam) => void;
+  onCameraViewChange: (view: WeaponsCameraView) => void;
+  onAutoElevationToggle: (auto: boolean) => void;
+  onElevationChange: (deg: number) => void;
   onSalvoChange: (salvo: number) => void;
   onBendChange: (bend: number) => void;
   onPathToggle: (value: boolean) => void;
@@ -41,18 +53,24 @@ export interface WeaponsDebug {
   onHit: () => void;
   renderRef: RefObject<WeaponRender | null>;
   particleFxRef: RefObject<ParticleFx | null>;
+  previewTurretRef: RefObject<PreviewTurret | null>;
+  turretAngleRef: RefObject<number>;
   projectilesRef: RefObject<Projectile[]>;
   markersRef: RefObject<ShotMarker[]>;
   timeRef: RefObject<number>;
-  recoilRef: RefObject<number>;
+  barrelRecoilsRef: RefObject<number[]>;
+  pendingKicksRef: RefObject<PendingBarrelKick[]>;
   targetAimRef: RefObject<number>;
   fireAt: (target: { x: number; y: number }, distanceJitter?: number) => void;
 }
 
 const DEFAULT_CONFIG = {
   weapon: "shell" as WeaponId,
-  turret: "heavy" as TurretVariant,
+  turret: "triple152" as TurretVariant,
   team: "blue" as DebugTeam,
+  cameraView: "top" as WeaponsCameraView,
+  autoElevation: true,
+  elevationDeg: 14,
   salvo: 3,
   bend: 0.12,
   showPath: true,
@@ -61,13 +79,24 @@ const DEFAULT_CONFIG = {
   autoFire: false,
 };
 
+// 多联装开火管序：三联炮采用经典 左 -> 右 -> 中 错峰齐射，减少中管炮口冲击波干扰
+function getBarrelFireOrder(barrelCount: number): number[] {
+  if (barrelCount === 3) return [0, 2, 1];
+  if (barrelCount === 2) return [0, 1];
+  return [0];
+}
+
 export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDebug {
   const renderRef = useRef<WeaponRender | null>(null);
   const particleFxRef = useRef<ParticleFx | null>(null);
+  const previewTurretRef = useRef<PreviewTurret | null>(null);
+  const turretAngleRef = useRef(0);
   const projectilesRef = useRef<Projectile[]>([]);
   const markersRef = useRef<ShotMarker[]>([]);
   const timeRef = useRef(0);
-  const recoilRef = useRef(0);
+  const barrelRecoilsRef = useRef<number[]>([0, 0, 0]);
+  const pendingKicksRef = useRef<PendingBarrelKick[]>([]);
+  const barrelCursorRef = useRef(0);
   const targetAimRef = useRef(0);
 
   const [config, setConfig] = useState(DEFAULT_CONFIG);
@@ -81,7 +110,7 @@ export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDeb
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
-  // 向目标点开火：距离随机抖动，并触发与主游戏共用的炮口焰粒子
+  // 向目标点开火：主炮按真实多炮口坐标逐管发射并触发错峰独立后坐
   const fireAt = useCallback((target: { x: number; y: number }, distanceJitter = 0.18) => {
     const world = viewportRef.current;
     if (!world) return;
@@ -94,22 +123,60 @@ export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDeb
     const rawAngle = Math.atan2(dy, dx);
     // 主炮在预览页同样遵守后方 30% 盲区限制（超出 ±126° 不开火）
     if (isCannon && Math.abs(rawAngle) > DEFAULT_TURRET_HALF_ARC) return;
-    if (isCannon) {
-      targetAimRef.current = clamp(rawAngle, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
-      recoilRef.current = 1;
-    }
+
     const bounds = worldBounds(world);
     const scale = 1 + (Math.random() * 2 - 1) * distanceJitter;
     const aim = clampToBounds({ x: from.x + dx * scale, y: from.y + dy * scale }, bounds);
-    const turretSpec = isCannon ? getTurretSpec(turret) : null;
-    const projectiles = fireWeapon(weapon, { ...from, vx: 0, vy: 0 }, from, aim, {
-      salvo,
-      damage: turretSpec?.damage,
-      range: turretSpec?.range,
-      bend: isCannon ? bend : 0,
-      bounds,
-      onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
-    });
+
+    let projectiles: Projectile[] = [];
+    if (isCannon) {
+      const clampedAngle = clamp(rawAngle, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
+      targetAimRef.current = clampedAngle;
+      const turretSpec = getTurretSpec(turret);
+      const previewTurret = previewTurretRef.current;
+      const muzzleOffsets = previewTurret ? previewTurret.getMuzzleOffsets(turretAngleRef.current) : null;
+      const barrelCount = muzzleOffsets?.length ?? turretSpec.barrels;
+      const order = getBarrelFireOrder(barrelCount);
+
+      // 确保后坐数组长度与当前炮管数一致
+      while (barrelRecoilsRef.current.length < barrelCount) barrelRecoilsRef.current.push(0);
+      barrelRecoilsRef.current.length = barrelCount;
+
+      projectiles = [];
+      for (let i = 0; i < salvo; i++) {
+        const orderSlot = salvo === 1 ? barrelCursorRef.current++ % barrelCount : i % barrelCount;
+        const barrelIndex = order[orderSlot] ?? 0;
+        const offset = muzzleOffsets?.[barrelIndex];
+        const muzzleOverride = offset ? { x: from.x + offset.dx, y: from.y + offset.dy } : undefined;
+        const shot = fireWeaponShot(weapon, { ...from, vx: 0, vy: 0 }, from, aim, {
+          salvo,
+          shotIndex: i,
+          damage: turretSpec.damage,
+          range: turretSpec.range,
+          bend,
+          bounds,
+          muzzleOverride,
+          onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
+        });
+        projectiles.push(shot);
+
+        // 多联装每根炮管错峰 55ms 独立后坐，首管立即后坐
+        const staggerDelay = i === 0 ? 0 : Math.min(barrelCount - 1, i) * 0.055;
+        if (staggerDelay <= 0) {
+          barrelRecoilsRef.current[barrelIndex] = 1;
+        } else {
+          pendingKicksRef.current.push({ barrelIndex, delay: staggerDelay });
+        }
+      }
+    } else {
+      projectiles = fireWeapon(weapon, { ...from, vx: 0, vy: 0 }, from, aim, {
+        salvo,
+        bend: 0,
+        bounds,
+        onMuzzle: (point) => emitBurst(point.x, point.y, spec.muzzleParticles, spec.muzzleColor),
+      });
+    }
+
     for (const projectile of projectiles) projectilesRef.current.push(projectile);
     markersRef.current.unshift({ x: aim.x, y: aim.y, born: timeRef.current, kind: "shot" });
     if (markersRef.current.length > MARKER_COUNT) markersRef.current.length = MARKER_COUNT;
@@ -130,6 +197,7 @@ export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDeb
   const clear = useCallback(() => {
     projectilesRef.current.length = 0;
     markersRef.current.length = 0;
+    pendingKicksRef.current.length = 0;
     particleFxRef.current?.clear();
     renderRef.current?.clear();
     setLive(0);
@@ -147,8 +215,16 @@ export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDeb
   const actions = useMemo<WeaponsActions>(
     () => ({
       onWeaponChange: (weapon) => setConfig((c) => ({ ...c, weapon })),
-      onTurretChange: (turret) => setConfig((c) => ({ ...c, turret })),
+      onTurretChange: (turret) => {
+        const spec = getTurretSpec(turret);
+        pendingKicksRef.current.length = 0;
+        barrelRecoilsRef.current = Array.from({ length: spec.barrels }, () => 0);
+        setConfig((c) => ({ ...c, turret, salvo: spec.barrels }));
+      },
       onTeamChange: (team) => setConfig((c) => ({ ...c, team })),
+      onCameraViewChange: (cameraView) => setConfig((c) => ({ ...c, cameraView })),
+      onAutoElevationToggle: (autoElevation) => setConfig((c) => ({ ...c, autoElevation })),
+      onElevationChange: (elevationDeg) => setConfig((c) => ({ ...c, elevationDeg })),
       onSalvoChange: (salvo) => setConfig((c) => ({ ...c, salvo })),
       onBendChange: (bend) => setConfig((c) => ({ ...c, bend })),
       onPathToggle: (showPath) => {
@@ -178,10 +254,13 @@ export function useWeaponsDebug(viewport: PlaygroundViewport | null): WeaponsDeb
     onHit,
     renderRef,
     particleFxRef,
+    previewTurretRef,
+    turretAngleRef,
     projectilesRef,
     markersRef,
     timeRef,
-    recoilRef,
+    barrelRecoilsRef,
+    pendingKicksRef,
     targetAimRef,
     fireAt,
   };

@@ -5,7 +5,7 @@ import { P } from "../game/utils";
 import { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, type ShipHullSpec } from "./hull-spec";
 
 /** 内置基础舰种 */
-export type BuiltinShipClassId = "torpedoBoat" | "frigate" | "destroyer";
+export type BuiltinShipClassId = "torpedoBoat" | "frigate" | "destroyer" | "lightCruiser";
 
 /** 舰种标识：支持内置舰种与编辑器注册的自定义舰种 */
 export type ShipClassId = string;
@@ -16,8 +16,8 @@ export type ShipActionType = "torpedoBoat" | "frigate";
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
 
-/** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮 */
-export type ShipTurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127";
+/** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮，triple152=152mm三联炮 */
+export type ShipTurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127" | "triple152";
 
 /** 单个炮塔在舰体上的安装位置 */
 export interface ShipTurretSpec {
@@ -496,6 +496,179 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
       ],
     },
   },
+  // 轻巡洋舰（参考二战美国海军克利夫兰级 Cleveland-class）：4 座 152mm 三联装主炮（AB-XY 背负式），无鱼雷，中远程火力核心
+  lightCruiser: {
+    id: "lightCruiser",
+    nameKey: "ship.class.lightCruiser",
+    actionType: "frigate",
+    baseColors: { light: "#ffd27d", dark: "#9c6322" },
+    // 较弗莱彻级驱逐舰（194×35）大一圈，投影面积约 1.84 倍，长宽比 5.42
+    len: 260,
+    wid: 48,
+    maxHp: 1000,
+    // 稳健巡航：略慢于驱逐舰（0.88x），略快于护卫舰（0.72x）
+    cruiseFactor: P.normalFactor * 0.78,
+    cost: 40,
+    gunCooldownFactor: 1.0,
+    // 克利夫兰级 AB-XY 背负式 4 座 6"/47 Mark 16 152mm 三联装主炮（全舰 12 管齐射）
+    turrets: [
+      // 1号 (A)：舰首主甲板
+      { offsetRatio: 0.31, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78 },
+      // 2号 (B)：舰首背负高位炮塔
+      { offsetRatio: 0.195, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, zLift: 5.0 },
+      // 3号 (X)：舰尾背负高位炮塔
+      { offsetRatio: -0.28, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, facing: "aft", zLift: 5.0 },
+      // 4号 (Y)：舰尾主甲板
+      { offsetRatio: -0.39, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, facing: "aft" },
+    ],
+    // 历史克利夫兰级不装备鱼雷
+    torpedoSalvoMin: 0,
+    torpedoSalvoMax: 0,
+    sinkDuration: 10.0,
+    hull: {
+      bowLength: 52,
+      draft: 3.5,
+      waterlineHeight: 0.8,
+      freeboard: 8.8,
+      deckThick: 1.1,
+      barbetteHeight: 2.1,
+      turretRadius: 10.2,
+      turretBarrelLen: 26.0,
+      modules: [
+        // 1. 前阶梯式高大舰桥 + 露天翼桥 + Mk 37 主炮指挥仪（前缘留出未来副炮位置）
+        {
+          id: "bridge",
+          kind: "bridge",
+          xRatio: 0.075,
+          lenRatio: 0.092,
+          widRatio: 0.5,
+          height: 14.2,
+          tier1Ratio: 0.48,
+          wings: { lenScale: 0.46, widRatio: 0.78, height: 1.4, xShiftRatio: 0.08, zOffset: 0.55 },
+          tier2: { lenScale: 0.62, widScale: 0.68, xShiftRatio: 0.05 },
+        },
+        {
+          kind: "box",
+          mountOn: "bridge",
+          xRatio: 0.015,
+          len: 5.6,
+          wid: 4.4,
+          height: 2.2,
+          color: "roof",
+        },
+        // 2. 高大前主桅（挂载长旒）
+        {
+          kind: "mast",
+          mountOn: "bridge",
+          xRatio: -0.016,
+          height: 13.5,
+          baseDia: 2.2,
+          yardWidRatio: 0.44,
+        },
+        // 3. 克利夫兰级标志性双烟囱（间距拉开，留出舯部空间）
+        {
+          kind: "funnel",
+          xRatio: -0.01,
+          widRatio: 0.2,
+          height: 10.8,
+          capHeight: 1.1,
+          capZOffset: 0.4,
+        },
+        {
+          kind: "funnel",
+          xRatio: -0.105,
+          widRatio: 0.19,
+          height: 10.2,
+          capHeight: 1.05,
+          capZOffset: 0.36,
+        },
+        // 4. 舯部双舷副炮预留平台（未来可安装双联 127mm 副炮）与舰载小艇
+        {
+          kind: "box",
+          xRatio: -0.055,
+          yRatio: 0.36,
+          mirrorY: true,
+          len: 16.0,
+          wid: 5.4,
+          height: 1.8,
+          color: "barbette",
+        },
+        {
+          kind: "box",
+          xRatio: -0.055,
+          yRatio: 0.22,
+          mirrorY: true,
+          len: 10.5,
+          wid: 3.4,
+          height: 2.2,
+          zLift: 1.4,
+          color: "lifeboat",
+        },
+        // 5. 前 2 号 (B) 炮塔背负座台
+        {
+          kind: "box",
+          xRatio: 0.195,
+          len: 22.0,
+          widRatio: 0.48,
+          height: 4.6,
+          color: "bridge",
+        },
+        // 6. 后舰桥指挥塔 + 后指挥仪 + 后桅（承载军舰旗）
+        {
+          id: "aftHouse",
+          kind: "box",
+          xRatio: -0.185,
+          lenRatio: 0.075,
+          widRatio: 0.46,
+          height: 7.4,
+          color: "bridge",
+        },
+        {
+          kind: "box",
+          mountOn: "aftHouse",
+          xRatio: -0.008,
+          len: 4.8,
+          wid: 3.8,
+          height: 2.0,
+          color: "roof",
+        },
+        {
+          kind: "mast",
+          mountOn: "aftHouse",
+          xRatio: 0.01,
+          height: 9.2,
+          baseDia: 1.6,
+          yardWidRatio: 0.3,
+        },
+        // 7. 后 3 号 (X) 炮塔背负座台
+        {
+          kind: "box",
+          xRatio: -0.28,
+          len: 22.0,
+          widRatio: 0.48,
+          height: 4.6,
+          color: "bridge",
+        },
+        // 8. 舰首 V 形防浪板
+        {
+          kind: "breakwater",
+          xRatio: 0.405,
+          halfSpanWidRatio: 0.24,
+        },
+        // 9. 舰尾水上机弹射滑轨底座
+        {
+          kind: "box",
+          xRatio: -0.468,
+          yRatio: 0.22,
+          mirrorY: true,
+          len: 10.5,
+          wid: 2.6,
+          height: 1.5,
+          color: "barbette",
+        },
+      ],
+    },
+  },
 };
 
 /** 运行时舰种注册表（初始包含内置舰种，支持编辑器注册/更新自定义舰种） */
@@ -503,13 +676,14 @@ const shipClassRegistry = new Map<string, ShipClassSpec>([
   ["torpedoBoat", SHIP_CLASS_SPECS.torpedoBoat],
   ["frigate", SHIP_CLASS_SPECS.frigate],
   ["destroyer", SHIP_CLASS_SPECS.destroyer],
+  ["lightCruiser", SHIP_CLASS_SPECS.lightCruiser],
 ]);
 
 /** 全部内置舰种（按展示顺序） */
-export const SHIP_CLASS_IDS: BuiltinShipClassId[] = ["torpedoBoat", "frigate", "destroyer"];
+export const SHIP_CLASS_IDS: BuiltinShipClassId[] = ["torpedoBoat", "frigate", "destroyer", "lightCruiser"];
 
 export function isBuiltinShipClass(id: string): id is BuiltinShipClassId {
-  return id === "torpedoBoat" || id === "frigate" || id === "destroyer";
+  return id === "torpedoBoat" || id === "frigate" || id === "destroyer" || id === "lightCruiser";
 }
 
 /** 注册或覆盖一个舰种配置（供编辑器或自定义预设使用） */

@@ -5,6 +5,8 @@
 //   3. 索敌时如果目标很远（>900px）且身边有友舰，有 70% 概率观望 5 秒：
 //      期间在友舰附近游弋、不主动追击；目标逼近 / 队友受威胁 / 友舰走散时提前解除。
 import type { Ship } from "../ship";
+import { getShipClassSpec } from "../ship-class";
+import { resolveTurretSpec } from "../turret-controller";
 import { getGameInstance } from "../../game/Game";
 import { SmallShipAction } from "./SmallShipAction";
 import type { ActionDisplayState, ActionIntent } from "./ActionMode";
@@ -54,8 +56,14 @@ export class FrigateAction extends SmallShipAction {
     this.spacingAlly = null;
   }
 
-  protected override orbitRadius(_ship: Ship): number {
-    return this.engageOrbitRadius;
+  protected override orbitRadius(ship: Ship): number {
+    const spec = ship.spec ?? getShipClassSpec(ship.shipClass);
+    let maxRange = 0;
+    for (let i = 0; i < spec.turrets.length; i++) {
+      const range = resolveTurretSpec(spec, i).range;
+      if (range > maxRange) maxRange = range;
+    }
+    return Math.max(this.engageOrbitRadius, Math.round(maxRange * 0.8));
   }
 
   protected override onTargetChanged(ship: Ship): void {

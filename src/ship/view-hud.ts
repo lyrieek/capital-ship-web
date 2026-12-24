@@ -286,10 +286,11 @@ export function createShipViewHud(): ShipViewHud {
         speedValue.text = speedText;
       }
 
+      const hasTorpedo = ship.torpedoSalvoMax > 0;
       const torpCd = Math.max(0, ship.torpCD);
       const torpReady = torpCd <= READY_EPSILON;
-      const torpCdText = torpReady ? i18n.t("shipHud.panel.ready") : `${torpCd.toFixed(1)}s`;
-      const torpCdColor = torpReady ? "#34d399" : "#fbbf24";
+      const torpCdText = hasTorpedo ? (torpReady ? i18n.t("shipHud.panel.ready") : `${torpCd.toFixed(1)}s`) : "—";
+      const torpCdColor = hasTorpedo ? (torpReady ? "#34d399" : "#fbbf24") : "#94a3b8";
       if (torpCdText !== lastTorpCdText) {
         lastTorpCdText = torpCdText;
         torpCdValue.text = torpCdText;
