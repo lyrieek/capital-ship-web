@@ -66,7 +66,7 @@ export interface WeaponsDebug {
 
 const DEFAULT_CONFIG = {
   weapon: "shell" as WeaponId,
-  turret: "triple152" as TurretVariant,
+  turret: "triple203" as TurretVariant,
   team: "blue" as DebugTeam,
   cameraView: "top" as WeaponsCameraView,
   autoElevation: true,

@@ -196,19 +196,17 @@ function bindShipCameraEvents(
   };
 }
 
+const BUILTIN_DISPLAY_NAMES: Record<string, { red: { name: string; nameKey: string }; blue: { name: string; nameKey: string } }> = {
+  torpedoBoat: { red: { name: "红-鱼雷艇", nameKey: "shipHud.names.redTb" }, blue: { name: "蓝-鱼雷艇", nameKey: "shipHud.names.blueTb" } },
+  frigate: { red: { name: "红-护航舰", nameKey: "shipHud.names.redFf" }, blue: { name: "蓝-护航舰", nameKey: "shipHud.names.blueFf" } },
+  destroyer: { red: { name: "红-驱逐舰", nameKey: "shipHud.names.redDd" }, blue: { name: "蓝-驱逐舰", nameKey: "shipHud.names.blueDd" } },
+  lightCruiser: { red: { name: "红-轻巡洋舰", nameKey: "shipHud.names.redCl" }, blue: { name: "蓝-轻巡洋舰", nameKey: "shipHud.names.blueCl" } },
+  heavyCruiser: { red: { name: "红-重巡洋舰", nameKey: "shipHud.names.redCa" }, blue: { name: "蓝-重巡洋舰", nameKey: "shipHud.names.blueCa" } },
+};
+
 function getShipDisplayName(classId: ShipClassId, team: "red" | "blue", t: (key: string) => string): { name: string; nameKey?: string } {
-  if (classId === "torpedoBoat") {
-    return team === "red" ? { name: "红-鱼雷艇", nameKey: "shipHud.names.redTb" } : { name: "蓝-鱼雷艇", nameKey: "shipHud.names.blueTb" };
-  }
-  if (classId === "frigate") {
-    return team === "red" ? { name: "红-护卫舰", nameKey: "shipHud.names.redFf" } : { name: "蓝-护卫舰", nameKey: "shipHud.names.blueFf" };
-  }
-  if (classId === "destroyer") {
-    return team === "red" ? { name: "红-驱逐舰", nameKey: "shipHud.names.redDd" } : { name: "蓝-驱逐舰", nameKey: "shipHud.names.blueDd" };
-  }
-  if (classId === "lightCruiser") {
-    return team === "red" ? { name: "红-轻巡洋舰", nameKey: "shipHud.names.redCl" } : { name: "蓝-轻巡洋舰", nameKey: "shipHud.names.blueCl" };
-  }
+  const builtin = BUILTIN_DISPLAY_NAMES[classId];
+  if (builtin) return builtin[team];
   const spec = getShipClassSpec(classId);
   const className = spec.name ?? t(spec.nameKey);
   const prefix = team === "red" ? t("ship.teamRed") : t("ship.teamBlue");
@@ -239,7 +237,7 @@ function createFilteredShips(classFilter: ShipClassFilter, teamFilter: ShipTeamF
     for (let i = 0; i < count; i++) {
       const classId = classes[i];
       const { name, nameKey } = getShipDisplayName(classId, team, t);
-      const isLarge = classId === "destroyer" || classId === "lightCruiser";
+      const isLarge = classId === "destroyer" || classId === "lightCruiser" || classId === "heavyCruiser";
       const xOffset = count > 1 && !isSingleTeam && !isLarge ? (i % 2 === 0 ? -70 : 60) * dir : 0;
       result.push(
         createShip({

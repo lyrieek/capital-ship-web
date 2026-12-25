@@ -8,6 +8,7 @@ export { TorpedoBoat } from "./classes/TorpedoBoat";
 export { Frigate } from "./classes/Frigate";
 export { Destroyer } from "./classes/Destroyer";
 export { LightCruiser } from "./classes/LightCruiser";
+export { HeavyCruiser } from "./classes/HeavyCruiser";
 export {
   SHIP_CLASS_IDS,
   SHIP_CLASS_SPECS,

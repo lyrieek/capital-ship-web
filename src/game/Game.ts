@@ -194,7 +194,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
       this.record.reset(this.ships, this.time);
     },
 
-    fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
+    fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant, scatterScale = 1) {
       const spec = getWeaponSpec("shell");
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
@@ -204,6 +204,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
       const perpX = -Math.sin(aimAngle);
       const perpY = Math.cos(aimAngle);
       const barrelSpacing = barrels === 3 ? 3.8 : barrels === 2 ? 3.2 : 0;
+      const scatter = spec.scatter * scatterScale;
       const bounds = { width: W, height: H, margin: 20 };
       for (let i = 0; i < barrels; i++) {
         const lateral = (i - (barrels - 1) / 2) * barrelSpacing;
@@ -213,6 +214,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
           shotIndex: i,
           damage: turret?.damage,
           range: turret?.range,
+          scatter,
           bounds,
           onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
         });
@@ -244,7 +246,8 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
     },
 
     // 向世界坐标点开火主炮（不预测目标，直取给定点）
-    fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant) {
+    fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant, scatterScale = 1) {
+      const spec = getWeaponSpec("shell");
       const turret = turretVariant ? getTurretSpec(turretVariant) : undefined;
       const origin = from ?? { x: ship.x, y: ship.y };
       const barrels = turret?.barrels ?? 1;
@@ -252,6 +255,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
       const perpX = -Math.sin(aimAngle);
       const perpY = Math.cos(aimAngle);
       const barrelSpacing = barrels === 3 ? 3.8 : barrels === 2 ? 3.2 : 0;
+      const scatter = spec.scatter * scatterScale;
       const bounds = { width: W, height: H, margin: 20 };
       for (let i = 0; i < barrels; i++) {
         const lateral = (i - (barrels - 1) / 2) * barrelSpacing;
@@ -266,6 +270,7 @@ export function initializeGame(map: GameMap, fleets?: FleetShips, options?: Init
             shotIndex: i,
             damage: turret?.damage,
             range: turret?.range,
+            scatter,
             bounds,
             onMuzzle: (point, angle) => emitMuzzleBlast(point.x, point.y, angle),
           },

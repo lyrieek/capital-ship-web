@@ -12,7 +12,7 @@ import { createHpChart, type HpChartController } from "./battle-result-chart";
 import { fillResultsTable, formatDuration, makeText, TABLE_PADDING, toggleSort, type SortState, type Translate } from "./battle-result-table";
 import { createScoreTooltip, type ScoreTooltipController } from "./battle-result-tooltip";
 
-const PANEL_WIDTH = 1048;
+const PANEL_WIDTH = 1118;
 
 interface WinnerTheme {
   accent: string;

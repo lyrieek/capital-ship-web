@@ -243,7 +243,12 @@ function resolveEnsignAnchor(
     } else if (mod.kind === "mast") {
       zTop = zBase - mod.height * shipSize;
       if (mod.id === "ensignMast") {
-        // 挂载在细长后副桅中上部（斜桁位置），既避免与舰炮穿模又无需笨重底座
+        // 巡洋舰/重巡后桅带中部探照灯平台与斜桁：军舰旗顺沿斜桁后端挂出，避免穿模平台
+        if (mod.style === "cruiserAft" || mod.style === "heavyCruiserAft") {
+          const aftOffset = mod.style === "heavyCruiserAft" ? 3.2 : 2.5;
+          return { x: baseX - aftOffset * shipSize, y: (mod.yRatio ?? 0) * wid, zBase: zBase - mod.height * 0.58 * shipSize };
+        }
+        // 驱逐舰细长后副桅中上部（斜桁位置），既避免与舰炮穿模又无需笨重底座
         return { x: baseX, y: (mod.yRatio ?? 0) * wid, zBase: zBase - mod.height * 0.42 * shipSize };
       }
     } else if (mod.kind === "box") {

@@ -3,7 +3,7 @@ import type { HpKillEvent, HpSample, HpTimelineSnapshot } from "../game/BattleRe
 import { formatDuration, makeText, RESULT_FONT_FAMILY, type Translate } from "./battle-result-table";
 
 export const HP_CHART_HEIGHT = 138;
-const CHART_PLOT_WIDTH = 948;
+const CHART_PLOT_WIDTH = 1018;
 const CHART_PLOT_HEIGHT = 94;
 const DPR = 2;
 

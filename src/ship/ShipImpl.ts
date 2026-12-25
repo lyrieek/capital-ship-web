@@ -27,6 +27,7 @@ import {
   turnTurretsTowardPoint,
   turnTurretsTowardTarget,
   updateAimOrder,
+  updateFireControlRanging,
   type TurretHost,
 } from "./turret-controller";
 import { fireManualTorpedo as launchManualTorpedo, tryAutoTorpedo, updateTorpedoVolley, type TorpedoHost } from "./torpedo-controller";
@@ -115,6 +116,11 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
   manualControl = false;
   manualAim: SailOrder | null = null;
   aimOrderAge = 0;
+  rangingTarget: CombatTarget | null = null;
+  rangingPoint: SailOrder | null = null;
+  rangingSalvos = 0;
+  rangingStepTimer = 0;
+  rangingIdleTimer = 0;
   manualTorpedoHold: boolean;
 
   evasionBehavior: EvasionBehavior;
@@ -357,6 +363,7 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
   }
 
   private updateWeapons(dt: number): void {
+    updateFireControlRanging(this, dt);
     const rate = this.state === "normal" ? 1 : P.firePenalty;
     for (let i = 0; i < this.turretCDs.length; i++) {
       this.turretCDs[i] -= dt * rate;
@@ -401,6 +408,11 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
       this.torpVolley = null;
       this.aimOrder = null;
       this.aimOrderAge = 0;
+      this.rangingTarget = null;
+      this.rangingPoint = null;
+      this.rangingSalvos = 0;
+      this.rangingStepTimer = 0;
+      this.rangingIdleTimer = 0;
       this.manualControl = false;
       this.manualAim = null;
       this.manualTorpedoHold = false;

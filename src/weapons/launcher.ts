@@ -11,8 +11,8 @@ const BARREL_LIGHT = "#aeb7bf";
 const BARREL_HI = "#c8d0d7";
 const BORE = "#1c2126";
 
-/** 炮塔型号：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮，triple152=152mm三联炮 */
-export type TurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127" | "triple152";
+/** 炮塔型号：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮，triple152=152mm三联炮，triple203=203mm三联炮 */
+export type TurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127" | "triple152" | "triple203";
 
 // 一门炮管的几何参数（炮塔局部坐标，x 朝炮口方向）
 interface BarrelGeometry {
@@ -356,13 +356,31 @@ function paintMuzzleFlash(ctx: CanvasRenderingContext2D, geo: BarrelGeometry, ra
 
 function makeBarrelGeometry(radius: number, barrelLen: number, recoil: number, variant: TurretVariant): BarrelGeometry {
   const isLight = variant === "light";
-  const isMulti = variant === "twin" || variant === "twin127" || variant === "triple152";
+  const isMulti = variant === "twin" || variant === "twin127" || variant === "triple152" || variant === "triple203";
   const kick = -recoil * Math.max(2, radius * 0.35);
   return {
     start: isLight ? kick - radius * 0.22 : kick + radius * 0.32,
-    tip: isLight ? kick + barrelLen * 0.88 : variant === "triple152" ? kick + barrelLen * 1.14 : kick + barrelLen,
-    breechHalf: isLight ? Math.max(1.8, radius * 0.25) : isMulti ? Math.max(2.0, radius * 0.24) : Math.max(2.4, radius * 0.35),
-    barrelHalf: isLight ? Math.max(1.4, radius * 0.18) : isMulti ? Math.max(1.5, radius * 0.17) : Math.max(1.9, radius * 0.25),
+    tip: isLight
+      ? kick + barrelLen * 0.88
+      : variant === "triple203"
+        ? kick + barrelLen * 1.22
+        : variant === "triple152"
+          ? kick + barrelLen * 1.14
+          : kick + barrelLen,
+    breechHalf: isLight
+      ? Math.max(1.8, radius * 0.25)
+      : variant === "triple203"
+        ? Math.max(2.3, radius * 0.27)
+        : isMulti
+          ? Math.max(2.0, radius * 0.24)
+          : Math.max(2.4, radius * 0.35),
+    barrelHalf: isLight
+      ? Math.max(1.4, radius * 0.18)
+      : variant === "triple203"
+        ? Math.max(1.7, radius * 0.19)
+        : isMulti
+          ? Math.max(1.5, radius * 0.17)
+          : Math.max(1.9, radius * 0.25),
     muzzleLen: isLight ? Math.max(1.8, radius * 0.38) : Math.max(2.5, Math.min(barrelLen * 0.17, radius * 0.72)),
     line: Math.max(0.6, radius * 0.06),
   };
@@ -385,7 +403,7 @@ export function paintTurretHouse(
   if (variant === "light") {
     paintLightTurretBase(ctx, radius, light, dark);
   } else {
-    paintHeavyTurretBase(ctx, radius, light, dark, variant === "twin" || variant === "twin127" || variant === "triple152");
+    paintHeavyTurretBase(ctx, radius, light, dark, variant === "twin" || variant === "twin127" || variant === "triple152" || variant === "triple203");
   }
   ctx.restore();
 }
@@ -407,7 +425,13 @@ export function paintTurretBarrel(
 
   const geo = makeBarrelGeometry(radius, barrelLen, recoil, variant);
   const offsets =
-    variant === "triple152" ? [-radius * 0.34, 0, radius * 0.34] : variant === "twin" || variant === "twin127" ? [-radius * 0.3, radius * 0.3] : [0];
+    variant === "triple203"
+      ? [-radius * 0.38, 0, radius * 0.38]
+      : variant === "triple152"
+        ? [-radius * 0.34, 0, radius * 0.34]
+        : variant === "twin" || variant === "twin127"
+          ? [-radius * 0.3, radius * 0.3]
+          : [0];
   for (const oy of offsets) {
     ctx.save();
     ctx.translate(0, oy);

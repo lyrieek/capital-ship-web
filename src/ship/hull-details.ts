@@ -68,69 +68,88 @@ export interface HullDetailMetrics extends HullContourParams {
   turretZones?: readonly { x: number; radius: number }[];
 }
 
-/**
- * 舰体 11 边形流线凸多边形轮廓（逆时针）：
- * 尖锐曲线过渡船首 + 平行舯部 + 收窄船尾（消除平头方砖感）。
- */
-export function buildHullPolygon(p: HullContourParams, scaleXY = 1): [number, number][] {
-  const hl = (p.len / 2) * scaleXY;
-  const hw = (p.wid / 2) * scaleXY;
-  const bowScaled = Math.min(p.bow * scaleXY, hl * 0.96);
-  const sternScaled = Math.min(p.sternLen * scaleXY, Math.max(0, p.len * scaleXY - bowScaled - p.len * scaleXY * 0.14));
-  const sternRatio = Math.max(0.35, Math.min(0.95, p.sternWidthRatio));
-
-  const bowShoulderX = hl - bowScaled;
-  const bowMidX = hl - bowScaled * 0.48;
-  const bowMidHW = hw * 0.58;
-
-  const sternStartX = -hl + sternScaled;
-  const sternMidX = -hl + sternScaled * 0.38;
-  const sternHW = hw * sternRatio;
-  const sternMidHW = hw * (sternRatio + (1 - sternRatio) * 0.62);
-
-  return [
-    [-hl, -sternHW],
-    [sternMidX, -sternMidHW],
-    [sternStartX, -hw],
-    [bowShoulderX, -hw],
-    [bowMidX, -bowMidHW],
-    [hl, 0],
-    [bowMidX, bowMidHW],
-    [bowShoulderX, hw],
-    [sternStartX, hw],
-    [sternMidX, sternMidHW],
-    [-hl, sternHW],
-  ];
+function paintUniformColor(mesh: Mesh, color: Color3): void {
+  const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
+  if (!positions) return;
+  const count = positions.length / 3;
+  const colors = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    colors[i * 4] = color.r;
+    colors[i * 4 + 1] = color.g;
+    colors[i * 4 + 2] = color.b;
+    colors[i * 4 + 3] = 1;
+  }
+  mesh.setVerticesData(VertexBuffer.ColorKind, colors);
+  mesh.useVertexColors = true;
 }
 
-/** 根据舰体 11 边形流线轮廓计算指定 X 处的局部半宽 */
+const HULL_AFT_STATIONS = [1.0, 0.92, 0.78, 0.6, 0.4, 0.2] as const;
+const HULL_FWD_STATIONS = [0.2, 0.4, 0.58, 0.74, 0.87, 0.95] as const;
+const HULL_FWD_CURVE_EXP = 2.75;
+const HULL_AFT_CURVE_EXP = 2.25;
+
+function hullBeamPeakX(p: HullContourParams, scaleXY = 1): number {
+  const hl = (p.len / 2) * scaleXY;
+  const bowScaled = Math.min(p.bow * scaleXY, hl * 0.96);
+  const sternScaled = Math.min(p.sternLen * scaleXY, Math.max(0, p.len * scaleXY - bowScaled - p.len * scaleXY * 0.14));
+  return Math.max(-hl * 0.22, Math.min(hl * 0.12, (sternScaled - bowScaled) * 0.5));
+}
+
+/** 根据舰体连续曲边轮廓计算指定 X 处的局部半宽（C¹ 平滑、全段严格上凸） */
 function hullHalfWidthAtX(x: number, p: HullContourParams): number {
   const hl = p.len / 2;
   const hw = p.wid / 2;
+  if (x >= hl) return 0;
   const sternRatio = Math.max(0.35, Math.min(0.95, p.sternWidthRatio));
-  const bowShoulderX = hl - p.bow;
-  const bowMidX = hl - p.bow * 0.48;
-  const sternStartX = -hl + p.sternLen;
-  const sternMidX = -hl + p.sternLen * 0.38;
+  if (x <= -hl) return hw * sternRatio;
 
-  if (x >= hl || x <= -hl) return 0;
-  if (x > bowMidX) {
-    const t = (hl - x) / Math.max(0.001, hl - bowMidX);
-    return hw * 0.58 * t;
+  const xPeak = hullBeamPeakX(p, 1);
+  if (x >= xPeak) {
+    const t = Math.max(0, Math.min(1, (x - xPeak) / Math.max(0.001, hl - xPeak)));
+    return hw * (1 - t ** HULL_FWD_CURVE_EXP);
   }
-  if (x > bowShoulderX) {
-    const t = (x - bowShoulderX) / Math.max(0.001, bowMidX - bowShoulderX);
-    return hw * (1 - (1 - 0.58) * t);
+  const t = Math.max(0, Math.min(1, (xPeak - x) / Math.max(0.001, hl + xPeak)));
+  return hw * (1 - (1 - sternRatio) * t ** HULL_AFT_CURVE_EXP);
+}
+
+/**
+ * 舰体 27 边形连续流线凸多边形轮廓（逆时针）：
+ * 舯部最大船宽处自然鼓出，向舰首与舰尾均采用连续凸幂曲线平滑收拢，
+ * 消除中段平直方砖舷边与肩部折角，同时严格保持凸多边形以适配扇形封盖。
+ */
+export function buildHullPolygon(p: HullContourParams, scaleXY = 1): [number, number][] {
+  const hl = (p.len / 2) * scaleXY;
+  const xPeak = hullBeamPeakX(p, scaleXY);
+  const scaledParams: HullContourParams =
+    scaleXY === 1
+      ? p
+      : {
+          len: p.len * scaleXY,
+          wid: p.wid * scaleXY,
+          bow: p.bow * scaleXY,
+          sternLen: p.sternLen * scaleXY,
+          sternWidthRatio: p.sternWidthRatio,
+        };
+
+  const aftSpan = hl + xPeak;
+  const fwdSpan = hl - xPeak;
+
+  // 从船尾到船首采样单侧 X 坐标（不含船首尖点）
+  const xs: number[] = [];
+  for (const t of HULL_AFT_STATIONS) xs.push(xPeak - aftSpan * t);
+  xs.push(xPeak);
+  for (const t of HULL_FWD_STATIONS) xs.push(xPeak + fwdSpan * t);
+
+  const pts: [number, number][] = [];
+  for (const x of xs) {
+    pts.push([x, -hullHalfWidthAtX(x, scaledParams)]);
   }
-  if (x >= sternStartX) return hw;
-  if (x >= sternMidX) {
-    const t = (sternStartX - x) / Math.max(0.001, sternStartX - sternMidX);
-    const midRatio = sternRatio + (1 - sternRatio) * 0.62;
-    return hw * (1 - (1 - midRatio) * t);
+  pts.push([hl, 0]);
+  for (let i = xs.length - 1; i >= 0; i--) {
+    const x = xs[i];
+    pts.push([x, hullHalfWidthAtX(x, scaledParams)]);
   }
-  const t = (sternMidX - x) / Math.max(0.001, sternMidX + hl);
-  const midRatio = sternRatio + (1 - sternRatio) * 0.62;
-  return hw * (midRatio - (midRatio - sternRatio) * t);
+  return pts;
 }
 
 /**
@@ -159,7 +178,7 @@ export function buildForecastlePolygon(p: HullContourParams, startX: number, sca
 
 /** 创建甲板表面肌理：防滑走道板、舰首锚机与锚链、系缆桩、舷侧护板、舱盖 */
 export function buildDeckAndHullDetails(name: string, scene: Scene, m: HullDetailMetrics, b: HullDetailBuilders): Mesh[] {
-  const { len, wid, bow, sternLen, zDeckTop, zFreeboardTop, shipSize } = m;
+  const { len, wid, zDeckTop, zFreeboardTop, shipSize } = m;
   const fcStartX = m.forecastleStartX;
   const fcH = m.forecastleHeight ?? 0;
   const deckZAt = (x: number) => (fcStartX !== undefined && x >= fcStartX ? zDeckTop - fcH : zDeckTop);
@@ -282,26 +301,26 @@ export function buildDeckAndHullDetails(name: string, scene: Scene, m: HullDetai
     }
   }
 
-  // 5. 舷侧水平防擦装甲条（仅覆盖平行舯部，避免伸出收窄船尾）
+  // 5. 舷侧水平防擦装甲条（分段顺沿弯曲舷缘贴合，避免直条悬空）
   const railZ = zFreeboardTop + 0.55 * shipSize;
-  const railStart = -len / 2 + sternLen + 1.5 * shipSize;
-  const railEnd = len / 2 - bow - 1.5 * shipSize;
-  const railLen = Math.max(4 * shipSize, railEnd - railStart);
-  const railX = (railStart + railEnd) / 2;
+  const railStations = [-0.36, -0.24, -0.12, 0, 0.12, 0.24];
   for (const side of [-1, 1] as const) {
-    parts.push(
-      b.makeFlatBox(
-        `${name}_rubRail_${side}`,
-        scene,
-        railLen,
-        0.42 * shipSize,
-        0.38 * shipSize,
-        railX,
-        side * (wid / 2 + 0.08 * shipSize),
-        railZ,
-        RUB_RAIL_COLOR,
-      ),
-    );
+    for (let i = 0; i < railStations.length - 1; i++) {
+      const x0 = railStations[i] * len;
+      const x1 = railStations[i + 1] * len;
+      const y0 = side * (hullHalfWidthAtX(x0, m) + 0.08 * shipSize);
+      const y1 = side * (hullHalfWidthAtX(x1, m) + 0.08 * shipSize);
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const segLen = Math.hypot(dx, dy) + 0.2 * shipSize;
+      const seg = MeshBuilder.CreateBox(`${name}_rubRail_${side}_${i}`, { width: segLen, height: 0.42 * shipSize, depth: 0.38 * shipSize }, scene);
+      seg.rotation.z = Math.atan2(dy, dx);
+      seg.position.set((x0 + x1) / 2, (y0 + y1) / 2, railZ);
+      seg.bakeCurrentTransformIntoVertices();
+      seg.convertToFlatShadedMesh();
+      paintUniformColor(seg, RUB_RAIL_COLOR);
+      parts.push(seg);
+    }
   }
 
   // 6. 甲板检修小舱盖（避开炮塔与首楼接缝，贴合靠舷开阔甲板）
@@ -417,21 +436,6 @@ export function buildStreamlinedBridgeParts(name: string, scene: Scene, o: Strea
     ...buildBridgeWindowSlit(`${name}_win`, scene, upperX, y, zUpperMid, upperLen, upperWid, upperH, b),
     b.makeFlatBox(`${name}_visor`, scene, upperLen * 0.32, upperWid * 1.04, 0.28 * shipSize, upperX + upperLen * 0.42, y, zBase - height, roofColor),
   ];
-}
-
-function paintUniformColor(mesh: Mesh, color: Color3): void {
-  const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
-  if (!positions) return;
-  const count = positions.length / 3;
-  const colors = new Float32Array(count * 4);
-  for (let i = 0; i < count; i++) {
-    colors[i * 4] = color.r;
-    colors[i * 4 + 1] = color.g;
-    colors[i * 4 + 2] = color.b;
-    colors[i * 4 + 3] = 1;
-  }
-  mesh.setVerticesData(VertexBuffer.ColorKind, colors);
-  mesh.useVertexColors = true;
 }
 
 /** 构建船首 V 形防浪板 */

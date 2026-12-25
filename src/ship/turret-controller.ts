@@ -28,12 +28,28 @@ const SHELL_SAFETY_MARGIN = 18;
 const AIM_ORDER_TIMEOUT = 1.6;
 // E 模式下鼠标相对集火点偏离超过该角度（~10°）时，取消旧锁定并跟随实时鼠标
 const MANUAL_AIM_CANCEL_ANGLE = 0.18;
+// 校射齐射合并窗口（秒）：同轮齐射内所有炮塔共享当前校射档位，窗口结束后进入下一更精准档位
+const RANGING_SALVO_WINDOW = 1.4;
+// 校射脱锁超时（秒）：连续超过该时长未向同一目标开火时重置校射进度
+const RANGING_RESET_TIMEOUT = 12.0;
+// 手动集火/E 模式校射判定半径（像素）：新落点距上次齐射落点在此范围内视为持续校射同一目标区域
+const RANGING_MANUAL_AREA_RADIUS = 360;
 
 /** 火控模块对舰船的最小可写视图 */
 export interface TurretHost extends Ship {
   readonly spec: ShipClassSpec;
   turretCDs: number[];
   aimOrderAge: number;
+  /** 校射当前锁定的目标对象 */
+  rangingTarget: CombatTarget | null;
+  /** 手动集火模式下上一次校射的瞄准点 */
+  rangingPoint: SailOrder | null;
+  /** 已完成的校射轮数（0 = 首轮试射，1 = 第二轮修正，2+ = 锁定收束） */
+  rangingSalvos: number;
+  /** 当前齐射合并窗口剩余计时（秒）；归零时推进一档校射精度 */
+  rangingStepTimer: number;
+  /** 距离上次校射开火的静默时长（秒） */
+  rangingIdleTimer: number;
 }
 
 /** 取指定炮塔的公共火炮规格 */
@@ -153,7 +169,81 @@ export function getManualAimStatus(host: TurretHost, x: number, y: number): Manu
   return { inArc, aimed, ready, convergence };
 }
 
-function isShellPathClear(host: TurretHost, from: { x: number; y: number }, aim: { x: number; y: number }): boolean {
+function resetRanging(host: TurretHost): void {
+  host.rangingTarget = null;
+  host.rangingPoint = null;
+  host.rangingSalvos = 0;
+  host.rangingStepTimer = 0;
+  host.rangingIdleTimer = 0;
+}
+
+/** 每帧推进火控校射计时：齐射窗口结束后收敛一档散布，长时间脱战或目标沉没则重置 */
+export function updateFireControlRanging(host: TurretHost, dt: number): void {
+  const table = host.spec.rangingScatterMultipliers;
+  if (!table || table.length === 0) return;
+
+  if (host.rangingTarget && !host.rangingTarget.alive) {
+    resetRanging(host);
+    return;
+  }
+
+  if (!host.rangingTarget && !host.rangingPoint) return;
+
+  host.rangingIdleTimer += dt;
+  if (host.rangingIdleTimer >= RANGING_RESET_TIMEOUT) {
+    resetRanging(host);
+    return;
+  }
+
+  if (host.rangingStepTimer > 0) {
+    host.rangingStepTimer = Math.max(0, host.rangingStepTimer - dt);
+    if (host.rangingStepTimer === 0) {
+      host.rangingSalvos = Math.min(table.length - 1, host.rangingSalvos + 1);
+    }
+  }
+}
+
+function resolveRangingScatterScale(host: TurretHost, target: CombatTarget | null, point: SailOrder): number {
+  const table = host.spec.rangingScatterMultipliers;
+  if (!table || table.length === 0) return 1;
+
+  if (target) {
+    if (host.rangingTarget !== target) {
+      resetRanging(host);
+      host.rangingTarget = target;
+    }
+  } else if (
+    !host.rangingPoint ||
+    host.rangingTarget !== null ||
+    Math.hypot(point.x - host.rangingPoint.x, point.y - host.rangingPoint.y) > RANGING_MANUAL_AREA_RADIUS
+  ) {
+    resetRanging(host);
+    host.rangingPoint = { x: point.x, y: point.y };
+  }
+
+  const index = Math.min(table.length - 1, host.rangingSalvos);
+  return table[index] ?? 1;
+}
+
+function recordRangingShot(host: TurretHost, target: CombatTarget | null, point: SailOrder): void {
+  const table = host.spec.rangingScatterMultipliers;
+  if (!table || table.length === 0) return;
+
+  if (target) {
+    host.rangingTarget = target;
+    host.rangingPoint = null;
+  } else {
+    host.rangingTarget = null;
+    host.rangingPoint = { x: point.x, y: point.y };
+  }
+  host.rangingIdleTimer = 0;
+  // 同一轮齐射中仅在首门炮开火时启动收束计时，避免同轮第 2/3 座炮塔提前享受下一轮精度
+  if (host.rangingStepTimer <= 0 && host.rangingSalvos < table.length - 1) {
+    host.rangingStepTimer = RANGING_SALVO_WINDOW;
+  }
+}
+
+function isShellPathClear(host: TurretHost, from: { x: number; y: number }, aim: { x: number; y: number }, scatterScale = 1): boolean {
   const game = getGameInstance();
   if (!game) return false;
   const distance = Math.hypot(aim.x - from.x, aim.y - from.y);
@@ -165,7 +255,7 @@ function isShellPathClear(host: TurretHost, from: { x: number; y: number }, aim:
     speed: CANNON.speed,
     projectileRadius: CANNON.radius,
     safetyMargin: SHELL_SAFETY_MARGIN,
-    spread: scaleScatterByDistance(CANNON.scatter, distance),
+    spread: scaleScatterByDistance(CANNON.scatter * scatterScale, distance),
     bend: CANNON.bend,
     // 曲射越过近处友舰：远距离射击时不再因为贴近自己的友舰而不敢开炮
     arcClearance: SHELL_ARC_CLEARANCE,
@@ -188,15 +278,18 @@ function tryFireTurret(host: TurretHost, index: number, target: CombatTarget | n
   const shotAngle = Math.atan2(aimPoint.y - from.y, aimPoint.x - from.x);
   if (!isTurretAimedAt(host, index, shotAngle)) return false;
 
+  const scatterScale = resolveRangingScatterScale(host, target, aimPoint);
+
   // 友舰挡在炮线上时短暂等待，避免把炮弹打到队友身上或每帧重复检查
-  if (!isShellPathClear(host, from, aimPoint)) {
+  if (!isShellPathClear(host, from, aimPoint, scatterScale)) {
     host.turretCDs[index] = GUN_RETRY_DELAY;
     return false;
   }
 
-  if (target) game.fireShell(host, target, from, turretSpec.id);
-  else game.fireShellAt(host, point.x, point.y, from, turretSpec.id);
+  if (target) game.fireShell(host, target, from, turretSpec.id, scatterScale);
+  else game.fireShellAt(host, point.x, point.y, from, turretSpec.id, scatterScale);
 
+  recordRangingShot(host, target, aimPoint);
   if (index < host.turretRecoil.length) host.turretRecoil[index] = 1;
   host.turretCDs[index] = rollTurretCooldown(turretSpec, host.gunCooldownFactor);
   return true;

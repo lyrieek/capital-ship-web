@@ -2,6 +2,7 @@ import { Control, Grid, Image as GuiImage, Rectangle, ScrollViewer, StackPanel, 
 import type { DeathInfo, ShipBattleRecord } from "../game/BattleRecord";
 import { computeScoreBreakdown, rankScores, type ScoreBreakdown, type ScoreResult } from "../game/Score";
 import { MAP_TEAM_COLORS } from "../map/types";
+import { getShipClassCode } from "../ship/ship-class";
 import { getShipSideSvgUrl } from "./ship-side-svg";
 
 export const RESULT_FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
@@ -13,9 +14,10 @@ const MAX_VISIBLE_ROWS = 11;
 const MAX_TABLE_BODY_HEIGHT = MAX_VISIBLE_ROWS * ROW_HEIGHT + (MAX_VISIBLE_ROWS - 1) * ROW_GAP;
 
 // 阵营 / 舰影 / 舰船 / 存活时间 / 杀敌数 / 伤害 / 积分 / 死亡原因
-const SILHOUETTE_COL_WIDTH = 68;
-const SILHOUETTE_WIDTH = 54;
-const SILHOUETTE_HEIGHT = 16;
+const SILHOUETTE_COL_WIDTH = 138;
+const SILHOUETTE_CODE_WIDTH = 28;
+const SILHOUETTE_WIDTH = 90;
+const SILHOUETTE_HEIGHT = 18;
 
 interface TableColumn {
   readonly key: string;
@@ -187,17 +189,40 @@ function createRowGrid(name: string): Grid {
 }
 
 function makeShipSilhouetteCell(name: string, row: ShipBattleRecord): Control {
-  const img = new GuiImage(name, getShipSideSvgUrl(row.ship.shipClass, row.ship.light, row.ship.dark));
+  const panel = new StackPanel(name);
+  panel.isVertical = false;
+  panel.height = "100%";
+  panel.spacing = 6;
+  panel.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  panel.adaptWidthToChildren = true;
+  panel.isHitTestVisible = false;
+
+  const codeBadge = new Rectangle(`${name}_code`);
+  codeBadge.width = `${SILHOUETTE_CODE_WIDTH}px`;
+  codeBadge.height = `${SILHOUETTE_HEIGHT}px`;
+  codeBadge.cornerRadius = 4;
+  codeBadge.thickness = 1;
+  codeBadge.color = "rgba(125,180,220,0.34)";
+  codeBadge.background = "rgba(18,46,72,0.72)";
+  codeBadge.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  codeBadge.isHitTestVisible = false;
+
+  const codeText = makeText(`${name}_codeTxt`, getShipClassCode(row.ship.shipClass), "#cfe9fb", 11, "700");
+  codeBadge.addControl(codeText);
+  panel.addControl(codeBadge);
+
+  const img = new GuiImage(`${name}_img`, getShipSideSvgUrl(row.ship.shipClass, row.ship.light, row.ship.dark));
   img.width = `${SILHOUETTE_WIDTH}px`;
   img.height = `${SILHOUETTE_HEIGHT}px`;
   img.stretch = GuiImage.STRETCH_UNIFORM;
-  img.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
   img.verticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
   img.isHitTestVisible = false;
+  panel.addControl(img);
+
   if (!row.alive) {
-    img.alpha = 0.42;
+    panel.alpha = 0.42;
   }
-  return img;
+  return panel;
 }
 
 function makeTeamBadgeCell(name: string, team: "red" | "blue", t: Translate): Control {

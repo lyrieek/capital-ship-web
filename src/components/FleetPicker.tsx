@@ -33,7 +33,7 @@ export default function FleetPicker({ team, ships, budget, onReroll }: FleetPick
             const className = t(spec.nameKey, { defaultValue: spec.name ?? ship.shipClass });
             return (
               <span className="fleet-chip" key={ship.id} title={`${ship.name} · ${className} (${ship.cost})`}>
-                <ShipSideSvg shipClass={ship.shipClass} light={colors.light} dark={colors.dark} />
+                <ShipSideSvg shipClass={ship.shipClass} light={colors.light} dark={colors.dark} fitWidth />
                 <span>{ship.name}</span>
                 <span className="fleet-chip-cost">{ship.cost}</span>
               </span>

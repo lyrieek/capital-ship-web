@@ -8,6 +8,7 @@ import { TorpedoBoat } from "./classes/TorpedoBoat";
 import { Frigate } from "./classes/Frigate";
 import { Destroyer } from "./classes/Destroyer";
 import { LightCruiser } from "./classes/LightCruiser";
+import { HeavyCruiser } from "./classes/HeavyCruiser";
 
 // 按阵营的舰船亮/暗面颜色
 const TEAM_COLORS: Record<"red" | "blue", { light: string; dark: string }> = {
@@ -24,6 +25,7 @@ export function getTeamColors(team: "red" | "blue"): { light: string; dark: stri
 function createShipByClass(cfg: ShipConfig): SpawnableShip {
   const shipClass: ShipClassId = cfg.spec?.id ?? cfg.shipClass ?? "torpedoBoat";
   if (!cfg.spec) {
+    if (shipClass === "heavyCruiser") return new HeavyCruiser(cfg);
     if (shipClass === "lightCruiser") return new LightCruiser(cfg);
     if (shipClass === "destroyer") return new Destroyer(cfg);
     if (shipClass === "frigate") return new Frigate(cfg);

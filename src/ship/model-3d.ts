@@ -34,6 +34,7 @@ import {
   buildTorpedoPodParts,
   shearMeshAft,
 } from "./hull-details";
+import { buildDetailedMastParts } from "./mast-3d";
 import { getShipClassSpec, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 
 // 舰体通用配色（二战军舰五层明度阶梯：深海军蓝灰甲板 → 中灰舷侧 → 亮灰舷墙内描边 → 浅灰上层建筑 → 亮白顶面/细部，水线配暗红防污底漆）
@@ -47,7 +48,6 @@ const BRIDGE_ROOF_COLOR = Color3.FromHexString("#bec7d0");
 const FUNNEL_COLOR = Color3.FromHexString("#4a5560");
 const FUNNEL_CAP_COLOR = Color3.FromHexString("#1a2026");
 const BARBETTE_COLOR = Color3.FromHexString("#4f5964");
-const MAST_COLOR = Color3.FromHexString("#c4ccd4");
 const LIFEBOAT_COLOR = Color3.FromHexString("#dce2e8");
 
 /** 某舰种或舰体配置下，甲板上炮圈顶面的局部 Z 坐标（负值表示高于海面） */
@@ -387,25 +387,21 @@ function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: 
 }
 
 function buildMastModule(ctx: ModuleBuildContext, mod: MastModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
-  const height = mod.height * ctx.shipSize;
-  const baseDia = mod.baseDia * ctx.shipSize;
-  const yardWidth = mod.yardWidRatio * ctx.wid;
-  const prefix = `${ctx.name}_m${idx}_mast`;
-  return [
-    makeFlatCylinder(`${prefix}_pole`, ctx.scene, baseDia * 0.45, baseDia, height, 6, baseX, baseY, zBase - height / 2, MAST_COLOR),
-    makeFlatBox(`${prefix}_yard`, ctx.scene, 0.7 * ctx.shipSize, yardWidth, 0.55 * ctx.shipSize, baseX, baseY, zBase - height * 0.72, MAST_COLOR),
-    makeFlatBox(
-      `${prefix}_radar`,
-      ctx.scene,
-      1.4 * ctx.shipSize,
-      yardWidth * 0.42,
-      0.9 * ctx.shipSize,
+  return buildDetailedMastParts(
+    `${ctx.name}_m${idx}_mast`,
+    ctx.scene,
+    {
       baseX,
       baseY,
-      zBase - height - 0.35 * ctx.shipSize,
-      BRIDGE_ROOF_COLOR,
-    ),
-  ];
+      zBase,
+      height: mod.height * ctx.shipSize,
+      baseDia: mod.baseDia * ctx.shipSize,
+      yardWidth: mod.yardWidRatio * ctx.wid,
+      shipSize: ctx.shipSize,
+      style: mod.style ?? "pole",
+    },
+    { makeFlatBox, makeFlatCylinder },
+  );
 }
 
 function buildTorpedoPodModule(ctx: ModuleBuildContext, mod: TorpedoPodModuleSpec, idx: number, baseX: number, zBase: number): Mesh[] {

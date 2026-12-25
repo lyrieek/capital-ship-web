@@ -440,7 +440,8 @@ export function stepWeaponsFrame(ctx: WeaponsFrameContext): WeaponsFrameResult {
   let elevationRad = ctx.elevationRad;
   if (previewTurret) {
     const turretSpec = getTurretSpec(state.turret);
-    const turnScale = state.turret === "light" ? 1.8 : state.turret === "triple152" ? 0.78 : state.turret === "twin" ? 0.9 : 1;
+    const turnScale =
+      state.turret === "light" ? 1.8 : state.turret === "triple203" ? 0.62 : state.turret === "triple152" ? 0.78 : state.turret === "twin" ? 0.9 : 1;
     const clampedTarget = clamp(ctx.targetAim, -DEFAULT_TURRET_HALF_ARC, DEFAULT_TURRET_HALF_ARC);
     turretAngle = approachValue(turretAngle, clampedTarget, P.turretTurnRate * turnScale * dt);
     previewTurret.setAimAngle(turretAngle);

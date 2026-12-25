@@ -22,7 +22,7 @@
     "subtitle": "Pick a battlefield first, then configure your fleets and start the battle.",
     "selected": "Selected",
     "fleetTitle": "Battle Fleet",
-    "fleetSubtitle": "Both sides roll random fleets within a {{budget}} budget (Torpedo Boat 10 / Frigate 15 / Destroyer 25 / Light Cruiser 40). Click a fleet to reroll.",
+    "fleetSubtitle": "Both sides roll random fleets within a {{budget}} budget (Torpedo Boat 10 / Destroyer Escort 15 / Destroyer 25 / Light Cruiser 40 / Heavy Cruiser 50). Click a fleet to reroll.",
     "rerollTeamHint": "Click to reroll this fleet",
     "rerollAll": "Reroll All",
     "fleetScale": "Fleet size",
@@ -254,12 +254,13 @@
     "stats": "Ship Stats",
     "aliveCount": "Alive",
     "hint": "Click to select (Shift multi), right-click to sail, F to fire.",
-    "classHint": "Each team has one torpedo boat and one frigate: the torpedo boat is smaller with two guns; the frigate is larger with three guns and the same torpedo loadout.",
+    "classHint": "Each team has one torpedo boat and one destroyer escort: the torpedo boat is smaller with two guns; the destroyer escort is larger with three guns and the same torpedo loadout.",
     "class": {
       "torpedoBoat": "Torpedo Boat",
-      "frigate": "Frigate",
+      "frigate": "Destroyer Escort",
       "destroyer": "Destroyer",
-      "lightCruiser": "Light Cruiser"
+      "lightCruiser": "Light Cruiser",
+      "heavyCruiser": "Heavy Cruiser"
     },
     "clearSelection": "Clear selection",
     "selected": "Selected ships",
@@ -307,13 +308,15 @@
       "blue1": "Blue-1",
       "blue2": "Blue-2",
       "redTb": "Red Torpedo Boat",
-      "redFf": "Red Frigate",
+      "redFf": "Red Destroyer Escort",
       "blueTb": "Blue Torpedo Boat",
-      "blueFf": "Blue Frigate",
+      "blueFf": "Blue Destroyer Escort",
       "redDd": "Red Destroyer",
       "blueDd": "Blue Destroyer",
       "redCl": "Red Light Cruiser",
-      "blueCl": "Blue Light Cruiser"
+      "blueCl": "Blue Light Cruiser",
+      "redCa": "Red Heavy Cruiser",
+      "blueCa": "Blue Heavy Cruiser"
     },
     "state": {
       "dodge": "Dodge",

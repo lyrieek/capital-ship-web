@@ -37,9 +37,9 @@ export interface GameState {
 
   /**
    * 发射主炮
-   * @param ship: 发射舰船, target: 目标舰船, from: 炮口所在舰体位置（缺省船心）, turretVariant: 炮塔型号
+   * @param ship: 发射舰船, target: 目标舰船, from: 炮口所在舰体位置（缺省船心）, turretVariant: 炮塔型号, scatterScale: 散布倍率（校射收束）
    */
-  fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant): void;
+  fireShell(ship: Ship, target: ProjectileTarget, from?: { x: number; y: number }, turretVariant?: TurretVariant, scatterScale?: number): void;
 
   /**
    * 向世界坐标点发射一发鱼雷
@@ -49,9 +49,9 @@ export interface GameState {
 
   /**
    * 向世界坐标点开火主炮
-   * @param ship: 发射舰船, x: 目标点 X, y: 目标点 Y, from: 炮口所在舰体位置（缺省船心）, turretVariant: 炮塔型号
+   * @param ship: 发射舰船, x: 目标点 X, y: 目标点 Y, from: 炮口所在舰体位置（缺省船心）, turretVariant: 炮塔型号, scatterScale: 散布倍率（校射收束）
    */
-  fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant): void;
+  fireShellAt(ship: Ship, x: number, y: number, from?: { x: number; y: number }, turretVariant?: TurretVariant, scatterScale?: number): void;
 
   /**
    * 命令选中舰船向世界坐标点齐射（默认对准鼠标位置）

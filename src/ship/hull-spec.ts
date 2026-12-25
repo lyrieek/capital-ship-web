@@ -72,6 +72,9 @@ export interface FunnelModuleSpec extends HullModuleBase {
   rakeRad?: number;
 }
 
+/** 桅杆精细化样式（缺省 "pole" 保持经典单柱桅，巡洋舰与重巡洋舰使用多层三脚塔桅与雷达阵） */
+export type MastStyle = "pole" | "cruiserFore" | "cruiserAft" | "heavyCruiserFore" | "heavyCruiserAft";
+
 /** 桅杆与雷达横桁模块 */
 export interface MastModuleSpec extends HullModuleBase {
   kind: "mast";
@@ -79,6 +82,8 @@ export interface MastModuleSpec extends HullModuleBase {
   baseDia: number;
   /** 横桁宽度占舰宽比例 */
   yardWidRatio: number;
+  /** 桅杆样式，缺省 "pole" */
+  style?: MastStyle;
 }
 
 /** 鱼雷发射管模块（作为武器模块，港口建造阶段可独立显隐） */

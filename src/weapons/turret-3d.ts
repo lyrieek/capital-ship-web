@@ -3,6 +3,7 @@ import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, TransformNode,
 import type { TurretVariant } from "./launcher";
 import { create127TurretBarrelRig, create127TurretHouseMesh } from "./turret-127";
 import { create152TripleTurretBarrelRig, create152TripleTurretHouseMesh } from "./turret-152";
+import { create203TripleTurretBarrelRig, create203TripleTurretHouseMesh } from "./turret-203";
 import { createClassicTurretBarrelRig, createClassicTurretHouseMesh, createLightTurretHouseMesh } from "./turret-classic";
 import type { TurretBarrelRig, TurretMeshBuilders } from "./turret-parts";
 
@@ -100,6 +101,18 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
     range: 1450,
     cooldownMin: 3.0,
     cooldownMax: 3.8,
+  },
+  {
+    id: "triple203",
+    label: "203mm三联炮",
+    scale: 1.15,
+    barrels: 3,
+    minElevationDeg: 4,
+    maxElevationDeg: 41,
+    damage: 22,
+    range: 1650,
+    cooldownMin: 4.6,
+    cooldownMax: 5.6,
   },
 ];
 
@@ -301,6 +314,9 @@ export function createTurretHouseMesh(
   if (variant === "triple152") {
     return create152TripleTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
   }
+  if (variant === "triple203") {
+    return create203TripleTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
+  }
   if (variant === "light") {
     return createLightTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
   }
@@ -314,6 +330,9 @@ export function createTurretBarrelRig(name: string, scene: Scene, radius: number
   }
   if (variant === "triple152") {
     return create152TripleTurretBarrelRig(name, scene, radius, barrelLen, SHARED_BUILDERS);
+  }
+  if (variant === "triple203") {
+    return create203TripleTurretBarrelRig(name, scene, radius, barrelLen, SHARED_BUILDERS);
   }
   return createClassicTurretBarrelRig(name, scene, radius, barrelLen, variant, SHARED_BUILDERS);
 }
