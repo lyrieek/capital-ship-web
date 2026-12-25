@@ -36,13 +36,14 @@ import {
 } from "./hull-details";
 import { getShipClassSpec, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 
-// 舰体通用配色（二战军舰四层明度阶梯：深海军蓝灰甲板 → 中灰舷侧 → 浅灰上层建筑 → 亮灰顶面/细部，水线配暗红防污底漆）
+// 舰体通用配色（二战军舰五层明度阶梯：深海军蓝灰甲板 → 中灰舷侧 → 亮灰舷墙内描边 → 浅灰上层建筑 → 亮白顶面/细部，水线配暗红防污底漆）
 const HULL_BOTTOM_RED = Color3.FromHexString("#6e302c");
 const WATERLINE_COLOR = Color3.FromHexString("#1a2026");
 const WARSHIP_HULL_GRAY = Color3.FromHexString("#7f8a94");
-const DECK_COLOR = Color3.FromHexString("#323d48");
+const GUNWALE_RIM_COLOR = Color3.FromHexString("#c2ccd6");
+const DECK_COLOR = Color3.FromHexString("#2b3642");
 const BRIDGE_COLOR = Color3.FromHexString("#9aa4ae");
-const BRIDGE_ROOF_COLOR = Color3.FromHexString("#b8c1ca");
+const BRIDGE_ROOF_COLOR = Color3.FromHexString("#bec7d0");
 const FUNNEL_COLOR = Color3.FromHexString("#4a5560");
 const FUNNEL_CAP_COLOR = Color3.FromHexString("#1a2026");
 const BARBETTE_COLOR = Color3.FromHexString("#4f5964");
@@ -634,8 +635,9 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
   const teamDark = Color3.FromHexString(ship.dark);
   const teamMid = Color3.Lerp(teamDark, teamLight, 0.5);
   const hullSideColor = Color3.Lerp(WARSHIP_HULL_GRAY, teamMid, tint(0.08));
-  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, tint(0.07));
-  const deckEdgeSeam = Color3.Lerp(WARSHIP_HULL_GRAY, teamLight, tint(0.3));
+  const gunwaleRimColor = Color3.Lerp(GUNWALE_RIM_COLOR, teamLight, tint(0.05));
+  const deckTint = Color3.Lerp(DECK_COLOR, teamDark, tint(0.06));
+  const deckEdgeSeam = Color3.Lerp(GUNWALE_RIM_COLOR, teamLight, tint(0.24));
   const waterlineSeamColor = Color3.Lerp(WATERLINE_COLOR, teamLight, tint(0.34));
   const bridgeTeamAccent = Color3.Lerp(BRIDGE_COLOR, teamLight, tint(0.09));
   const seamAccentColor = Color3.Lerp(DECK_COLOR, teamLight, tint(0.28));
@@ -659,8 +661,8 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
   );
 
   const contour = { len, wid, bow, sternLen, sternWidthRatio };
-  const deckTopContour = { len: len - 3 * shipSize, wid: wid - 3.2 * shipSize, bow: bow * 0.92, sternLen: sternLen * 0.94, sternWidthRatio };
-  const deckBotContour = { len: len - 2 * shipSize, wid: wid - 2.2 * shipSize, bow: bow * 0.94, sternLen: sternLen * 0.96, sternWidthRatio };
+  const deckTopContour = { len: len - 3.6 * shipSize, wid: wid - 3.8 * shipSize, bow: bow * 0.91, sternLen: sternLen * 0.93, sternWidthRatio };
+  const deckBotContour = { len: len - 2.6 * shipSize, wid: wid - 2.8 * shipSize, bow: bow * 0.93, sternLen: sternLen * 0.95, sternWidthRatio };
   const fc = hull.forecastle;
   const fcStartX = fc ? fc.startXRatio * len : undefined;
   const fcH = fc ? fc.height * shipSize : 0;
@@ -674,14 +676,14 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
             buildForecastlePolygon(contour, fcStartX, 0.996),
             zFreeboardTop - fcH,
             zFreeboardTop,
-            hullSideColor,
+            gunwaleRimColor,
             hullSideColor,
           ),
           createPrismMesh(
             `${name}_fcDeck`,
             scene,
-            buildForecastlePolygon(deckTopContour, fcStartX + 1.2 * shipSize, 1.0),
-            buildForecastlePolygon(deckBotContour, fcStartX + 0.8 * shipSize, 1.0),
+            buildForecastlePolygon(deckTopContour, fcStartX + 1.5 * shipSize, 1.0),
+            buildForecastlePolygon(deckBotContour, fcStartX + shipSize, 1.0),
             zDeckTop - fcH,
             zFreeboardTop - fcH,
             deckTint,
@@ -728,7 +730,7 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       waterlineSeamColor,
       waterlineSeamColor,
     ),
-    // 2. 主船壳干舷（二战军舰灰，微外倾凸显立体感）
+    // 2. 主船壳干舷（二战军舰灰，微外倾凸显立体感；顶缘外圈采用亮灰舷墙内描边，在俯视下勾勒利落舰体轮廓）
     createPrismMesh(
       `${name}_hull`,
       scene,
@@ -736,7 +738,7 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       buildHullPolygon(contour, 0.975),
       zFreeboardTop,
       zWaterlineTop - wlSeamH,
-      hullSideColor,
+      gunwaleRimColor,
       hullSideColor,
     ),
     // 3. 主甲板层（舷墙接缝侧边带淡阵营色）

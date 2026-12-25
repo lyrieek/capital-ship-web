@@ -12,8 +12,8 @@ export { islandRadiusAt } from "./coastline";
 
 // 岸线微沉深度：顺滑扎入水下坡体，消除岸线硬台阶
 const SINK = 0.65;
-const RINGS = 14;
-const SEGMENTS = 64;
+const RINGS = 28;
+const SEGMENTS = 80;
 
 function toColor3(c: RgbColor): Color3 {
   return new Color3(c.r, c.g, c.b);
@@ -82,6 +82,72 @@ export function islandSurfaceZ(x: number, y: number, spec: TerrainSpec, seed: nu
   return -(spec.height * heightAt(nx, ny, sdf, seed, style) - SINK * t);
 }
 
+/** 单点岛屿地貌采样（供植被/岩石生态分区、法线贴合与贴坡阴影统一复用） */
+export interface IslandSurfaceSample {
+  /** 场景空间高度 z（已乘 item.scale，向上为负） */
+  z: number;
+  /** 归一化高程剖面 0..1 */
+  profile: number;
+  /** 归一化岸内深度 -sdf（> 0 在陆内） */
+  inland: number;
+  /** 真实坡度 0..1（0 水平，越大越陡） */
+  slope: number;
+  /** 裸岩露头权重 0..1（与 island-shader.ts 同源） */
+  rockMask: number;
+  /** 场景空间单位表面法线（朝天为 -Z） */
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
+/**
+ * 采样岛屿在局部世界偏移 (wx, wy)（Y 向下）处的真实高程、坡度、裸岩权重与场景空间法线。
+ * 让树木、岩石、灌木、花草与阴影共用与岛屿网格/着色器完全同源的地形场。
+ */
+export function sampleIslandSurface(
+  item: TerrainItem,
+  wx: number,
+  wy: number,
+  spec: TerrainSpec,
+  style: TerrainStyle = TROPICAL_STYLE,
+): IslandSurfaceSample {
+  const scale = item.scale ?? 1;
+  const seed = item.seed ?? 0;
+  const rot = item.rotation ?? 0;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+  const invScale = 1 / Math.max(0.001, scale);
+  const rInv = 1 / Math.max(1, spec.radius);
+
+  const toLocalScene = (x: number, y: number): [number, number] => [(cosR * x + sinR * y) * invScale, -(-sinR * x + cosR * y) * invScale];
+
+  const [lx, ly] = toLocalScene(wx, wy);
+  const sdf = islandSdfNormalized(lx * rInv, ly * rInv, seed);
+  const inland = Math.max(0, -sdf);
+  const profile = sdf >= 0 ? 0 : heightAt(lx * rInv, ly * rInv, sdf, seed, style);
+  const z = islandSurfaceZ(lx, ly, spec, seed, style) * scale;
+
+  // 场景坐标有限差分求表面法线：+X 对应 wx+eps，+Y 对应 wy-eps（世界 Y 向下、场景 Y 向上）
+  const eps = Math.max(2.5, 4.0 * scale);
+  const [lxR, lyR] = toLocalScene(wx + eps, wy);
+  const [lxL, lyL] = toLocalScene(wx - eps, wy);
+  const [lxU, lyU] = toLocalScene(wx, wy - eps);
+  const [lxD, lyD] = toLocalScene(wx, wy + eps);
+  const dzdx = ((islandSurfaceZ(lxR, lyR, spec, seed, style) - islandSurfaceZ(lxL, lyL, spec, seed, style)) * scale) / (2 * eps);
+  const dzdy = ((islandSurfaceZ(lxU, lyU, spec, seed, style) - islandSurfaceZ(lxD, lyD, spec, seed, style)) * scale) / (2 * eps);
+
+  const len = Math.hypot(dzdx, dzdy, 1);
+  const nx = dzdx / len;
+  const ny = dzdy / len;
+  const nz = -1 / len;
+  const slope = 1 - Math.min(1, Math.abs(nz));
+
+  const rockRaw = (slope - 0.16 + style.profile.rockSlopeBias) * 3.1 + Math.max(0, profile - 0.64) * 1.9;
+  const rockMask = Math.min(1, Math.max(0, (rockRaw - 0.12) / 0.66));
+
+  return { z, profile, inland, slope, rockMask, nx, ny, nz };
+}
+
 // 根据高度剖面、坡度、局部噪波与风格计算顶点色
 function computeVertexColor(nx: number, ny: number, profile: number, slope: number, seed: number, style: TerrainStyle): Color3 {
   const pal = style.palette;
@@ -143,6 +209,7 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
   const positions: number[] = [];
   const indices: number[] = [];
   const profiles: number[] = [];
+  const uvs: number[] = [];
   const rInv = 1 / Math.max(1, spec.radius);
 
   // 岛心
@@ -150,6 +217,7 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
   const centerProfile = heightAt(0, 0, centerSdf, seed, style);
   positions.push(0, 0, -spec.height * centerProfile);
   profiles.push(centerProfile);
+  uvs.push(centerProfile, Math.max(0, -centerSdf));
 
   // 沿着 SDF 精确岸线向内收缩的同心环
   for (let ring = 1; ring <= RINGS; ring++) {
@@ -166,6 +234,7 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
       const z = -(spec.height * profile - SINK * t);
       positions.push(x, y, z);
       profiles.push(profile);
+      uvs.push(profile, Math.max(0, -sdf));
     }
   }
 
@@ -201,6 +270,7 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
   data.positions = positions;
   data.indices = indices;
   data.normals = normals;
+  data.uvs = uvs;
   data.colors = colors;
 
   const mesh = new Mesh(name, scene);

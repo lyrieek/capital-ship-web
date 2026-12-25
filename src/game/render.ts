@@ -504,6 +504,7 @@ export function renderGame(game: GameState, dt = 1 / 60) {
   }
   const currentFocus = getCameraFocus();
   oceanSurface?.refresh(game.time, H / 2 - currentFocus.y, currentFocus.x - W / 2, getCameraHeading());
+  terrainRender?.syncOcean(game.time, kind);
   if (skyDome) {
     const showSky = activeCamera?.mode === Camera.PERSPECTIVE_CAMERA;
     skyDome.setEnabled(showSky);

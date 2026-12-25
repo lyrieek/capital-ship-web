@@ -104,6 +104,10 @@ export interface ShipCameraTarget {
 }
 
 const TWO_PI = Math.PI * 2;
+/** 正交战术俯视的固定微倾角（14°）：保持 2D 正交比例与精确海面拾取，同时露出舰体干舷、上层建筑与岛屿山脊立面 */
+const ORTHO_TILT_RAD = (14 * Math.PI) / 180;
+/** 微倾正交相机距海面焦点的视距（大视距可避免倾斜视锥裁切高抛弹道与远端海面） */
+const ORTHO_CAMERA_DIST = 640;
 const DEFAULT_OVERVIEW_PITCH_RAD = (32 * Math.PI) / 180;
 const ELEVATED_OVERVIEW_PITCH_RAD = (20 * Math.PI) / 180;
 const ELEVATED_OVERVIEW_ZOOM = 0.65;
@@ -239,18 +243,18 @@ export function setCameraViewMode(mode: CameraViewMode): void {
   shipFreeLook = false;
   if (cameraViewMode === mode) return;
   if (mode === "autoOverview") {
-    overviewPitch = MIN_OVERVIEW_PITCH_RAD;
+    overviewPitch = ORTHO_TILT_RAD;
     targetOverviewPitch = DEFAULT_OVERVIEW_PITCH_RAD;
   }
   cameraViewMode = mode;
   for (const listener of viewModeListeners) listener(mode);
 }
 
-/** 从正交俯视通过中键拖拽进入透视环绕：从近乎垂直俯视（2°）无跳变衔接，完全跟随鼠标手势推开。 */
+/** 从正交俯视通过中键拖拽进入透视环绕：从当前正交微倾角（14°）无跳变衔接，完全跟随鼠标手势推开。 */
 export function enterOverviewForOrbitDrag(): void {
   if (shipCameraTarget || cameraViewMode !== "ortho") return;
-  overviewPitch = MIN_OVERVIEW_PITCH_RAD;
-  targetOverviewPitch = MIN_OVERVIEW_PITCH_RAD;
+  overviewPitch = ORTHO_TILT_RAD;
+  targetOverviewPitch = ORTHO_TILT_RAD;
   cameraViewMode = "autoOverview";
   for (const listener of viewModeListeners) listener("autoOverview");
 }
@@ -467,9 +471,13 @@ export function updateCameraViewMode(camera: FreeCamera | null, focusX: number, 
       camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
       applyZoomToCamera(camera);
     }
-    camera.position.set(sceneX, sceneY, -240);
-    camera.minZ = 1;
-    camera.maxZ = 360;
+    const sinT = Math.sin(ORTHO_TILT_RAD);
+    const cosT = Math.cos(ORTHO_TILT_RAD);
+    const sinH = Math.sin(cameraHeading);
+    const cosH = Math.cos(cameraHeading);
+    camera.position.set(sceneX - ORTHO_CAMERA_DIST * sinT * sinH, sceneY - ORTHO_CAMERA_DIST * sinT * cosH, -ORTHO_CAMERA_DIST * cosT);
+    camera.minZ = 10;
+    camera.maxZ = 1600;
     camera.setTarget(new Vector3(sceneX, sceneY, 0));
     return;
   }
@@ -490,12 +498,6 @@ export function updateCameraEffect(camera: FreeCamera | null, time: number): voi
   if (shipCameraTarget && shipCameraTarget.alive) return;
   const eff = cameraEffect;
   if (!eff.enabled) {
-    if (cameraViewMode === "ortho") {
-      camera.rotation.x = 0;
-      if (cameraHeading === 0) {
-        camera.rotation.z = 0;
-      }
-    }
     return;
   }
   const tilt = (eff.tiltAngle * Math.PI) / 180;

@@ -5,8 +5,8 @@
 // - 焦散 / 白沫 / 浮游闪烁：片元里按海域参数生成
 // - 动态高光：Blinn-Phong 半程向量，坡度变化直接反映到高光上
 
-// 波形场公共代码：顶点、片元共用
-const WAVE_CHUNK = `
+// 波形场公共代码：顶点、片元与动态礁石着色器共用（保证礁石拍浪与海面波峰严格同相）
+export const OCEAN_WAVE_CHUNK = `
   float hash21(vec2 p) {
     p = fract(p * vec2(127.1, 311.7));
     p += dot(p, p + 34.23);
@@ -137,7 +137,7 @@ export const OCEAN_VERTEX_SHADER = `
 
   varying vec3 vPosition;
 
-  ${WAVE_CHUNK}
+  ${OCEAN_WAVE_CHUNK}
 
   void main(void) {
     vec3 w = waveSwell(position.xy, uTime, uWaveJitter);
@@ -174,7 +174,7 @@ export const OCEAN_FRAGMENT_SHADER = `
   uniform float uCausticAmount;
   uniform float uSparkleAmount;
 
-  ${WAVE_CHUNK}
+  ${OCEAN_WAVE_CHUNK}
   ${DETAIL_CHUNK}
 
   void main(void) {

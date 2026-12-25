@@ -28,8 +28,8 @@ export interface HullDetailBuilders {
   ) => Mesh;
 }
 
-const DECK_PANEL_DARK = Color3.FromHexString("#2b3540");
-const DECK_PANEL_LIGHT = Color3.FromHexString("#414e5b");
+const DECK_PANEL_DARK = Color3.FromHexString("#232d38");
+const DECK_PANEL_LIGHT = Color3.FromHexString("#3e4c5a");
 const CHAIN_COLOR = Color3.FromHexString("#222830");
 const HARDWARE_COLOR = Color3.FromHexString("#74808c");
 const HATCH_COLOR = Color3.FromHexString("#596572");

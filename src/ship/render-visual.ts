@@ -643,14 +643,14 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
     visual.navTarget?.setEnabled(false);
   }
 
-  // 动态姿态：转向时产生轻微横摇（Roll），航行中伴随柔和波浪纵摇（Pitch）
+  // 动态姿态：转向时产生明显横摇（Roll）露出舷侧与暗红水线，开火后坐与航行伴随柔和波浪纵摇（Pitch）
   let deltaAngle = ship.angle - visual.prevAngle;
   while (deltaAngle > Math.PI) deltaAngle -= Math.PI * 2;
   while (deltaAngle < -Math.PI) deltaAngle += Math.PI * 2;
   visual.prevAngle = ship.angle;
-  const targetRoll = Math.max(-0.085, Math.min(0.085, deltaAngle * 16));
-  visual.roll += (targetRoll - visual.roll) * 0.14;
-  const pitch = Math.sin(performance.now() * 0.0022 + visual.bobPhase) * 0.016;
+  const targetRoll = Math.max(-0.135, Math.min(0.135, deltaAngle * 22));
+  visual.roll += (targetRoll - visual.roll) * 0.16;
+  const pitch = Math.sin(performance.now() * 0.0022 + visual.bobPhase) * 0.022 + ship.recoil * 0.028;
 
   visual.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
   visual.mesh.rotation.x = visual.roll;

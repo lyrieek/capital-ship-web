@@ -1,14 +1,41 @@
 // 地物渲染：把 TerrainItem 列表同步成 Babylon 网格。
 // 地物是静态的，正常只在初始化时 sync 一次；保留 sync 是为了以后支持「战斗中被击毁 / 动态生成」。
 // 同一类型的地物被静态合批为一个 Mesh（顶点已烘入世界变换），把 N 个地物的 N 次绘制降为每类 1 次。
-import { Mesh, type Observer, type Scene, type StandardMaterial } from "@babylonjs/core";
+import { type Material, Mesh, type Observer, type Scene, type StandardMaterial } from "@babylonjs/core";
 import { worldToScene } from "../babylon";
-import { createIslandMaterial, createIslandMesh, createIslandShoalMesh, islandSurfaceZ } from "./island";
+import type { OceanKind } from "../expanse";
+import { createIslandMaterial, createIslandMesh, createIslandShoalMesh, sampleIslandSurface } from "./island";
+import { createIslandShaderMaterial } from "./island-shader";
+import { createTerrainPropShaderMaterial } from "./prop-shader";
 import { createReefMaterial, createReefMesh, createReefShoalMesh } from "./reef";
+import { createReefWaveShaderMaterial, type ReefWaveMaterialHandle } from "./reef-shader";
 import { createTerrainShoreMaterial, type TerrainShoreMaterialHandle } from "./shore-shader";
 import { createShipyardCraneMesh, createShipyardFlagMesh, createShipyardMaterial, createShipyardMesh } from "./shipyard";
-import { createBushForest, createTreeForest, placeIslandFoliage } from "./foliage";
-import { createRockPrototype, createSoilMoundPrototype, createThinInstanceBatch, placeIslandProps, type PropInstance } from "./props";
+import {
+  createAccentForest,
+  createBushForest,
+  createCanopyForest,
+  createGrassForest,
+  createSecondaryTreeForest,
+  createStuntedTreeForest,
+  createTerrainShadowBatch,
+  createTreeForest,
+  createWildflowerForest,
+  placeIslandFoliage,
+  type LocalFoliagePlacement,
+  type ShadowInstance,
+} from "./foliage";
+import {
+  buildIslandZoneProfile,
+  createBoulderPrototype,
+  createCragPrototype,
+  createRubblePrototype,
+  createSlabPrototype,
+  createThinInstanceBatch,
+  placeIslandProps,
+  type LocalPropPlacement,
+  type PropInstance,
+} from "./props";
 import { getTerrainSpec, type TerrainSpec } from "./spec";
 import type { TerrainStyle } from "./style";
 import { TROPICAL_STYLE } from "./style-tropical";
@@ -133,17 +160,18 @@ export class TerrainRender {
 
   // 碰撞不在这里：地物只负责画，舰船 vs 地形的判定在 game/collision.ts。
   // 材质按类型缓存：同类型地物共用一份，几何形状差异靠 seed 体现在网格上
-  private readonly materials = new Map<TerrainKind, StandardMaterial>();
+  private readonly materials = new Map<TerrainKind, Material>();
   // 静态合批后的网格：每类地物一个 Mesh
   private readonly batches = new Map<TerrainKind, Mesh>();
   // 水下 3D 岩架与拍岸碎浪：所有岛屿与礁石共享同一份水下折射着色器合批（1 次绘制）
   private shoalBatch: Mesh | null = null;
   private shoalMaterial: TerrainShoreMaterialHandle | null = null;
-  // 岛屿 3D 装饰：树木、灌木、岩石、土壤堆（各 1 次 thin instance 绘制）
-  private treeForest: Mesh | null = null;
-  private bushForest: Mesh | null = null;
-  private rockBatch: Mesh | null = null;
-  private moundBatch: Mesh | null = null;
+  // 礁石实时海浪交互着色器句柄（每帧同步海面 uTime 与海域波幅，与海浪严格同相）
+  private reefWaveMaterial: ReefWaveMaterialHandle | null = null;
+  // 岛屿 3D 装饰：多树种林冠/乔木/灌木/野草/花丛/点缀、多地质原型岩石与贴坡落影（共用植被/岩石 2 份同源着色器）
+  private decorationBatches: Mesh[] = [];
+  private sharedFoliageMaterial: Material | null = null;
+  private sharedRockMaterial: Material | null = null;
   // 船厂独立实例（支持每座港口独立的受击闪白与摧毁压暗）
   private readonly shipyardEntries = new Map<string, ShipyardInstance>();
   // 船厂长期动画部件（龙门吊臂左右晃动 + 阵营旗帜飘动）
@@ -194,6 +222,11 @@ export class TerrainRender {
     }
   }
 
+  /** 同步海面时间与海域类型，使礁石实时淹没/露出与拍礁白沫和海浪波峰严格同相 */
+  syncOcean(time: number, kind: OceanKind): void {
+    this.reefWaveMaterial?.syncOcean(time, kind);
+  }
+
   /** 释放全部资源 */
   dispose(): void {
     this.disposeAnimatedShipyardParts();
@@ -204,14 +237,27 @@ export class TerrainRender {
     this.shoalBatch = null;
     this.shoalMaterial?.dispose();
     this.shoalMaterial = null;
+    this.reefWaveMaterial?.dispose();
+    this.reefWaveMaterial = null;
     this.disposeDecorations();
     for (const material of this.materials.values()) material.dispose();
     this.materials.clear();
   }
 
-  private getMaterial(kind: TerrainKind): StandardMaterial {
+  private getMaterial(kind: TerrainKind): Material {
     const existing = this.materials.get(kind);
     if (existing) return existing;
+    if (kind === "island") {
+      const shaderMat = createIslandShaderMaterial(`terrainMaterial_${kind}`, this.scene, this.style);
+      this.materials.set(kind, shaderMat);
+      return shaderMat;
+    }
+    if (kind === "reef") {
+      const handle = createReefWaveShaderMaterial(`terrainMaterial_${kind}`, this.scene, this.style);
+      this.reefWaveMaterial = handle;
+      this.materials.set(kind, handle.material);
+      return handle.material;
+    }
     const material = FACTORIES[kind].createMaterial(`terrainMaterial_${kind}`, this.scene);
     // 地物材质是静态的：冻结后跳过每帧的 effect/define 检查
     material.freeze();
@@ -224,7 +270,9 @@ export class TerrainRender {
     const mesh =
       item.kind === "island"
         ? createIslandMesh(`terrain_${item.id}`, this.scene, spec, item, this.style)
-        : FACTORIES[item.kind].createMesh(`terrain_${item.id}`, this.scene, spec, item);
+        : item.kind === "reef"
+          ? createReefMesh(`terrain_${item.id}`, this.scene, spec, item, this.style)
+          : FACTORIES[item.kind].createMesh(`terrain_${item.id}`, this.scene, spec, item);
     mesh.material = this.getMaterial(item.kind);
     mesh.renderingGroupId = this.renderingGroupId;
     // TODO: 地物是否参与拾取（点击查看名称 / 耐久）？需要时改 true，并把 id / kind 挂到 metadata
@@ -261,6 +309,7 @@ export class TerrainRender {
     batch.name = `terrainBatch_${kind}`;
     batch.material = this.getMaterial(kind);
     batch.renderingGroupId = this.renderingGroupId;
+    if (kind === "reef") batch.alphaIndex = 2;
     batch.isPickable = false;
     // 合批后的网格同样静态：冻结世界矩阵（identity），省掉每帧矩阵计算
     batch.freezeWorldMatrix();
@@ -284,7 +333,7 @@ export class TerrainRender {
       const mesh =
         item.kind === "island"
           ? createIslandShoalMesh(`shoal_${item.id}`, this.scene, spec, item, this.style)
-          : createReefShoalMesh(`shoal_${item.id}`, this.scene, spec, item);
+          : createReefShoalMesh(`shoal_${item.id}`, this.scene, spec, item, this.style);
       mesh.renderingGroupId = this.renderingGroupId;
       mesh.isPickable = false;
       this.applyTransform(mesh, item);
@@ -305,110 +354,189 @@ export class TerrainRender {
   }
 
   private disposeDecorations(): void {
-    for (const m of [this.treeForest, this.bushForest, this.rockBatch, this.moundBatch]) {
-      m?.material?.dispose();
-      m?.dispose();
+    for (const m of this.decorationBatches) {
+      if (m.material && m.material !== this.sharedFoliageMaterial && m.material !== this.sharedRockMaterial) {
+        m.material.dispose();
+      }
+      m.dispose();
     }
-    this.treeForest = null;
-    this.bushForest = null;
-    this.rockBatch = null;
-    this.moundBatch = null;
+    this.decorationBatches = [];
+    this.sharedFoliageMaterial?.dispose();
+    this.sharedFoliageMaterial = null;
+    this.sharedRockMaterial?.dispose();
+    this.sharedRockMaterial = null;
   }
 
   private buildIslandDecorations(items: readonly TerrainItem[]): void {
     this.disposeDecorations();
 
     const shipyards = items.filter((it) => it.kind === "shipyard");
-    const treeInstances: PropInstance[] = [];
+    const primaryInstances: PropInstance[] = [];
+    const secondaryInstances: PropInstance[] = [];
+    const canopyInstances: PropInstance[] = [];
+    const stuntedInstances: PropInstance[] = [];
     const bushInstances: PropInstance[] = [];
-    const rockInstances: PropInstance[] = [];
-    const moundInstances: PropInstance[] = [];
+    const accentInstances: PropInstance[] = [];
+    const grassInstances: PropInstance[] = [];
+    const flowerInstances: PropInstance[] = [];
+
+    const boulderInstances: PropInstance[] = [];
+    const slabInstances: PropInstance[] = [];
+    const cragInstances: PropInstance[] = [];
+    const rubbleInstances: PropInstance[] = [];
+    const shadowInstances: ShadowInstance[] = [];
+
+    // 太阳光投射落影的水平偏移单位方向（场景空间向屏幕左下投影）
+    const shadowDirX = -0.57;
+    const shadowDirY = -0.82;
+    const sunShadowAngle = Math.atan2(shadowDirY, shadowDirX);
 
     for (const item of items) {
       if (item.kind !== "island") continue;
       const spec = getTerrainSpec(item.kind);
       const base = worldToScene(item.x, item.y, 0);
-      const scale = item.scale ?? 1;
-      const seed = item.seed ?? 0;
-      const rot = item.rotation ?? 0;
-      const cosR = Math.cos(rot);
-      const sinR = Math.sin(rot);
+      const surfaceAt = (wx: number, wy: number) => sampleIslandSurface(item, wx, wy, spec, this.style);
+      const zoneProfile = buildIslandZoneProfile(item, spec.radius, shipyards);
 
-      const surfaceZAt = (wx: number, wy: number): number => {
-        const lx = (cosR * wx + sinR * wy) / scale;
-        const ly = -(-sinR * wx + cosR * wy) / scale;
-        return islandSurfaceZ(lx, ly, spec, seed, this.style) * scale;
+      const pushDropShadow = (wx: number, wy: number, shOffset: number, radiusX: number, radiusY: number) => {
+        const sx = wx + shadowDirX * shOffset;
+        const sy = wy - shadowDirY * shOffset;
+        const surf = surfaceAt(sx, sy);
+        shadowInstances.push({
+          x: base.x + sx,
+          y: base.y - sy,
+          z: base.z + surf.z - 0.28 - surf.slope * 0.65,
+          radiusX: radiusX * 1.18,
+          radiusY: radiusY * 0.96,
+          nx: surf.nx,
+          ny: surf.ny,
+          nz: surf.nz,
+          sunAngle: sunShadowAngle,
+        });
       };
 
-      const { trees, bushes } = placeIslandFoliage(item, spec.radius, shipyards, this.style);
-      for (const t of trees) {
-        treeInstances.push({
-          x: base.x + t.x,
-          y: base.y - t.y,
-          z: base.z + surfaceZAt(t.x, t.y),
-          scaleX: t.scale,
-          scaleY: t.scale,
-          scaleZ: t.scale,
-          angle: t.angle,
-        });
-      }
-      for (const b of bushes) {
-        bushInstances.push({
-          x: base.x + b.x,
-          y: base.y - b.y,
-          z: base.z + surfaceZAt(b.x, b.y) + 0.4,
-          scaleX: b.scale,
-          scaleY: b.scale,
-          scaleZ: b.scale,
-          angle: b.angle,
-        });
-      }
+      const pushFoliageList = (
+        src: readonly LocalFoliagePlacement[],
+        dst: PropInstance[],
+        baseSink: number,
+        alignWeight: number,
+        shadowOffset = 0,
+        shadowRadius = 0,
+      ) => {
+        for (const f of src) {
+          const surf = surfaceAt(f.x, f.y);
+          const avgS = (f.scaleX + f.scaleY) * 0.5;
+          // 坡面越陡树根微深埋，杜绝斜坡下侧露根悬空
+          const slopeSink = surf.slope * (alignWeight < 0.4 ? 3.8 : 1.4) * avgS;
+          dst.push({
+            x: base.x + f.x,
+            y: base.y - f.y,
+            z: base.z + surf.z + baseSink + slopeSink,
+            scaleX: f.scaleX,
+            scaleY: f.scaleY,
+            scaleZ: f.scaleZ,
+            angle: f.angle,
+            tiltX: f.tiltX,
+            tiltY: f.tiltY,
+            normX: surf.nx,
+            normY: surf.ny,
+            normZ: surf.nz,
+            alignWeight,
+            colorR: f.colorR,
+            colorG: f.colorG,
+            colorB: f.colorB,
+          });
+          if (shadowRadius > 0) {
+            pushDropShadow(f.x, f.y, shadowOffset * f.scaleZ, shadowRadius * avgS, shadowRadius * avgS);
+          }
+        }
+      };
 
-      const { rocks, mounds } = placeIslandProps(item, spec.radius, shipyards, this.style);
-      for (const rk of rocks) {
-        rockInstances.push({
-          x: base.x + rk.x,
-          y: base.y - rk.y,
-          z: base.z + surfaceZAt(rk.x, rk.y) + rk.sink,
-          scaleX: rk.scaleX,
-          scaleY: rk.scaleY,
-          scaleZ: rk.scaleZ,
-          angle: rk.angle,
-        });
-      }
-      for (const md of mounds) {
-        moundInstances.push({
-          x: base.x + md.x,
-          y: base.y - md.y,
-          z: base.z + surfaceZAt(md.x, md.y) + md.sink,
-          scaleX: md.scaleX,
-          scaleY: md.scaleY,
-          scaleZ: md.scaleZ,
-          angle: md.angle,
-        });
-      }
+      const pushRockList = (src: readonly LocalPropPlacement[], dst: PropInstance[], alignWeight: number, shadowMul = 0) => {
+        for (const rk of src) {
+          const surf = surfaceAt(rk.x, rk.y);
+          dst.push({
+            x: base.x + rk.x,
+            y: base.y - rk.y,
+            z: base.z + surf.z + rk.sink,
+            scaleX: rk.scaleX,
+            scaleY: rk.scaleY,
+            scaleZ: rk.scaleZ,
+            angle: rk.angle,
+            tiltX: rk.tiltX,
+            tiltY: rk.tiltY,
+            normX: surf.nx,
+            normY: surf.ny,
+            normZ: surf.nz,
+            alignWeight,
+            colorR: rk.colorR,
+            colorG: rk.colorG,
+            colorB: rk.colorB,
+          });
+          if (shadowMul > 0 && rk.scaleX >= 0.72) {
+            pushDropShadow(rk.x, rk.y, 3.0 * rk.scaleZ, shadowMul * rk.scaleX, shadowMul * 0.92 * rk.scaleY);
+          }
+        }
+      };
+
+      // 先放岩石，再把内陆露头岩锚点传给植被，形成“石旁有草有灌、陡崖无大树”的生态共生
+      const rocks = placeIslandProps(item, spec.radius, shipyards, this.style, zoneProfile, surfaceAt);
+      pushRockList(rocks.boulders, boulderInstances, 0.62, 8.2);
+      pushRockList(rocks.slabs, slabInstances, 0.88, 9.0);
+      pushRockList(rocks.crags, cragInstances, 0.48, 8.5);
+      pushRockList(rocks.rubbles, rubbleInstances, 0.94);
+
+      const rockAnchors = [...rocks.slabs, ...rocks.crags, ...rocks.boulders];
+      const foliage = placeIslandFoliage(item, spec.radius, shipyards, this.style, zoneProfile, surfaceAt, rockAnchors);
+      pushFoliageList(foliage.primary, primaryInstances, 0.35, 0.18, 9.0, 11.0);
+      pushFoliageList(foliage.secondary, secondaryInstances, 0.35, 0.18, 8.4, 11.8);
+      pushFoliageList(foliage.canopies, canopyInstances, 0.4, 0.16, 7.6, 15.0);
+      pushFoliageList(foliage.stunted, stuntedInstances, 0.35, 0.32, 4.8, 7.8);
+      pushFoliageList(foliage.bushes, bushInstances, 0.45, 0.85);
+      pushFoliageList(foliage.accents, accentInstances, 0.28, 0.9);
+      pushFoliageList(foliage.grass, grassInstances, 0.18, 0.88);
+      pushFoliageList(foliage.flowers, flowerInstances, 0.25, 0.92);
     }
 
-    this.treeForest = createTreeForest("islandTrees", this.scene, this.renderingGroupId, treeInstances, this.style);
-    this.bushForest = createBushForest("islandBushes", this.scene, this.renderingGroupId, bushInstances, this.style);
-    if (rockInstances.length > 0) {
-      this.rockBatch = createThinInstanceBatch(
-        "islandRocks",
-        this.scene,
-        createRockPrototype("islandRocks_proto", this.scene, this.style),
-        this.renderingGroupId,
-        rockInstances,
+    const foliageMat = createTerrainPropShaderMaterial("islandFoliageShader", this.scene, this.style, false);
+    const rockMat = createTerrainPropShaderMaterial("islandRockShader", this.scene, this.style, true);
+    this.sharedFoliageMaterial = foliageMat;
+    this.sharedRockMaterial = rockMat;
+
+    const pushBatch = (mesh: Mesh | null) => {
+      if (mesh) this.decorationBatches.push(mesh);
+    };
+
+    pushBatch(createTreeForest("islandTreesPrimary", this.scene, this.renderingGroupId, primaryInstances, this.style, foliageMat));
+    pushBatch(createSecondaryTreeForest("islandTreesSecondary", this.scene, this.renderingGroupId, secondaryInstances, this.style, foliageMat));
+    pushBatch(createCanopyForest("islandCanopies", this.scene, this.renderingGroupId, canopyInstances, this.style, foliageMat));
+    pushBatch(createStuntedTreeForest("islandTreesStunted", this.scene, this.renderingGroupId, stuntedInstances, this.style, foliageMat));
+    pushBatch(createBushForest("islandBushes", this.scene, this.renderingGroupId, bushInstances, this.style, foliageMat));
+    pushBatch(createAccentForest("islandAccents", this.scene, this.renderingGroupId, accentInstances, this.style, foliageMat));
+    pushBatch(createGrassForest("islandGrass", this.scene, this.renderingGroupId, grassInstances, this.style, foliageMat));
+    pushBatch(createWildflowerForest("islandFlowers", this.scene, this.renderingGroupId, flowerInstances, this.style, foliageMat));
+
+    const rockGroups: readonly [string, readonly PropInstance[], (n: string, s: Scene, st: TerrainStyle) => Mesh][] = [
+      ["islandRocksBoulder", boulderInstances, createBoulderPrototype],
+      ["islandRocksSlab", slabInstances, createSlabPrototype],
+      ["islandRocksCrag", cragInstances, createCragPrototype],
+      ["islandRocksRubble", rubbleInstances, createRubblePrototype],
+    ];
+    for (const [batchName, list, createProto] of rockGroups) {
+      if (list.length === 0) continue;
+      pushBatch(
+        createThinInstanceBatch(
+          batchName,
+          this.scene,
+          createProto(`${batchName}_proto`, this.scene, this.style),
+          this.renderingGroupId,
+          list,
+          true,
+          rockMat,
+        ),
       );
     }
-    if (moundInstances.length > 0) {
-      this.moundBatch = createThinInstanceBatch(
-        "islandMounds",
-        this.scene,
-        createSoilMoundPrototype("islandMounds_proto", this.scene, this.style),
-        this.renderingGroupId,
-        moundInstances,
-      );
-    }
+    pushBatch(createTerrainShadowBatch("islandShadows", this.scene, this.renderingGroupId, shadowInstances));
   }
 
   private disposeAnimatedShipyardParts(): void {
@@ -430,7 +558,7 @@ export class TerrainRender {
       this.scene,
       items,
       shipyardMaterials,
-      this.getMaterial("shipyard"),
+      this.getMaterial("shipyard") as StandardMaterial,
       this.renderingGroupId,
       this.z,
     );
