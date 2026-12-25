@@ -32,10 +32,10 @@ const WAVE_CHUNK = `
     return vec3(acc.x + amp * s, acc.y + amp * freq * c * dir.x, acc.z + amp * freq * c * dir.y);
   }
 
-  // 主浪方向与参数（波峰线、白沫都按它算，保证成带状而不是碎斑）
-  const vec2 WAVE_MAIN_DIR = vec2(0.120, 0.993);
-  const float WAVE_MAIN_FREQ = 0.017;
-  const float WAVE_MAIN_SPEED = 1.05;
+  // 主浪方向与参数（斜向涌浪，避免与屏幕边缘平行形成机械条纹）
+  const vec2 WAVE_MAIN_DIR = vec2(0.415, 0.910);
+  const float WAVE_MAIN_FREQ = 0.016;
+  const float WAVE_MAIN_SPEED = 1.02;
 
   // 低频相位扰动 + 波距随机偏移（uWaveJitter 控制随机偏移幅度）
   float waveWarp(vec2 p, float t, float jitter) {
@@ -88,12 +88,13 @@ const WAVE_CHUNK = `
 
 // 焦散 / 闪烁：仅片元使用
 const DETAIL_CHUNK = `
-  // 焦散：两族互相牵引的细线，交点处最亮，像浅水折射的光网
+  // 焦散：旋转双族有机波纹，避免与世界 XY 轴平行的网格感
   float caustic(vec2 p, float t) {
-    float a = abs(sin(p.x * 0.080 + t * 0.70 + sin(p.y * 0.050 - t * 0.40) * 2.0));
-    float b = abs(sin(p.y * 0.070 - t * 0.50 + sin(p.x * 0.045 + t * 0.30) * 2.0));
+    vec2 q = vec2(p.x * 0.82 - p.y * 0.57, p.x * 0.57 + p.y * 0.82);
+    float a = abs(sin(q.x * 0.062 + t * 0.58 + sin(q.y * 0.044 - t * 0.34) * 2.1));
+    float b = abs(sin(q.y * 0.056 - t * 0.44 + sin(q.x * 0.039 + t * 0.27) * 2.1));
     float v = min(a, b);
-    return pow(1.0 - v, 8.0);
+    return pow(1.0 - v, 7.0);
   }
 
   vec2 hash22(vec2 p) {
@@ -205,26 +206,29 @@ export const OCEAN_FRAGMENT_SHADER = `
     float vgrad = clamp(abs(alongView) / max(uHalfHeight, 1.0), 0.0, 1.0);
     vec3 base = mix(uColorCenter, uColorEdge, vgrad);
 
-    // 波峰线：直接复用上面已算好的 warp 与 warp2
+    // 波峰线：主次涌浪混合，弱化单一方向贯穿全屏的规则条纹感
     float crestPhase = dot(p, WAVE_MAIN_DIR) * WAVE_MAIN_FREQ + uTime * WAVE_MAIN_SPEED + warp;
-    float crest = sin(crestPhase + 0.18 * sin(dot(p, vec2(-0.548, 0.836)) * 0.018 + uTime * 1.4));
+    float crest = sin(crestPhase + 0.24 * sin(dot(p, vec2(-0.548, 0.836)) * 0.018 + uTime * 1.4));
     float main2 = sin(dot(p, vec2(0.851, 0.525)) * 0.029 + uTime * 1.55 + warp * 0.6 + warp2);
-    float band = clamp(0.80 * crest + 0.20 * main2, -1.0, 1.0) * 0.5 + 0.5;
-    base *= mix(0.90, 1.10, mix(0.5, band, waveKeep));
+    float band = clamp(0.62 * crest + 0.38 * main2, -1.0, 1.0) * 0.5 + 0.5;
+    base *= mix(0.93, 1.07, mix(0.5, band, waveKeep));
 
     // 坡面反光：坡度越大越偏天空色
-    base = mix(base, uSkyColor, clamp(slope * 0.4, 0.0, 0.16));
+    base = mix(base, uSkyColor, clamp(slope * 0.42, 0.0, 0.17));
 
-    // 焦散（浅海，仅强度 > 0 时计算）
+    // 焦散（浅海）：用低频有机斑块与波峰透光调制，仅在浅水透光区若隐若现，不再铺满整片深水
     if (uCausticAmount > 0.001 && waveKeep > 0.001) {
-      base += caustic(p, uTime) * uCausticAmount * waveKeep * uColorCenter * 0.22;
+      float causticPatch = smoothstep(0.32, 0.84, valueNoise(p * 0.0048 + vec2(-uTime * 0.025, uTime * 0.02)));
+      float sunlitWave = mix(0.28, 1.0, smoothstep(0.30, 0.90, band));
+      base += caustic(p, uTime) * uCausticAmount * waveKeep * causticPatch * sunlitWave * uColorCenter * 0.20;
     }
 
-    // 白沫（浅海，仅强度 > 0 且靠近波峰时计算噪波）
-    if (uFoamAmount > 0.001 && waveKeep > 0.001 && crest > 0.88) {
-      float foam = smoothstep(0.90, 1.0, crest) * uFoamAmount * waveKeep;
-      foam *= 0.30 + 0.70 * valueNoise(p * 0.06 + vec2(uTime * 0.30, uTime * 0.12));
-      base = mix(base, vec3(0.82, 0.92, 0.98), clamp(foam, 0.0, 1.0));
+    // 白沫（浅海）：用低频噪声把长波峰打断成错落自然的碎浪冠，消除贯穿屏幕的灰白长条带
+    if (uFoamAmount > 0.001 && waveKeep > 0.001 && crest > 0.86) {
+      float crestBreak = smoothstep(0.36, 0.80, valueNoise(p * 0.0055 + vec2(uTime * 0.05, -uTime * 0.035)));
+      float detailNoise = valueNoise(p * 0.055 + vec2(uTime * 0.28, uTime * 0.14));
+      float foam = smoothstep(0.89, 1.0, crest) * crestBreak * smoothstep(0.24, 0.86, detailNoise) * uFoamAmount * waveKeep * 1.35;
+      base = mix(base, vec3(0.86, 0.95, 0.99), clamp(foam, 0.0, 0.85));
     }
 
     // 漫反射 + 高光

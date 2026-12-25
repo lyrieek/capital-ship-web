@@ -5,18 +5,18 @@ export class BorealVolcanicStyle extends TerrainStyle {
   readonly id = "boreal-volcanic";
 
   readonly palette: TerrainPalette = {
-    wetSand: hexToRgb("#2d3439"),
-    sand: hexToRgb("#4b5257"),
-    soil: hexToRgb("#4a423b"),
-    grassLight: hexToRgb("#4d6255"),
-    grassDark: hexToRgb("#314239"),
-    rock: hexToRgb("#2c3238"),
-    rockPeak: hexToRgb("#576069"),
+    wetSand: hexToRgb("#3c464d"),
+    sand: hexToRgb("#626c73"),
+    soil: hexToRgb("#5a5148"),
+    grassLight: hexToRgb("#607b6a"),
+    grassDark: hexToRgb("#3d5448"),
+    rock: hexToRgb("#39424a"),
+    rockPeak: hexToRgb("#6f7b86"),
 
-    shoalFoam: hexToRgb("#9fc5cf"),
-    shoalMid: hexToRgb("#265d73"),
-    shoalEdge: hexToRgb("#113447"),
-    shoalEmissiveHex: "#0e2938",
+    shoalFoam: hexToRgb("#d0edf2"),
+    shoalMid: hexToRgb("#2c7c92"),
+    shoalEdge: hexToRgb("#124156"),
+    shoalEmissiveHex: "#103242",
 
     boulderWet: hexToRgb("#1e2429"),
     boulderMid: hexToRgb("#373f47"),

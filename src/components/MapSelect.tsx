@@ -17,6 +17,8 @@ export interface MapSelectProps {
   selection: FleetSelection;
   fleetScale: FleetScale;
   fleetBudget: number;
+  enableDeepSea: boolean;
+  onEnableDeepSeaChange: (enabled: boolean) => void;
   enablePorts: boolean;
   onEnablePortsChange: (enabled: boolean) => void;
   onFleetScaleChange: (scale: FleetScale) => void;
@@ -112,6 +114,8 @@ export default function MapSelect({
   selection,
   fleetScale,
   fleetBudget,
+  enableDeepSea,
+  onEnableDeepSeaChange,
   enablePorts,
   onEnablePortsChange,
   onFleetScaleChange,
@@ -209,6 +213,10 @@ export default function MapSelect({
             {statusText}
           </p>
           <div className="fleet-select-actions">
+            <label className="map-select-option">
+              <input type="checkbox" checked={enableDeepSea} onChange={(event) => onEnableDeepSeaChange(event.target.checked)} />
+              <span>{t("mapSelect.enableDeepSea")}</span>
+            </label>
             <label className="map-select-option">
               <input type="checkbox" checked={enablePorts} onChange={(event) => onEnablePortsChange(event.target.checked)} />
               <span>{t("mapSelect.enablePorts")}</span>

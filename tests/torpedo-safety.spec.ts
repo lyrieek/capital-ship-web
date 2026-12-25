@@ -7,7 +7,7 @@ test.describe("港口与自动鱼雷安全射界 E2E 测试", () => {
   test("启用港口后自家港口在鱼雷危险射界内不发射鱼雷，且港口血量与造船/胜负/70%鱼雷判定/对岸状态正常", async ({ page }) => {
     await page.goto("/?hideHeader=1", { timeout: 10_000 });
 
-    const portCheckbox = page.locator('.map-select-option input[type="checkbox"]');
+    const portCheckbox = page.getByRole("checkbox", { name: /启用港口|Enable Ports/ });
     await expect(portCheckbox).toBeVisible({ timeout: 8000 });
     await expect(portCheckbox).not.toBeChecked();
     await portCheckbox.check();

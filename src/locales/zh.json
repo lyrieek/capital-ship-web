@@ -46,6 +46,7 @@
     "fleetIncomplete": "双方各需 {{size}} 艘才能开战：红方 {{red}}/{{size}}，蓝方 {{blue}}/{{size}}",
     "fleetShortage": "舰船数量不足：当前 {{count}} 艘，至少需要 {{need}} 艘",
     "start": "开始战斗",
+    "enableDeepSea": "启用深海",
     "enablePorts": "启用港口",
     "islandCount": "岛屿 {{count}}",
     "reefCount": "礁石 {{count}}",

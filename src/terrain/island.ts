@@ -2,6 +2,7 @@
 // 支持 1/2/3 点 SDF 融合轮廓、多峰山脊高度场、阶地峭壁以及由 TerrainStyle 驱动的地表色带。
 import { Color3, Mesh, type Scene, StandardMaterial, VertexData } from "@babylonjs/core";
 import { getIslandLobes, islandRadiusAt, islandSdfNormalized } from "./coastline";
+import { createSubmergedRockMesh } from "./shore-shader";
 import type { TerrainSpec } from "./spec";
 import type { RgbColor, TerrainStyle } from "./style";
 import { TROPICAL_STYLE } from "./style-tropical";
@@ -9,8 +10,8 @@ import type { TerrainItem } from "./types";
 
 export { islandRadiusAt } from "./coastline";
 
-// 岸线微沉深度（略高于外围浅滩裙边的 z=0.45，保证实心沙滩始终压在浅滩之上）
-const SINK = 0.35;
+// 岸线微沉深度：顺滑扎入水下坡体，消除岸线硬台阶
+const SINK = 0.65;
 const RINGS = 14;
 const SEGMENTS = 64;
 
@@ -100,8 +101,11 @@ function computeVertexColor(nx: number, ny: number, profile: number, slope: numb
   const soilStart = 0.14;
   const soilEnd = soilStart + prof.soilBandWidth;
 
-  if (profile < 0.05) {
-    color = Color3.Lerp(wetSand, sand, profile / 0.05);
+  if (profile < 0.085) {
+    // 贴近水线的潮湿渐变带：越靠近水线越湿润发暗，顺滑衔接到水下岩坡
+    const wetT = Math.min(1, profile / 0.085);
+    const wetDark = wetSand.scale(0.76 + 0.24 * wetT);
+    color = Color3.Lerp(wetDark, sand, wetT * wetT);
   } else if (profile >= soilStart && profile < soilEnd) {
     const t = (profile - soilStart) / Math.max(0.01, prof.soilBandWidth);
     const soilMix = Math.sin(t * Math.PI) * (0.65 + 0.35 * soilPatch);
@@ -206,28 +210,74 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
   return mesh;
 }
 
+// 确定性伪随机（用于每座岛水下暗礁与浅滩的差异化分布）
+function makeIslandRng(seed: number): () => number {
+  let s = Math.abs(Math.floor(seed * 1301 + 37)) % 2_147_483_647;
+  if (s <= 0) s = 1;
+  return () => {
+    s = (s * 16_807) % 2_147_483_647;
+    return s / 2_147_483_647;
+  };
+}
+
 /**
- * 建岛屿外围浅滩 / 拍岸浪花裙边（半透明顶点色，供静态合批使用）
+ * 建岛屿真实 3D 水下非对称岩架与半沉水下暗礁（带随机地理差异：一侧陡崖深水、一侧宽缓浅滩 + 随机水下散石）
  */
 export function createIslandShoalMesh(name: string, scene: Scene, spec: TerrainSpec, item: TerrainItem, style: TerrainStyle = TROPICAL_STYLE): Mesh {
   const seed = item.seed ?? 0;
+  const rng = makeIslandRng(seed);
   const positions: number[] = [];
   const colors: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
   const pal = style.palette;
 
+  // 每座岛有独立的主/次浅滩方位、陡缓偏好与浪花聚集方向，避免多岛地图千篇一律
+  const shoalAngle = rng() * Math.PI * 2;
+  const secondaryAngle = shoalAngle + (0.9 + rng() * 1.4);
+  const islandShoalBias = 0.48 + rng() * 0.82;
+  const waveAngle = rng() * Math.PI * 2;
+
+  // 水下底质色：故意偏暗沉冷灰/深沙，模拟海水吸收红光后的真实沉底感
+  const wetShore = toColor3(pal.wetSand).scale(0.68);
+  const shallowShelf = Color3.Lerp(toColor3(pal.wetSand), toColor3(pal.rock), 0.58).scale(0.62);
+  const midShelf = Color3.Lerp(toColor3(pal.rock), toColor3(pal.shoalEdge), 0.54).scale(0.54);
+  const deepShelf = toColor3(pal.shoalEdge).scale(0.46);
+
   const rings = [
-    { scale: 0.94, color: pal.shoalFoam, alpha: 0.45 },
-    { scale: 1.05, color: pal.shoalMid, alpha: 0.28 },
-    { scale: 1.18, color: pal.shoalEdge, alpha: 0 },
+    { baseOut: -0.06, depth: 0.25, u: 0.0, color: wetShore, relief: 0.12 },
+    { baseOut: 0.01, depth: 0.72, u: 0.22, color: wetShore, relief: 0.35 },
+    { baseOut: 0.1, depth: 2.8, u: 0.44, color: shallowShelf, relief: 1.15 },
+    { baseOut: 0.21, depth: 6.6, u: 0.66, color: midShelf, relief: 1.9 },
+    { baseOut: 0.34, depth: 11.5, u: 0.85, color: deepShelf, relief: 2.2 },
+    { baseOut: 0.48, depth: 17.0, u: 1.0, color: deepShelf, relief: 1.4 },
   ];
 
   for (const ring of rings) {
     for (let s = 0; s < SEGMENTS; s++) {
       const angle = (s / SEGMENTS) * Math.PI * 2;
-      const r = islandRadiusAt(angle, spec, seed) * ring.scale;
-      positions.push(Math.cos(angle) * r, Math.sin(angle) * r, 0.45);
-      colors.push(ring.color.r, ring.color.g, ring.color.b, ring.alpha);
+      const baseR = islandRadiusAt(angle, spec, seed);
+      const lobe1 = 0.5 + 0.5 * Math.cos(angle - shoalAngle);
+      const lobe2 = 0.5 + 0.5 * Math.cos(angle - secondaryAngle);
+      const gentleFactor = Math.min(1, Math.max(0, (lobe1 * 0.72 + lobe2 * 0.28) * islandShoalBias));
+
+      const shelfRidge = 0.5 + 0.3 * Math.sin(angle * 5 + seed * 2.1 + ring.u * 1.2) + 0.2 * Math.cos(angle * 8 - seed * 3.4);
+      const outScale = ring.baseOut < 0 ? 1 + ring.baseOut : 1 + ring.baseOut * (0.36 + 0.96 * gentleFactor);
+      const r = baseR * outScale * (1 + (shelfRidge - 0.5) * 0.09 * ring.u);
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+
+      const depthSlope = 1.42 - 0.72 * gentleFactor;
+      const z = Math.max(0.18, ring.depth * depthSlope + (0.5 - shelfRidge) * ring.relief);
+
+      // uv.y 编码局部浪花/浅滩权重（0.10..0.78）：同一座岛不同岸段的浪花强弱各异
+      const waveBias = 0.5 + 0.5 * Math.cos(angle - waveAngle);
+      const shoreWeight = Math.min(0.78, Math.max(0.1, 0.18 + gentleFactor * 0.32 + waveBias * 0.28));
+
+      positions.push(x, y, z);
+      uvs.push(ring.u, shoreWeight);
+      const tone = 0.85 + 0.26 * shelfRidge;
+      colors.push(Math.min(1, ring.color.r * tone), Math.min(1, ring.color.g * tone), Math.min(1, ring.color.b * tone), 1);
     }
   }
 
@@ -249,14 +299,53 @@ export function createIslandShoalMesh(name: string, scene: Scene, spec: TerrainS
   data.positions = positions;
   data.indices = indices;
   data.normals = normals;
+  data.uvs = uvs;
   data.colors = colors;
 
-  const mesh = new Mesh(name, scene);
-  data.applyToMesh(mesh);
-  if (normalZ > 0) mesh.flipFaces(true);
-  mesh.useVertexColors = true;
-  mesh.hasVertexAlpha = true;
-  return mesh;
+  const slopeMesh = new Mesh(`${name}_slope`, scene);
+  data.applyToMesh(slopeMesh);
+  if (normalZ > 0) slopeMesh.flipFaces(true);
+  slopeMesh.useVertexColors = true;
+  slopeMesh.hasVertexAlpha = true;
+
+  // 在浅滩或礁角水下随机生成 3~7 块半沉水下暗礁散石，斜视角转动镜头时可见真实水下岩块
+  const parts: Mesh[] = [slopeMesh];
+  const rockCount = 3 + Math.floor(rng() * 5);
+  const rockBaseColor = toColor3(pal.rock).scale(0.56);
+  for (let i = 0; i < rockCount; i++) {
+    const angle = i < 2 ? shoalAngle + (rng() - 0.5) * 1.5 : rng() * Math.PI * 2;
+    const baseR = islandRadiusAt(angle, spec, seed);
+    const outFactor = 1.03 + rng() * 0.22;
+    const dist = baseR * outFactor;
+    const rx = spec.radius * (0.045 + rng() * 0.055);
+    const ry = rx * (0.65 + rng() * 0.55);
+    const rz = 1.4 + rng() * 2.2;
+    const depthZ = 1.5 + rng() * 3.5;
+    const uApprox = Math.min(0.72, 0.26 + (outFactor - 1) * 1.8);
+    parts.push(
+      createSubmergedRockMesh({
+        name: `${name}_subRock_${i}`,
+        scene,
+        cx: Math.cos(angle) * dist,
+        cy: Math.sin(angle) * dist,
+        depthZ,
+        rx,
+        ry,
+        rz,
+        rotZ: rng() * Math.PI * 2,
+        baseColor: rockBaseColor,
+        uApprox,
+        seed: seed * 17.3 + i * 5.9,
+      }),
+    );
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+  if (!merged) return slopeMesh;
+  merged.name = name;
+  merged.useVertexColors = true;
+  merged.hasVertexAlpha = true;
+  return merged;
 }
 
 /** 岛屿材质：白色底 + 顶点色 + 受光，斜视角时才有体积感 */

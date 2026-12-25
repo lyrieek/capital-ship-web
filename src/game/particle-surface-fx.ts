@@ -28,20 +28,21 @@ function createSplashSpawner(
   halfH: number,
 ): (event: FxEvent) => void {
   return (event: FxEvent): void => {
-    // 1) 中央水柱：少量较大的水团垂直向上喷起，再由重力拉回
-    for (let i = 0; i < 4; i++) {
+    // 1) 中央高耸水柱：集中洁白水团垂直喷起，拉开俯视角下的水柱高度立体感
+    for (let i = 0; i < 7; i++) {
       const particle = acquire();
       if (!particle) return;
+      const tier = i / 6;
       activate(
         particle,
-        event.x + Math.random() * 6 - 3,
-        event.y + Math.random() * 3 - 1.5,
-        Math.random() * 24 - 12,
-        -(240 + Math.random() * 160),
-        Math.random() * 0.4 + 0.6,
-        Math.random() * 2.5 + 4.0,
-        tintOf(event.color),
-        { gravity: 520, drag: 0.6, halfW, halfH },
+        event.x + (Math.random() - 0.5) * 5,
+        event.y + (Math.random() - 0.5) * 3,
+        (Math.random() - 0.5) * 18,
+        -(220 + tier * 240 + Math.random() * 90),
+        0.48 + tier * 0.32 + Math.random() * 0.14,
+        5.4 - tier * 1.6 + Math.random() * 1.6,
+        tintOf(i < 4 ? "#ffffff" : event.color),
+        { gravity: 560, drag: 0.55, alpha: 0.94, halfW, halfH },
       );
     }
 
@@ -191,26 +192,26 @@ export function createWakeFx(
   halfW: number,
   halfH: number,
 ): WakeFx {
-  // 粒子池容量：独立于爆炸/水花。提高到 768 避免多船混战时新发射的船尾粒子被挤掉
-  const WAKE_CAPACITY = 768;
+  // 粒子池容量：独立于爆炸/水花。提高到 1024 以容纳更密的连续船尾泡沫带
+  const WAKE_CAPACITY = 1024;
   // 单粒子生命范围（秒）：收窄随机区间，保证更早发射的尾端粒子先消失、晚发射的船尾粒子后消失，
   // 停船或沉船时整条尾迹会从后往前逐步缩短直至消失，而不是整条同时淡没
-  const WAKE_LIFE_MIN = 1.7;
-  const WAKE_LIFE_MAX = 1.9;
-  // 单粒子基础透明度范围：越低越透明，与海面融合；整体偏淡，末尾随 life 归零更淡
-  const WAKE_ALPHA_MIN = 0.12;
-  const WAKE_ALPHA_MAX = 0.22;
-  // 单粒子尺寸范围（世界单位）：随 life 线性缩小至 0，尾巴末端更细更淡
-  const WAKE_SIZE_MIN = 12;
-  const WAKE_SIZE_MAX = 22;
+  const WAKE_LIFE_MIN = 2.0;
+  const WAKE_LIFE_MAX = 2.25;
+  // 单粒子基础透明度范围：柔和冷白泡沫，避免成团发死白
+  const WAKE_ALPHA_MIN = 0.09;
+  const WAKE_ALPHA_MAX = 0.16;
+  // 单粒子尺寸范围（世界单位）：随 life 平滑收细，连成流畅渐变尾流带
+  const WAKE_SIZE_MIN = 9;
+  const WAKE_SIZE_MAX = 15;
   // 阻尼系数：让尾迹粒子很快稳定在经过的水面上，停船时不会整段继续往后飘散
-  const WAKE_DRAG = 0.9;
-  // 船尾反方向两侧的微分散角度：避免死板直线，呈抽象淡带
-  const WAKE_SPREAD = (22 * Math.PI) / 180;
+  const WAKE_DRAG = 1.1;
+  // 船尾反方向两侧的微分散角度：收窄发散角让尾流保持连续带状
+  const WAKE_SPREAD = (11 * Math.PI) / 180;
   // 尾迹相对船的向后初速比例：轻微向后推开即可，主要由船体航迹自然拉出长度
-  const WAKE_BACK_RATIO = 0.14;
-  // 发射点沿船宽方向的随机偏移（世界单位）：让尾迹呈一条有宽度的泡沫带
-  const WAKE_SIDE_SPREAD = 6;
+  const WAKE_BACK_RATIO = 0.1;
+  // 发射点沿船宽方向的随机偏移（世界单位）：窄幅叠合形成连续螺旋桨白沫带
+  const WAKE_SIDE_SPREAD = 3.2;
 
   const wakeModel = MeshBuilder.CreatePlane("wakeModel", { size: 1 }, scene);
   const wakeSps = new SolidParticleSystem("wakeFx", scene, { updatable: true });
@@ -243,8 +244,8 @@ export function createWakeFx(
   const activateWake = (p: SolidParticle, x: number, y: number, vx: number, vy: number, life: number, size: number, alpha: number): void => {
     p.props = { x, y, vx, vy, life, maxLife: life, size, gravity: 0, drag: WAKE_DRAG, alpha } satisfies FxParticleProps;
     const color = ensureColor(p);
-    color.r = 1;
-    color.g = 1;
+    color.r = 0.86;
+    color.g = 0.96;
     color.b = 1;
     color.a = alpha;
     p.position.x = x - halfW;
@@ -308,8 +309,10 @@ export function createWakeFx(
     particle.position.x = props.x - halfW;
     particle.position.y = halfH - props.y;
     particle.position.z = 0;
-    particle.scaling.setAll(props.size * 2 * ratio);
-    ensureColor(particle).a = props.alpha * ratio;
+    // 随寿命温和扩张后柔和消散，避免尾端变成尖细串珠
+    const sizeCurve = 0.55 + 0.65 * Math.sin(ratio * Math.PI * 0.5);
+    particle.scaling.setAll(props.size * 2 * sizeCurve);
+    ensureColor(particle).a = props.alpha * ratio * ratio;
     return particle;
   };
 

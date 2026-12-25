@@ -4,8 +4,8 @@ import { createOrthoCamera } from "./camera";
 // 保持 1:1 CSS 像素：海面为全屏逐像素着色器，超采样会成倍拉高 GPU 耗时。
 const MAX_RENDER_PIXEL_RATIO = 1.5;
 
-// MSAA 开关状态：默认关闭以保证中低端显卡/集显稳 60fps，可在 HUD 实时切换对比画质与帧率。
-let msaaEnabled = false;
+// MSAA 开关状态：默认开启以消除舰体斜边、炮管与桅杆锯齿，可在 HUD 实时关闭以兼容低配集显。
+let msaaEnabled = true;
 const msaaListeners = new Set<(enabled: boolean) => void>();
 
 export function getMsaaEnabled(): boolean {
@@ -63,16 +63,16 @@ export function createBabylonScene(options: BabylonSceneOptions): BabylonScene {
   // 场景级光照：岛屿 / 礁石 / 船厂 / 舰船等受光材质共用。
   // HemisphericLight 的 direction 指向天空：网格法线朝 -Z（相机一侧），所以天空光放在 -Z 一侧。
   const light = new HemisphericLight("sceneLight", new Vector3(-0.35, 0.45, -1).normalize(), scene);
-  light.intensity = 0.78;
-  light.diffuse = Color3.FromHexString("#eef6ff");
-  light.groundColor = Color3.FromHexString("#24404f");
+  light.intensity = 0.68;
+  light.diffuse = Color3.FromHexString("#e8f4ff");
+  light.groundColor = Color3.FromHexString("#1c3645");
   light.specular = Color3.Black();
 
-  // 轻量太阳方向光（不启用阴影贴图，无额外绘制开销）：方向与天空太阳（方位 35°、高度 26°）一致，
-  // 给 3D 岛屿坡面与舰体提供轻微暖色受光层次。
+  // 太阳方向光（不启用阴影贴图，无额外绘制开销）：方向与天空太阳（方位 35°、高度 26°）一致，
+  // 适度拉大暖色迎光面与冷色背光面的体积对比。
   const sunLight = new DirectionalLight("sunLight", new Vector3(-0.515, -0.736, 0.438).normalize(), scene);
-  sunLight.intensity = 0.3;
-  sunLight.diffuse = Color3.FromHexString("#fff0d4");
+  sunLight.intensity = 0.48;
+  sunLight.diffuse = Color3.FromHexString("#fff1d0");
   sunLight.specular = Color3.Black();
   createOrthoCamera(scene, { width, height, positionZ });
   engine.resize();

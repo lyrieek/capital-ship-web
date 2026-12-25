@@ -1,6 +1,7 @@
 // 礁石：由「水下岩盘 + 主副碎岩簇」组成，顶点带位置扰动与干湿岩色渐变，
 // 浅滩白沫裙边由 createReefShoalMesh() 单独生成并合批半透明渲染。
 import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, VertexBuffer, VertexData } from "@babylonjs/core";
+import { createSubmergedRockMesh } from "./shore-shader";
 import type { TerrainSpec } from "./spec";
 import type { TerrainItem } from "./types";
 
@@ -9,9 +10,10 @@ const ROCK_WET = Color3.FromHexString("#2c3b42");
 const ROCK_MID = Color3.FromHexString("#526369");
 const ROCK_DRY = Color3.FromHexString("#8a979a");
 
-// 浅滩 / 碎浪裙边色（供半透明合批使用）
-const SHOAL_FOAM = Color3.FromHexString("#a9e3e8");
-const SHOAL_EDGE = Color3.FromHexString("#1b768c");
+// 水下暗礁岩架色带（浅水湿岩 -> 水下青灰岩脊 -> 深海暗礁底座）
+const REEF_SUBMERGED_SHALLOW = Color3.FromHexString("#5c747a");
+const REEF_SUBMERGED_MID = Color3.FromHexString("#3a5a66");
+const REEF_SUBMERGED_DEEP = Color3.FromHexString("#1e4252");
 
 // 确定性伪随机（MINSTD），保证同一 seed 每次生成的礁石完全一致
 function makeRng(seed: number): () => number {
@@ -95,18 +97,18 @@ function sculptRock(
   mesh.useVertexColors = true;
 }
 
-/** 建一层贴近水面的不规则岩盘，把零散岩块连成整片暗礁 */
+/** 建一层贴近水面的不规则岩盘，并向下略微咬入水下岩座，避免礁石漂浮感 */
 function createReefBedMesh(name: string, scene: Scene, radius: number, seed: number): Mesh {
   const segments = 20;
-  const positions: number[] = [0, 0, -0.35];
-  const colors: number[] = [ROCK_WET.r, ROCK_WET.g, ROCK_WET.b, 1];
+  const positions: number[] = [0, 0, -0.4];
+  const colors: number[] = [ROCK_WET.r * 1.08, ROCK_WET.g * 1.08, ROCK_WET.b * 1.08, 1];
   const indices: number[] = [];
 
   for (let s = 0; s < segments; s++) {
     const angle = (s / segments) * Math.PI * 2;
     const wobble = 0.72 + 0.16 * Math.sin(angle * 3 + seed * 1.7) + 0.1 * Math.cos(angle * 5 - seed * 2.3);
     const r = radius * wobble;
-    positions.push(Math.cos(angle) * r, Math.sin(angle) * r, 0.35);
+    positions.push(Math.cos(angle) * r, Math.sin(angle) * r, 0.9);
     colors.push(ROCK_WET.r * 0.85, ROCK_WET.g * 0.85, ROCK_WET.b * 0.85, 1);
   }
 
@@ -183,40 +185,60 @@ export function createReefMesh(name: string, scene: Scene, spec: TerrainSpec, it
 }
 
 /**
- * 建礁石外围浅滩 / 碎浪裙边（半透明顶点色，供静态合批使用）
+ * 建礁石真实 3D 水下暗礁基座与半沉暗礁散石（按 seed 随机化延伸方位与坡度，避免礁石雷同）
  */
 export function createReefShoalMesh(name: string, scene: Scene, spec: TerrainSpec, item: TerrainItem): Mesh {
   const seed = item.seed ?? 0;
-  const segments = 24;
+  const rng = makeRng(seed + 19.3);
+  const segments = 32;
   const positions: number[] = [];
   const colors: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
-  const innerScale = 0.55;
-  const outerScale = 1.24;
+  const spurAngle = rng() * Math.PI * 2;
+  const waveAngle = rng() * Math.PI * 2;
+  const shelfScaleBias = 0.72 + rng() * 0.56;
 
-  for (let ring = 0; ring < 2; ring++) {
-    const isOuter = ring === 1;
-    const baseR = spec.radius * (isOuter ? outerScale : innerScale);
-    const color = isOuter ? SHOAL_EDGE : SHOAL_FOAM;
-    const alpha = isOuter ? 0 : 0.42;
+  // 5 圈真实向下倾斜的水下暗礁山体：压暗沉底，只在一侧伸出较明显的浅岩舌
+  const rings = [
+    { scale: 0.48, depth: 0.25, u: 0.0, color: ROCK_WET.scale(0.76), relief: 0.3 },
+    { scale: 0.76, depth: 0.9, u: 0.22, color: REEF_SUBMERGED_SHALLOW.scale(0.7), relief: 0.85 },
+    { scale: 1.05, depth: 3.1, u: 0.48, color: REEF_SUBMERGED_MID.scale(0.68), relief: 1.85 },
+    { scale: 1.34, depth: 7.0, u: 0.75, color: REEF_SUBMERGED_MID.scale(0.56), relief: 2.3 },
+    { scale: 1.64, depth: 12.8, u: 1.0, color: REEF_SUBMERGED_DEEP.scale(0.5), relief: 1.5 },
+  ];
+
+  for (const ring of rings) {
+    const baseR = spec.radius * ring.scale;
     for (let s = 0; s < segments; s++) {
       const angle = (s / segments) * Math.PI * 2;
-      const wobble = 0.88 + 0.14 * Math.sin(angle * 3 + seed * 1.7) + 0.08 * Math.cos(angle * 5 - seed * 2.3);
-      const r = baseR * wobble;
-      // z = 0.25 略低于实心岩盘，利用组内深度测试避免盖住礁石本体
-      positions.push(Math.cos(angle) * r, Math.sin(angle) * r, 0.25);
-      colors.push(color.r, color.g, color.b, alpha);
+      const lobe = 0.86 + 0.17 * Math.sin(angle * 3 + seed * 1.7) + 0.1 * Math.cos(angle * 5 - seed * 2.3);
+      const ridgeSpur = 0.5 + 0.34 * Math.sin(angle * 4 - seed * 1.1 + ring.u * 0.9) + 0.16 * Math.cos(angle * 7 + seed * 3.1);
+      const asym = 0.5 + 0.5 * Math.cos(angle - spurAngle);
+      const outBoost = 0.75 + 0.45 * asym * shelfScaleBias;
+      const r = baseR * lobe * (1 + (outBoost - 1) * ring.u) * (0.94 + 0.14 * ridgeSpur * ring.u);
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+      const z = Math.max(0.18, ring.depth * (1.28 - 0.52 * asym) + (0.55 - ridgeSpur) * ring.relief);
+
+      const waveBias = 0.5 + 0.5 * Math.cos(angle - waveAngle);
+      const shoreWeight = Math.min(0.75, Math.max(0.15, 0.25 + asym * 0.25 + waveBias * 0.25));
+
+      positions.push(x, y, z);
+      uvs.push(ring.u, shoreWeight);
+      const shade = 0.84 + 0.3 * ridgeSpur;
+      colors.push(Math.min(1, ring.color.r * shade), Math.min(1, ring.color.g * shade), Math.min(1, ring.color.b * shade), 1);
     }
   }
 
-  for (let s = 0; s < segments; s++) {
-    const next = (s + 1) % segments;
-    const i0 = s;
-    const i1 = next;
-    const o0 = segments + s;
-    const o1 = segments + next;
-    indices.push(i0, o0, o1, i0, o1, i1);
+  for (let ring = 0; ring < rings.length - 1; ring++) {
+    const inner = ring * segments;
+    const outer = (ring + 1) * segments;
+    for (let s = 0; s < segments; s++) {
+      const next = (s + 1) % segments;
+      indices.push(inner + s, outer + s, outer + next, inner + s, outer + next, inner + next);
+    }
   }
 
   const normals: number[] = [];
@@ -228,14 +250,49 @@ export function createReefShoalMesh(name: string, scene: Scene, spec: TerrainSpe
   data.positions = positions;
   data.indices = indices;
   data.normals = normals;
+  data.uvs = uvs;
   data.colors = colors;
 
-  const mesh = new Mesh(name, scene);
-  data.applyToMesh(mesh);
-  if (normalZ > 0) mesh.flipFaces(true);
-  mesh.useVertexColors = true;
-  mesh.hasVertexAlpha = true;
-  return mesh;
+  const baseMesh = new Mesh(`${name}_base`, scene);
+  data.applyToMesh(baseMesh);
+  if (normalZ > 0) baseMesh.flipFaces(true);
+  baseMesh.useVertexColors = true;
+  baseMesh.hasVertexAlpha = true;
+
+  // 在礁石外围水下生成 2~4 块半沉水下暗礁石
+  const parts: Mesh[] = [baseMesh];
+  const rockCount = 2 + Math.floor(rng() * 3);
+  for (let i = 0; i < rockCount; i++) {
+    const angle = i === 0 ? spurAngle + (rng() - 0.5) * 0.9 : rng() * Math.PI * 2;
+    const dist = spec.radius * (0.78 + rng() * 0.45);
+    const rx = spec.radius * (0.14 + rng() * 0.14);
+    const ry = rx * (0.6 + rng() * 0.6);
+    const rz = 1.2 + rng() * 1.8;
+    const depthZ = 1.2 + rng() * 2.8;
+    parts.push(
+      createSubmergedRockMesh({
+        name: `${name}_subRock_${i}`,
+        scene,
+        cx: Math.cos(angle) * dist,
+        cy: Math.sin(angle) * dist,
+        depthZ,
+        rx,
+        ry,
+        rz,
+        rotZ: rng() * Math.PI * 2,
+        baseColor: REEF_SUBMERGED_MID,
+        uApprox: 0.45,
+        seed: seed * 11.7 + i * 4.3,
+      }),
+    );
+  }
+
+  const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+  if (!merged) return baseMesh;
+  merged.name = name;
+  merged.useVertexColors = true;
+  merged.hasVertexAlpha = true;
+  return merged;
 }
 
 /** 礁石材质：白色底 + 顶点干湿岩色 + 受光 */

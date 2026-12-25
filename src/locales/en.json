@@ -46,6 +46,7 @@
     "fleetIncomplete": "Each side needs {{size}} ships: Red {{red}}/{{size}}, Blue {{blue}}/{{size}}",
     "fleetShortage": "Not enough ships: {{count}} available, {{need}} required",
     "start": "Start Battle",
+    "enableDeepSea": "Enable Deep Sea",
     "enablePorts": "Enable Ports",
     "islandCount": "Islands {{count}}",
     "reefCount": "Reefs {{count}}",

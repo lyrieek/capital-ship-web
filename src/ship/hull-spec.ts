@@ -4,6 +4,10 @@
 /** 默认舰首斜切长度（世界单位，shipSize = 1 时） */
 export const DEFAULT_SHIP_BOW = 26;
 
+/** 默认舰尾收窄段长度与末端宽度比例 */
+export const DEFAULT_SHIP_STERN = 20;
+export const DEFAULT_STERN_WIDTH_RATIO = 0.62;
+
 /** 默认主炮座半径与炮管长度（世界单位，shipSize = 1 时） */
 export const DEFAULT_TURRET_RADIUS = 9;
 export const DEFAULT_TURRET_BARREL = 21;
@@ -47,6 +51,8 @@ export interface BridgeModuleSpec extends HullModuleBase {
   lenRatio: number;
   widRatio: number;
   height: number;
+  /** 舰桥造型：standard=经典阶梯方正舰桥，streamlined=低矮前倾流线驾驶室（鱼雷艇） */
+  style?: "standard" | "streamlined";
   /** 第一层高度占总高度比例；默认 0.64 */
   tier1Ratio?: number;
   wings?: BridgeWingsSpec;
@@ -62,6 +68,8 @@ export interface FunnelModuleSpec extends HullModuleBase {
   capHeight: number;
   /** 烟囱帽相对烟囱顶部的 Z 偏移（世界单位，shipSize = 1） */
   capZOffset?: number;
+  /** 烟囱向舰尾倾斜角（弧度，正值向舰尾后倾） */
+  rakeRad?: number;
 }
 
 /** 桅杆与雷达横桁模块 */
@@ -107,13 +115,55 @@ export interface BoxModuleSpec extends HullModuleBase {
   color: HullBoxColorRole;
 }
 
+/** 装饰性双联副炮塔模块（用于巡洋舰等舯部副炮群视觉表现） */
+export interface SecondaryTurretModuleSpec extends HullModuleBase {
+  kind: "secondaryTurret";
+  /** 副炮塔基础半径（世界单位，shipSize = 1） */
+  radius: number;
+  /** 炮管长度（世界单位，shipSize = 1） */
+  barrelLen: number;
+  /** 停靠偏角（弧度，0=朝舰首，Math.PI/2=朝外舷；mirrorY 时自动镜像） */
+  yawRad: number;
+}
+
+/** 舰载水上侦察机与弹射滑轨模块 */
+export interface FloatplaneModuleSpec extends HullModuleBase {
+  kind: "floatplane";
+  /** 机长尺度（世界单位，shipSize = 1） */
+  scale: number;
+  /** 相对舰首的停放偏角（弧度） */
+  yawRad?: number;
+}
+
 /** 数据驱动的舰船上层建筑/甲板装备模块 */
-export type ShipHullModuleSpec = BridgeModuleSpec | FunnelModuleSpec | MastModuleSpec | TorpedoPodModuleSpec | BreakwaterModuleSpec | BoxModuleSpec;
+export type ShipHullModuleSpec =
+  | BridgeModuleSpec
+  | FunnelModuleSpec
+  | MastModuleSpec
+  | TorpedoPodModuleSpec
+  | BreakwaterModuleSpec
+  | SecondaryTurretModuleSpec
+  | FloatplaneModuleSpec
+  | BoxModuleSpec;
+
+/** 首楼（前部抬高甲板）配置 */
+export interface ForecastleSpec {
+  /** 首楼起始 X 比例（相对舰长 len，从此位置向前到舰首抬高） */
+  startXRatio: number;
+  /** 首楼相对主甲板的抬升高度（世界单位，shipSize = 1） */
+  height: number;
+}
 
 /** 完整的可序列化 3D 舰体外观参数 */
 export interface ShipHullSpec {
   /** 舰首斜切长度（世界单位，shipSize = 1；渲染时会自动约束不超过 0.48 * len） */
   bowLength: number;
+  /** 舰尾收窄段长度（世界单位，shipSize = 1；缺省 DEFAULT_SHIP_STERN） */
+  sternLength?: number;
+  /** 舰尾末端宽度占舰宽比例（0.35 ~ 0.95；缺省 DEFAULT_STERN_WIDTH_RATIO） */
+  sternWidthRatio?: number;
+  /** 可选首楼（前部抬高甲板，增强军舰高低阶差剪影） */
+  forecastle?: ForecastleSpec;
   /** 吃水深度（+Z） */
   draft: number;
   /** 水线以上黑色防撞带高度（-Z，默认 0.6） */
@@ -132,7 +182,17 @@ export interface ShipHullSpec {
   modules: readonly ShipHullModuleSpec[];
 }
 
+/** 根据舰体参数与纵向位置计算甲板顶面相对海面的局部 Z 坐标（考虑首楼抬升，负值高于海面） */
+export function getDeckSurfaceZAtX(hull: Pick<ShipHullSpec, "freeboard" | "deckThick" | "forecastle">, xRatio: number, shipSize: number): number {
+  const fcH = hull.forecastle && xRatio >= hull.forecastle.startXRatio ? hull.forecastle.height : 0;
+  return -(hull.freeboard + hull.deckThick + fcH) * shipSize;
+}
+
 /** 根据舰体参数计算炮塔转轴底面相对海面的局部 Z 坐标（负值表示高于海面） */
-export function getTurretMountZFromHull(hull: Pick<ShipHullSpec, "freeboard" | "deckThick" | "barbetteHeight">, shipSize: number): number {
-  return -(hull.freeboard + hull.deckThick + hull.barbetteHeight) * shipSize;
+export function getTurretMountZFromHull(
+  hull: Pick<ShipHullSpec, "freeboard" | "deckThick" | "barbetteHeight" | "forecastle">,
+  shipSize: number,
+  xRatio = 0,
+): number {
+  return getDeckSurfaceZAtX(hull, xRatio, shipSize) - hull.barbetteHeight * shipSize;
 }

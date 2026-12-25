@@ -3,7 +3,7 @@
 import { Color3, Mesh, MeshBuilder, type StandardMaterial, TransformNode, VertexBuffer, VertexData, type Scene } from "@babylonjs/core";
 import { createLitVertexMaterial } from "../weapons";
 import { getShipClassSpec, type ShipClassId, type ShipClassSpec } from "./ship-class";
-import type { ShipHullSpec } from "./hull-spec";
+import { getDeckSurfaceZAtX, type ShipHullSpec } from "./hull-spec";
 
 export interface ShipFlagColors {
   main: Color3;
@@ -69,7 +69,7 @@ function resolveMainMastTop(
     const parent = mod.mountOn ? anchors.get(mod.mountOn) : undefined;
     const baseX = (parent ? parent.x : 0) + mod.xRatio * len;
     const baseY = (mod.yRatio ?? 0) * wid;
-    const zBase = parent ? parent.zTop : zDeckTop;
+    const zBase = parent ? parent.zTop : getDeckSurfaceZAtX(hull, mod.xRatio, shipSize);
     let zTop = zBase;
 
     if (mod.kind === "bridge") {
@@ -233,7 +233,7 @@ function resolveEnsignAnchor(
   for (const mod of hull.modules) {
     const parent = mod.mountOn ? anchors.get(mod.mountOn) : undefined;
     const baseX = (parent ? parent.x : 0) + mod.xRatio * len;
-    const zBase = parent ? parent.zTop : zDeckTop;
+    const zBase = parent ? parent.zTop : getDeckSurfaceZAtX(hull, mod.xRatio, shipSize);
     let zTop = zBase;
 
     if (mod.kind === "bridge") {
@@ -242,6 +242,10 @@ function resolveEnsignAnchor(
       zTop = zBase - (mod.height + mod.capHeight) * shipSize;
     } else if (mod.kind === "mast") {
       zTop = zBase - mod.height * shipSize;
+      if (mod.id === "ensignMast") {
+        // 挂载在细长后副桅中上部（斜桁位置），既避免与舰炮穿模又无需笨重底座
+        return { x: baseX, y: (mod.yRatio ?? 0) * wid, zBase: zBase - mod.height * 0.42 * shipSize };
+      }
     } else if (mod.kind === "box") {
       const boxH = mod.height * shipSize;
       const zCenter = mod.zLift === undefined ? zBase - boxH / 2 : zBase - mod.zLift * shipSize;

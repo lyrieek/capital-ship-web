@@ -10,6 +10,7 @@ import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "./hull-spec";
 import { createShipFlags, type ShipFlagsVisual } from "./flags-3d";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh, getTurretPivotOffset } from "./model-3d";
 import { getShipClassSpec, turretRestAngle, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
+import { createShipWaterlineVisual, type ShipWaterlineVisual } from "./waterline";
 import type { ShipHud, ShipHudLayer } from "./hud";
 import type { Ship } from "./ship";
 
@@ -30,10 +31,10 @@ const NAV_MIN_LENGTH = 4;
 
 // 尾流发射速度门槛（px/s）：低于此速度不发尾流，避免原地转圈刷粒子
 const WAKE_MIN_SPEED = 6;
-// 尾流从船尾外侧的偏移距离，避免与船体贴图重叠
-const WAKE_TAIL_OFFSET = 14;
-// 尾流按航迹距离发射（世界单位）：船每走这么远才发一次，保证与帧率无关
-const WAKE_EMIT_SPACING = 5;
+// 尾流紧贴船尾外侧偏移（缩小间隙，避免船尾和尾流之间断开）
+const WAKE_TAIL_OFFSET = 3;
+// 尾流按航迹距离发射（世界单位）：船每走这么远才发一次，更连贯平滑
+const WAKE_EMIT_SPACING = 3.5;
 
 const NAV_LINE_VERTEX_SHADER = `
 precision highp float;
@@ -230,6 +231,7 @@ export interface ShipVisual {
   mesh: Mesh;
   material: StandardMaterial;
   shadowMesh: Mesh;
+  waterline: ShipWaterlineVisual;
   flags: ShipFlagsVisual;
   hud: ShipHud;
   ring: SelectionRing;
@@ -378,6 +380,11 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
   shadowMesh.position.z = -0.06;
   shadowMesh.rotation.z = -ship.angle;
 
+  const bobPhase = ((ship.x * 0.13 + ship.y * 0.29) % (Math.PI * 2)) + Math.PI;
+  // 贴舷水线白沫与船首 V 字开尔文破浪（共享 ShaderMaterial，紧贴海面）
+  const waterline = createShipWaterlineVisual(ship.name, ship.len, ship.wid, scene, shipSize, RG_SHIP, bobPhase);
+  waterline.sync(mesh.position.x, mesh.position.y, ship.angle, 0, true);
+
   // 双旗（军舰旗 + 长旒）：标准阵营色，不受舰船个体偏移色影响
   const flags = createShipFlags(ship.name, ship, mesh, scene, shipSize, RG_SHIP);
 
@@ -410,6 +417,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     mesh,
     material,
     shadowMesh,
+    waterline,
     flags,
     hud,
     ring,
@@ -420,7 +428,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
     shipSize,
     prevAngle: ship.angle,
     roll: 0,
-    bobPhase: ((ship.x * 0.13 + ship.y * 0.29) % (Math.PI * 2)) + Math.PI,
+    bobPhase,
     lastWakePoint: null,
     rangeArcs,
   };
@@ -502,6 +510,7 @@ export function disposeShipVisual(visual: ShipVisual): void {
   visual.mesh.dispose();
   visual.shadowMesh.material?.dispose();
   visual.shadowMesh.dispose();
+  visual.waterline.dispose();
   visual.flags.dispose();
   visual.hud.dispose();
   visual.ring.dispose();
@@ -593,6 +602,7 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   visual.hud.setVisible(alive);
   visual.ring.mesh.setEnabled(alive && selected);
   if (!alive) {
+    visual.waterline.sync(visual.mesh.position.x, visual.mesh.position.y, ship.angle, 0, false);
     visual.lastWakePoint = null;
     // 船已阵亡：导航虚线、射程扇形和头顶 HUD 必须一起隐藏，否则会残留在海面上
     visual.line?.setEnabled(false);
@@ -651,6 +661,8 @@ export function syncShipVisual(ship: Ship, visual: ShipVisual, selected: boolean
   visual.shadowMesh.position.copyFrom(visual.mesh.position);
   visual.shadowMesh.position.z = -0.06;
   visual.shadowMesh.rotation.z = -ship.angle;
+  const speedRatio = Math.hypot(ship.vx, ship.vy) / Math.max(1, P.moveSpeed);
+  visual.waterline.sync(visual.mesh.position.x, visual.mesh.position.y, ship.angle, speedRatio, true);
   visual.ring.mesh.position.copyFrom(worldToScene(ship.x, ship.y));
 
   const flash = ship.hitFlash * 0.85;

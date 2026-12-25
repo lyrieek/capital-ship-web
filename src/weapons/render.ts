@@ -2,6 +2,7 @@
 // 主场景和 playground 调试页共用同一套渲染实现。
 import {
   Color3,
+  DynamicTexture,
   LinesMesh,
   Matrix,
   MeshBuilder,
@@ -9,7 +10,6 @@ import {
   Vector3,
   VertexBuffer,
   VertexData,
-  type DynamicTexture,
   type Mesh,
   type Scene,
   type StandardMaterial,
@@ -41,6 +41,9 @@ const TORPEDO_WAKE_TAIL_OFFSET_RATIO = 0.42;
 // 鱼雷命中或撞岸消失后，残留尾迹从尾部向前端缩短消散的总时长（按最大长度计，秒）
 const TORPEDO_WAKE_DISSIPATE_TIME = 2.2;
 const TORPEDO_WAKE_SHRINK_SPEED = TORPEDO_WAKE_MAX_LENGTH / TORPEDO_WAKE_DISSIPATE_TIME;
+// 主炮炮弹高速曳光拖尾基准尺寸（世界单位）
+const CANNON_TRACER_MAX_LENGTH = 54;
+const CANNON_TRACER_WIDTH = 5.5;
 
 /** 武器渲染参数 */
 export interface WeaponRenderOptions {
@@ -111,6 +114,12 @@ interface TorpedoWakeLayer {
   dispose(): void;
 }
 
+interface CannonTracerLayer {
+  sync(projectiles: Projectile[]): void;
+  clear(): void;
+  dispose(): void;
+}
+
 function resizeThinBatch(batch: ThinBatch, needed: number): void {
   if (needed <= batch.capacity) return;
   const capacity = Math.max(needed, batch.capacity * 2);
@@ -122,6 +131,148 @@ function resizeThinBatch(batch: ThinBatch, needed: number): void {
   batch.buffer = buffer;
   batch.colorBuffer = colorBuffer;
   batch.capacity = capacity;
+}
+
+/** 生成主炮曳光弹拖尾贴图（前端暖金高光 -> 中段琥珀橙 -> 尾端淡烟消散） */
+function createCannonTracerTexture(scene: Scene): DynamicTexture {
+  const texture = new DynamicTexture("cannonTracerTex", { width: 64, height: 16 }, scene, true);
+  const ctx = texture.getContext();
+  ctx.clearRect(0, 0, 64, 16);
+
+  // 水平梯度：左侧尾端透明淡烟 -> 右侧弹尾亮金橙
+  const grad = ctx.createLinearGradient(0, 8, 64, 8);
+  grad.addColorStop(0, "rgba(220, 210, 195, 0)");
+  grad.addColorStop(0.35, "rgba(245, 175, 85, 0.22)");
+  grad.addColorStop(0.76, "rgba(255, 206, 108, 0.65)");
+  grad.addColorStop(1, "rgba(255, 248, 210, 0.92)");
+
+  // 细长楔形核心：贴近弹尾略宽、向后收细
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(64, 5.2);
+  ctx.lineTo(0, 7.6);
+  ctx.lineTo(0, 8.4);
+  ctx.lineTo(64, 10.8);
+  ctx.closePath();
+  ctx.fill();
+
+  // 柔和外晕
+  const glow = ctx.createLinearGradient(0, 8, 64, 8);
+  glow.addColorStop(0, "rgba(255, 160, 60, 0)");
+  glow.addColorStop(0.65, "rgba(255, 185, 80, 0.16)");
+  glow.addColorStop(1, "rgba(255, 232, 150, 0.35)");
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.moveTo(64, 2.2);
+  ctx.lineTo(8, 7.2);
+  ctx.lineTo(8, 8.8);
+  ctx.lineTo(64, 13.8);
+  ctx.closePath();
+  ctx.fill();
+
+  texture.hasAlpha = true;
+  texture.update();
+  return texture;
+}
+
+/** 主炮炮弹高速曳光拖尾层（单批次 ThinInstance 合批） */
+function createCannonTracerLayer(context: RenderContext): CannonTracerLayer {
+  const texture = createCannonTracerTexture(context.scene);
+  const material = createSpriteMaterial("cannonTracerMaterial", texture, context.scene);
+  const mesh = MeshBuilder.CreatePlane("cannonTracerBatch", { width: 1, height: 1 }, context.scene);
+  mesh.material = material;
+  mesh.renderingGroupId = context.cannonRenderingGroupId;
+  mesh.alphaIndex = context.alphaIndex;
+  mesh.isPickable = false;
+  mesh.alwaysSelectAsActiveMesh = true;
+
+  const buffer = new Float32Array(INITIAL_INSTANCE_CAPACITY * 16);
+  mesh.thinInstanceSetBuffer("matrix", buffer, 16, false);
+  const colorBuffer = new Float32Array(INITIAL_INSTANCE_CAPACITY * 4);
+  colorBuffer.fill(1);
+  mesh.thinInstanceSetBuffer("instanceColor", colorBuffer, 4, false);
+  mesh.thinInstanceCount = 0;
+  mesh.isVisible = false;
+
+  const batch: ThinBatch = { mesh, buffer, colorBuffer, capacity: INITIAL_INSTANCE_CAPACITY };
+  const tmpPos = new Vector3();
+  const tmpScale = new Vector3();
+  const tmpYaw = new Quaternion();
+  const tmpPitch = new Quaternion();
+  const tmpRot = new Quaternion();
+  const tmpMat = new Matrix();
+
+  function sync(projectiles: Projectile[]): void {
+    let count = 0;
+    for (const p of projectiles) {
+      if (p.kind === "cannon") count += 1;
+    }
+    if (count === 0) {
+      batch.mesh.thinInstanceCount = 0;
+      batch.mesh.isVisible = false;
+      return;
+    }
+
+    resizeThinBatch(batch, count);
+    let idx = 0;
+    const halfW = context.worldWidth / 2;
+    const halfH = context.worldHeight / 2;
+    for (const p of projectiles) {
+      if (p.kind !== "cannon") continue;
+      const horizSpeed = Math.hypot(p.vx, p.vy);
+      const totalSpeed = Math.hypot(horizSpeed, p.vz);
+      if (totalSpeed <= 1e-4) continue;
+
+      const traveled = Math.hypot(p.x - p.arc.curve.x0, p.y - p.arc.curve.y0);
+      const caliberScale = Math.max(0.85, Math.min(1.35, 0.78 + p.dmg * 0.022));
+      const length = Math.min(CANNON_TRACER_MAX_LENGTH * caliberScale, Math.max(8, traveled * 0.85));
+      const fade = p.fade ?? 1;
+      const effLen = length * fade;
+
+      const ux = p.vx / totalSpeed;
+      const uy = p.vy / totalSpeed;
+      const uz = p.vz / totalSpeed;
+      const tailOffset = effLen * 0.5 + 4;
+      tmpPos.set(p.x - ux * tailOffset - halfW, halfH - (p.y - uy * tailOffset), p.z - uz * tailOffset);
+      tmpScale.set(effLen, CANNON_TRACER_WIDTH * caliberScale, 1);
+
+      const yaw = -Math.atan2(p.vy, p.vx);
+      const pitch = horizSpeed > 1e-4 ? Math.atan2(-p.vz, horizSpeed) : 0;
+      Quaternion.RotationYawPitchRollToRef(0, 0, yaw, tmpYaw);
+      Quaternion.RotationYawPitchRollToRef(pitch, 0, 0, tmpPitch);
+      tmpYaw.multiplyToRef(tmpPitch, tmpRot);
+      Matrix.ComposeToRef(tmpScale, tmpRot, tmpPos, tmpMat);
+      tmpMat.copyToArray(batch.buffer, idx * 16);
+
+      const cOff = idx * 4;
+      batch.colorBuffer[cOff] = 1;
+      batch.colorBuffer[cOff + 1] = 1;
+      batch.colorBuffer[cOff + 2] = 1;
+      batch.colorBuffer[cOff + 3] = 0.88 * fade;
+      idx += 1;
+    }
+
+    batch.mesh.thinInstanceCount = idx;
+    batch.mesh.isVisible = idx > 0;
+    if (idx > 0) {
+      batch.mesh.thinInstanceBufferUpdated("matrix");
+      batch.mesh.thinInstanceBufferUpdated("instanceColor");
+    }
+  }
+
+  function clear(): void {
+    batch.mesh.thinInstanceCount = 0;
+    batch.mesh.isVisible = false;
+  }
+
+  function dispose(): void {
+    clear();
+    mesh.dispose();
+    material.dispose();
+    texture.dispose();
+  }
+
+  return { sync, clear, dispose };
 }
 
 /**
@@ -366,11 +517,12 @@ function writeProjectileInstance(
   tmpPosition.set(projectile.x - context.worldWidth / 2, context.worldHeight / 2 - projectile.y, projectile.z);
   const yaw = -Math.atan2(projectile.vy, projectile.vx);
   if (projectile.kind === "cannon") {
-    // 高空微弱放大，让纯正交俯视下也能看出抛物线高度感；命中后随 fade 收缩消散
+    // 高空微弱放大 + 按炮弹伤害体量微调口径粗细，让主炮/轻炮视觉更有层次
     const altScale = 1 + Math.min(0.25, Math.max(0, -projectile.z) / 320);
+    const caliberScale = Math.max(0.85, Math.min(1.28, 0.8 + projectile.dmg * 0.02));
     const impactScale = projectile.fade === undefined ? 1 : 0.25 + 0.75 * projectile.fade;
-    const scaleFactor = altScale * impactScale;
-    tmpScale.set(spec.spriteWidth * scaleFactor, spec.spriteHeight * scaleFactor, spec.spriteHeight * scaleFactor);
+    const scaleFactor = altScale * caliberScale * impactScale;
+    tmpScale.set(spec.spriteWidth * 1.15 * scaleFactor, spec.spriteHeight * 0.88 * scaleFactor, spec.spriteHeight * 0.88 * scaleFactor);
     const horizSpeed = Math.hypot(projectile.vx, projectile.vy);
     const pitch = horizSpeed > 1e-4 ? Math.atan2(-projectile.vz, horizSpeed) : 0;
     Quaternion.RotationYawPitchRollToRef(0, 0, yaw, tmpYaw);
@@ -414,6 +566,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
   const pathPool: PooledLine[] = [];
   const trailPool: PooledLine[] = [];
   const torpedoWakes = createTorpedoWakeLayer(context);
+  const cannonTracers = createCannonTracerLayer(context);
 
   // 合批时复用的临时对象，避免每发弹药分配 Matrix / Vector3
   const tmpPosition = new Vector3();
@@ -521,6 +674,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
     }
 
     torpedoWakes.sync(projectiles, dt);
+    cannonTracers.sync(projectiles);
 
     for (; pathIndex < pathPool.length; pathIndex++) pathPool[pathIndex].mesh.setEnabled(false);
     for (; trailIndex < trailPool.length; trailIndex++) trailPool[trailIndex].mesh.setEnabled(false);
@@ -528,6 +682,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
 
   function clear(): void {
     torpedoWakes.clear();
+    cannonTracers.clear();
     for (const batch of batches.values()) {
       batch.mesh.thinInstanceCount = 0;
       batch.mesh.isVisible = false;
@@ -536,6 +691,7 @@ export function createWeaponRender(options: WeaponRenderOptions): WeaponRender {
 
   function dispose(): void {
     torpedoWakes.dispose();
+    cannonTracers.dispose();
     for (const batch of batches.values()) batch.mesh.dispose();
     batches.clear();
     for (const line of pathPool) line.mesh.dispose();

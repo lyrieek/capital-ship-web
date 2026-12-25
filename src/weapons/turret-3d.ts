@@ -3,17 +3,8 @@ import { Color3, Mesh, MeshBuilder, type Scene, StandardMaterial, TransformNode,
 import type { TurretVariant } from "./launcher";
 import { create127TurretBarrelRig, create127TurretHouseMesh } from "./turret-127";
 import { create152TripleTurretBarrelRig, create152TripleTurretHouseMesh } from "./turret-152";
-import {
-  makeBaseContactShadow,
-  makeHorizontalBarrelCyl,
-  TURRET_BARREL_COLOR,
-  TURRET_BARREL_DARK,
-  TURRET_STEEL_DARK,
-  TURRET_STEEL_LIGHT,
-  TURRET_STEEL_MID,
-  type TurretBarrelRig,
-  type TurretMeshBuilders,
-} from "./turret-parts";
+import { createClassicTurretBarrelRig, createClassicTurretHouseMesh, createLightTurretHouseMesh } from "./turret-classic";
+import type { TurretBarrelRig, TurretMeshBuilders } from "./turret-parts";
 
 /** 公共火炮类型定义 */
 export interface TurretSpec {
@@ -310,90 +301,10 @@ export function createTurretHouseMesh(
   if (variant === "triple152") {
     return create152TripleTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
   }
-
-  const tintScale = Math.max(0, teamTintScale);
-  const tint = (weight: number) => Math.min(1, weight * tintScale);
-  const teamLight = Color3.FromHexString(lightHex);
-  const teamDark = Color3.FromHexString(darkHex);
-  // 二战军舰灰基调，仅保留淡化的偏移阵营色（顶面识别条呈现半透明嵌边效果）
-  const roofColor = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.07));
-  const sideColor = Color3.Lerp(TURRET_STEEL_MID, teamDark, tint(0.06));
-  const seamStripe = Color3.Lerp(TURRET_STEEL_LIGHT, teamLight, tint(0.34));
-
   if (variant === "light") {
-    const baseH = radius * 0.16;
-    const shieldH = radius * 0.44;
-    const lightParts: Mesh[] = [
-      makeBaseContactShadow(`${name}_aoShadow`, scene, radius * 1.78, 0, SHARED_BUILDERS, 12),
-      makeFlatCylinder(`${name}_base`, scene, radius * 1.65, radius * 1.75, baseH, 10, 0, 0, -baseH / 2, TURRET_STEEL_DARK),
-      makeFlatBox(`${name}_frontShield`, scene, radius * 0.24, radius * 1.18, shieldH, radius * 0.44, 0, -baseH - shieldH / 2, roofColor),
-      makeFlatBox(
-        `${name}_cheekL`,
-        scene,
-        radius * 0.62,
-        radius * 0.18,
-        shieldH * 0.88,
-        radius * 0.14,
-        radius * 0.52,
-        -baseH - (shieldH * 0.88) / 2,
-        sideColor,
-      ),
-      makeFlatBox(
-        `${name}_cheekR`,
-        scene,
-        radius * 0.62,
-        radius * 0.18,
-        shieldH * 0.88,
-        radius * 0.14,
-        -radius * 0.52,
-        -baseH - (shieldH * 0.88) / 2,
-        sideColor,
-      ),
-      makeFlatBox(`${name}_breech`, scene, radius * 0.56, radius * 0.36, radius * 0.28, -radius * 0.05, 0, -baseH - radius * 0.14, TURRET_STEEL_DARK),
-    ];
-    return mergeTurretParts(name, lightParts, scene);
+    return createLightTurretHouseMesh(name, scene, radius, lightHex, darkHex, SHARED_BUILDERS, teamTintScale);
   }
-
-  const w = variant === "twin" ? 1.15 : 1.0;
-  const h = radius * (variant === "twin" ? 0.58 : 0.5);
-
-  const bottomPoly: [number, number][] = [
-    [-radius * 0.94, -radius * 0.5 * w],
-    [radius * 0.36, -radius * 0.82 * w],
-    [radius * 0.88, -radius * 0.46 * w],
-    [radius * 0.88, radius * 0.46 * w],
-    [radius * 0.36, radius * 0.82 * w],
-    [-radius * 0.94, radius * 0.5 * w],
-  ];
-  const topPoly: [number, number][] = [
-    [-radius * 0.86, -radius * 0.4 * w],
-    [radius * 0.28, -radius * 0.66 * w],
-    [radius * 0.72, -radius * 0.36 * w],
-    [radius * 0.72, radius * 0.36 * w],
-    [radius * 0.28, radius * 0.66 * w],
-    [-radius * 0.86, radius * 0.4 * w],
-  ];
-
-  const heavyParts: Mesh[] = [
-    makeBaseContactShadow(`${name}_aoShadow`, scene, radius * 1.84 * Math.min(w, 1.05), 0, SHARED_BUILDERS, 14),
-    createPrismMesh(`${name}_house`, scene, topPoly, bottomPoly, -h, 0, roofColor, sideColor),
-    makeFlatBox(
-      `${name}_mantlet`,
-      scene,
-      radius * 0.22,
-      radius * (variant === "twin" ? 0.92 : 0.48),
-      h * 0.52,
-      radius * 0.72,
-      0,
-      -h * 0.48,
-      TURRET_STEEL_DARK,
-    ),
-    makeFlatBox(`${name}_earL`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
-    makeFlatBox(`${name}_earR`, scene, radius * 0.28, radius * 0.22, h * 0.46, -radius * 0.05, -radius * 0.8 * w, -h * 0.48, TURRET_STEEL_DARK),
-    makeFlatBox(`${name}_stripe`, scene, radius * 0.32, radius * 0.74 * w, radius * 0.08, -radius * 0.52, 0, -h - radius * 0.04, seamStripe),
-  ];
-
-  return mergeTurretParts(name, heavyParts, scene);
+  return createClassicTurretHouseMesh(name, scene, radius, lightHex, darkHex, variant === "twin", SHARED_BUILDERS, teamTintScale);
 }
 
 /** 构建 3D 炮管耳轴组装（所有炮管局部原点位于耳轴，沿 +X 伸出，支持动态俯仰与独立后坐） */
@@ -404,87 +315,7 @@ export function createTurretBarrelRig(name: string, scene: Scene, radius: number
   if (variant === "triple152") {
     return create152TripleTurretBarrelRig(name, scene, radius, barrelLen, SHARED_BUILDERS);
   }
-
-  const trunnionX = variant === "light" ? radius * 0.22 : radius * 0.58;
-  const trunnionZ = -radius * (variant === "light" ? 0.32 : 0.28);
-
-  const buildOneBarrel = (suffix: string, yOffset: number, len: number, r: number): { mesh: Mesh; tipX: number } => {
-    const parts: Mesh[] = [];
-    const sleeveLen = len * 0.26;
-    parts.push(
-      makeHorizontalBarrelCyl(`${name}_sleeve_${suffix}`, scene, SHARED_BUILDERS, {
-        diameterTop: r * 2.5,
-        diameterBottom: r * 2.7,
-        length: sleeveLen,
-        xCenter: sleeveLen * 0.36,
-        y: yOffset,
-        z: 0,
-        color: TURRET_BARREL_DARK,
-        tessellation: 8,
-      }),
-      makeHorizontalBarrelCyl(`${name}_tube_${suffix}`, scene, SHARED_BUILDERS, {
-        diameterTop: r * 1.75,
-        diameterBottom: r * 2.1,
-        length: len,
-        xCenter: len / 2,
-        y: yOffset,
-        z: 0,
-        color: TURRET_BARREL_COLOR,
-        tessellation: 8,
-        muzzleSmoke: 0.22,
-      }),
-    );
-    if (variant !== "light") {
-      const muzzleLen = len * 0.09;
-      parts.push(
-        makeHorizontalBarrelCyl(`${name}_muzzle_${suffix}`, scene, SHARED_BUILDERS, {
-          diameterTop: r * 2.25,
-          diameterBottom: r * 2.25,
-          length: muzzleLen,
-          xCenter: len - muzzleLen / 2,
-          y: yOffset,
-          z: 0,
-          color: TURRET_BARREL_DARK,
-          tessellation: 8,
-          muzzleSmoke: 0.18,
-        }),
-      );
-    }
-    return { mesh: mergeTurretParts(`${name}_${suffix}`, parts, scene), tipX: len };
-  };
-
-  if (variant === "twin") {
-    const gap = radius * 0.29;
-    const left = buildOneBarrel("l", gap, barrelLen * 0.94, radius * 0.115);
-    const right = buildOneBarrel("r", -gap, barrelLen * 0.94, radius * 0.115);
-    return {
-      trunnionX,
-      trunnionZ,
-      barrels: [left.mesh, right.mesh],
-      barrelYOffsets: [gap, -gap],
-      muzzleLength: left.tipX,
-    };
-  }
-
-  if (variant === "light") {
-    const center = buildOneBarrel("c", 0, barrelLen * 0.72, radius * 0.1);
-    return {
-      trunnionX,
-      trunnionZ,
-      barrels: [center.mesh],
-      barrelYOffsets: [0],
-      muzzleLength: center.tipX,
-    };
-  }
-
-  const center = buildOneBarrel("c", 0, barrelLen, radius * 0.145);
-  return {
-    trunnionX,
-    trunnionZ,
-    barrels: [center.mesh],
-    barrelYOffsets: [0],
-    muzzleLength: center.tipX,
-  };
+  return createClassicTurretBarrelRig(name, scene, radius, barrelLen, variant, SHARED_BUILDERS);
 }
 
 /** 3D 炮塔组装参数 */

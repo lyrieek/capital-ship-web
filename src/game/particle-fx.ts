@@ -150,63 +150,63 @@ function createExplosionSpawner(
 ): (event: FxEvent) => void {
   return (event: FxEvent): void => {
     const scale = Math.max(0.6, Math.min(2, event.count));
-    // 1) 中心闪光
-    for (let i = 0; i < 3; i++) {
+    // 1) 中心白热闪光：瞬间高对比度爆点，避免被烟雾糊住
+    for (let i = 0; i < 4; i++) {
       const particle = acquire();
       if (!particle) return;
       const angle = Math.random() * TAU;
-      const speed = Math.random() * 26;
+      const speed = Math.random() * 24;
       const color = EXPLOSION_CORE_COLORS[Math.floor(Math.random() * EXPLOSION_CORE_COLORS.length)];
       activate(
         particle,
-        event.x + (Math.random() - 0.5) * 5,
-        event.y + (Math.random() - 0.5) * 5,
+        event.x + (Math.random() - 0.5) * 4,
+        event.y + (Math.random() - 0.5) * 4,
         Math.cos(angle) * speed,
         Math.sin(angle) * speed,
-        0.12 + Math.random() * 0.08,
-        (6.5 + Math.random() * 3.5) * scale,
+        0.13 + Math.random() * 0.09,
+        (7.8 + Math.random() * 4.2) * scale,
         tintOf(color),
-        { drag: 5.0, alpha: 0.98, halfW, halfH },
+        { drag: 5.2, alpha: 1, halfW, halfH },
       );
     }
 
     // 2) 橙红烈焰火球
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 8; i++) {
       const particle = acquire();
       if (!particle) return;
       const angle = Math.random() * TAU;
-      const speed = (35 + Math.random() * 75) * scale;
+      const speed = (38 + Math.random() * 82) * scale;
       const color = EXPLOSION_FIRE_COLORS[Math.floor(Math.random() * EXPLOSION_FIRE_COLORS.length)];
       activate(
         particle,
         event.x + (Math.random() - 0.5) * 8,
         event.y + (Math.random() - 0.5) * 8,
         Math.cos(angle) * speed,
-        Math.sin(angle) * speed - 10,
-        0.24 + Math.random() * 0.18,
-        (4.0 + Math.random() * 3.0) * scale,
+        Math.sin(angle) * speed - 12,
+        0.26 + Math.random() * 0.18,
+        (4.5 + Math.random() * 3.2) * scale,
         tintOf(color),
-        { drag: 3.2, alpha: 0.92, halfW, halfH },
+        { drag: 3.0, alpha: 0.95, halfW, halfH },
       );
     }
 
-    // 3) 飞溅火花
-    for (let i = 0; i < 7; i++) {
+    // 3) 高速飞溅亮火星：拉开打击感与层次
+    for (let i = 0; i < 11; i++) {
       const particle = acquire();
       if (!particle) return;
       const angle = Math.random() * TAU;
-      const speed = (130 + Math.random() * 115) * scale;
+      const speed = (155 + Math.random() * 145) * scale;
       const color = EXPLOSION_SPARK_COLORS[Math.floor(Math.random() * EXPLOSION_SPARK_COLORS.length)];
       activate(
         particle,
         event.x,
         event.y,
         Math.cos(angle) * speed,
-        Math.sin(angle) * speed,
-        0.22 + Math.random() * 0.18,
-        (1.6 + Math.random() * 1.4) * scale,
+        Math.sin(angle) * speed - 18,
+        0.24 + Math.random() * 0.2,
+        (1.8 + Math.random() * 1.5) * scale,
         tintOf(color),
-        { gravity: 160, drag: 1.8, alpha: 0.95, halfW, halfH },
+        { gravity: 185, drag: 1.6, alpha: 1, halfW, halfH },
       );
     }
 

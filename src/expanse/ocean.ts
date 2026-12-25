@@ -39,16 +39,16 @@ export interface OceanPreset {
 export const OCEAN_PRESETS: Record<OceanKind, OceanPreset> = {
   shallow: {
     kind: "shallow",
-    colorEdge: Color3.FromHexString("#0e5266"),
-    colorCenter: Color3.FromHexString("#198aa3"),
+    colorEdge: Color3.FromHexString("#0b4558"),
+    colorCenter: Color3.FromHexString("#16819a"),
     skyColor: Color3.FromHexString("#d6f2fa"),
-    foam: 0.26,
-    caustic: 0.38,
+    foam: 0.22,
+    caustic: 0.26,
     sparkle: 0,
-    specPower: 42,
-    specStrength: 0.38,
+    specPower: 48,
+    specStrength: 0.44,
     amplitude: 0.92,
-    waveJitter: 0.6,
+    waveJitter: 0.85,
   },
   deep: {
     kind: "deep",

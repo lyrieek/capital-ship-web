@@ -8,6 +8,7 @@ import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "
 import { cancelTorpedoAim, confirmTorpedoAim, enterTorpedoAim, isTorpedoAiming } from "../game/torpedo-aim";
 import type { Ship } from "../ship/ship";
 import { setTerrainField } from "../terrain";
+import { getOceanKind, setOceanKind } from "../expanse";
 import {
   adjustCameraHeading,
   adjustCameraTilt,
@@ -691,6 +692,7 @@ export interface BattleCanvasProps {
 export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps) {
   const [battle, setBattle] = useState<{ map: GameMap; fleets: FleetShips } | null>(null);
   const [rematchSeq, setRematchSeq] = useState(0);
+  const [enableDeepSea, setEnableDeepSea] = useState(() => getOceanKind() === "deep");
   const [enablePorts, setEnablePorts] = useState(false);
   const [fleetScale, setFleetScale] = useState<FleetScale>(DEFAULT_FLEET_SCALE);
   const fleetBudget = getFleetBudget(fleetScale);
@@ -718,6 +720,11 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
     setSelection(createRandomFleetSelection(getFleetBudget(scale)));
   }, []);
 
+  const handleEnableDeepSeaChange = useCallback((enabled: boolean) => {
+    setEnableDeepSea(enabled);
+    setOceanKind(enabled ? "deep" : "shallow");
+  }, []);
+
   if (!battle) {
     return (
       <MapSelect
@@ -725,6 +732,8 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
         selection={selection}
         fleetScale={fleetScale}
         fleetBudget={fleetBudget}
+        enableDeepSea={enableDeepSea}
+        onEnableDeepSeaChange={handleEnableDeepSeaChange}
         enablePorts={enablePorts}
         onEnablePortsChange={setEnablePorts}
         onFleetScaleChange={changeFleetScale}

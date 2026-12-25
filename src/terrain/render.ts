@@ -1,10 +1,11 @@
 // 地物渲染：把 TerrainItem 列表同步成 Babylon 网格。
 // 地物是静态的，正常只在初始化时 sync 一次；保留 sync 是为了以后支持「战斗中被击毁 / 动态生成」。
 // 同一类型的地物被静态合批为一个 Mesh（顶点已烘入世界变换），把 N 个地物的 N 次绘制降为每类 1 次。
-import { Color3, Mesh, type Observer, type Scene, StandardMaterial } from "@babylonjs/core";
+import { Mesh, type Observer, type Scene, type StandardMaterial } from "@babylonjs/core";
 import { worldToScene } from "../babylon";
 import { createIslandMaterial, createIslandMesh, createIslandShoalMesh, islandSurfaceZ } from "./island";
 import { createReefMaterial, createReefMesh, createReefShoalMesh } from "./reef";
+import { createTerrainShoreMaterial, type TerrainShoreMaterialHandle } from "./shore-shader";
 import { createShipyardCraneMesh, createShipyardFlagMesh, createShipyardMaterial, createShipyardMesh } from "./shipyard";
 import { createBushForest, createTreeForest, placeIslandFoliage } from "./foliage";
 import { createRockPrototype, createSoilMoundPrototype, createThinInstanceBatch, placeIslandProps, type PropInstance } from "./props";
@@ -135,9 +136,9 @@ export class TerrainRender {
   private readonly materials = new Map<TerrainKind, StandardMaterial>();
   // 静态合批后的网格：每类地物一个 Mesh
   private readonly batches = new Map<TerrainKind, Mesh>();
-  // 浅滩 / 碎浪裙边：所有岛屿与礁石共享同一份半透明合批（1 次绘制）
+  // 水下 3D 岩架与拍岸碎浪：所有岛屿与礁石共享同一份水下折射着色器合批（1 次绘制）
   private shoalBatch: Mesh | null = null;
-  private shoalMaterial: StandardMaterial | null = null;
+  private shoalMaterial: TerrainShoreMaterialHandle | null = null;
   // 岛屿 3D 装饰：树木、灌木、岩石、土壤堆（各 1 次 thin instance 绘制）
   private treeForest: Mesh | null = null;
   private bushForest: Mesh | null = null;
@@ -266,17 +267,10 @@ export class TerrainRender {
     return batch;
   }
 
-  private getShoalMaterial(): StandardMaterial {
+  private getShoalMaterial(): TerrainShoreMaterialHandle {
     if (this.shoalMaterial) return this.shoalMaterial;
-    const material = new StandardMaterial("terrainMaterial_shoal", this.scene);
-    material.diffuseColor = Color3.White();
-    material.specularColor = Color3.Black();
-    material.emissiveColor = Color3.FromHexString(this.style.palette.shoalEmissiveHex);
-    material.disableDepthWrite = true;
-    material.backFaceCulling = false;
-    material.freeze();
-    this.shoalMaterial = material;
-    return material;
+    this.shoalMaterial = createTerrainShoreMaterial(this.scene, this.style);
+    return this.shoalMaterial;
   }
 
   private buildShoalBatch(items: readonly TerrainItem[]): void {
@@ -299,10 +293,11 @@ export class TerrainRender {
     if (meshes.length === 0) return;
 
     const batch = Mesh.MergeMeshes(meshes, true, true);
-    if (!batch) throw new Error("[terrain] 浅滩裙边网格合并失败");
+    if (!batch) throw new Error("[terrain] 水下岩架与浅滩网格合并失败");
     batch.name = "terrainBatch_shoal";
-    batch.material = this.getShoalMaterial();
+    batch.material = this.getShoalMaterial().material;
     batch.renderingGroupId = this.renderingGroupId;
+    batch.alphaIndex = 0;
     batch.isPickable = false;
     batch.hasVertexAlpha = true;
     batch.freezeWorldMatrix();

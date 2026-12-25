@@ -11,15 +11,15 @@ interface RingSpec {
   color: [number, number, number];
 }
 
-// 单位长度流线型曳光弹截面：弹头暖金 -> 弹身琥珀橙 -> 尾段暗橙红（整体偏稳重不刺眼）
+// 流线型曳光弹截面：白热弹尖 -> 暖金弹身 -> 琥珀橙尾焰（更修长锐利，避免像圆豆子）
 const SHELL_RINGS: readonly RingSpec[] = [
-  { x: 0.22, radius: 0.44, color: [0.76, 0.62, 0.3] },
-  { x: -0.1, radius: 0.5, color: [0.68, 0.44, 0.14] },
-  { x: -0.45, radius: 0.22, color: [0.58, 0.22, 0.05] },
+  { x: 0.24, radius: 0.36, color: [0.98, 0.88, 0.52] },
+  { x: -0.08, radius: 0.42, color: [0.92, 0.58, 0.18] },
+  { x: -0.46, radius: 0.18, color: [0.74, 0.28, 0.06] },
 ];
 
-const NOSE_COLOR: readonly [number, number, number] = [0.84, 0.78, 0.54];
-const TAIL_COLOR: readonly [number, number, number] = [0.46, 0.12, 0.03];
+const NOSE_COLOR: readonly [number, number, number] = [1.0, 0.97, 0.84];
+const TAIL_COLOR: readonly [number, number, number] = [0.58, 0.16, 0.04];
 
 /**
  * 创建极简 3D 炮弹低模（6 棱流线型曳光弹，约 36 个三角形）
