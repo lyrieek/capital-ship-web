@@ -8,7 +8,18 @@ export { GameMap } from "./GameMap";
 export { MapManager } from "./MapManager";
 export { MapConfigError } from "./errors";
 export { RestrictArea, assertMapZone, getTeamRestrictColor, validateMapZone } from "./RestrictArea";
-export { DefaultMap, DEFAULT_MAP_ZONES, StraitMap, STRAIT_MAP_ZONES, ArchipelagoMap, ARCHIPELAGO_MAP_ZONES } from "./builtin";
+export { parseGameMap, parseMapSpec, serializeMapSpec, validateMapSpec } from "./map-spec-json";
+export {
+  ArchipelagoMap,
+  ARCHIPELAGO_MAP_SPEC,
+  ARCHIPELAGO_MAP_ZONES,
+  DefaultMap,
+  DEFAULT_MAP_SPEC,
+  DEFAULT_MAP_ZONES,
+  StraitMap,
+  STRAIT_MAP_SPEC,
+  STRAIT_MAP_ZONES,
+} from "./builtin";
 
 export const defaultMap = new DefaultMap();
 export const straitMap = new StraitMap();

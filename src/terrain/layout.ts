@@ -1,26 +1,33 @@
 // 地物摆位：海图上「哪有什么、放在哪」。
-// 摆位使用归一化坐标（u/v），与具体世界尺寸解耦；每张地图引用其中一份布局。
+// 岛礁摆位使用归一化坐标（u/v），与具体世界尺寸解耦；
+// 船厂等岸线设施支持通过 attachTo + coastAngleDeg 极坐标自动贴合目标岛屿海岸线（亦兼容显式 u/v/rotation）。
+import { resolveShipyardOnIslandCoast } from "./coast-attach";
 import type { TerrainItem, TerrainKind } from "./types";
 
-/** 归一化摆位：u/v 是相对世界宽高的比例（0..1） */
+/** 地形摆位定义：支持绝对归一化坐标（u/v）或相对岛屿岸线锚定（attachTo + coastAngleDeg） */
 export interface TerrainPlacement {
+  /** 可选地物唯一 id（供岸线设施通过 attachTo 引用；未指定时缺省为 `${kind}_${index}`） */
+  id?: string;
   /** 地物类型 */
   kind: TerrainKind;
-  /** 水平位置比例（0 = 左边缘，1 = 右边缘） */
-  u: number;
-  /** 垂直位置比例（0 = 上边缘，1 = 下边缘） */
-  v: number;
+  /** 水平位置比例（0 = 左边缘，1 = 右边缘；使用 attachTo 时可省略） */
+  u?: number;
+  /** 垂直位置比例（0 = 上边缘，1 = 下边缘；使用 attachTo 时可省略） */
+  v?: number;
+  /** 绑定的宿主岛屿 id（设置后由海岸线几何自动解算落位与朝海角度） */
+  attachTo?: string;
+  /** 相对宿主岛屿中心的岸线极角（度：0=东/+X，90=南/+Y，180=西/-X，-90=北/-Y） */
+  coastAngleDeg?: number;
   /** 尺寸缩放，缺省 1 */
   scale?: number;
   /** 形状种子，缺省按出现顺序派生 */
   seed?: number;
-  /** 绕 Z 轴旋转（弧度）。船厂靠它决定哪边朝陆、哪边朝海 */
+  /** 绕 Z 轴旋转（弧度；使用 attachTo 时自动由岸线外法线解算） */
   rotation?: number;
-  /** 阵营归属（船厂旗帜配色，缺省按 u < 0.5 归红方、否则蓝方） */
+  /** 阵营归属（船厂旗帜配色，缺省按 x < W/2 归红方、否则蓝方） */
   team?: "red" | "blue";
 }
 
-// 船厂的本地 +X 指向水面（船坞），-X 指向陆地（码头）。
 // 岛屿 seed 个位数决定骨架控制点数（见 coastline.ts）：
 //   0 / 5 → 单点岛；1 / 3 / 6 / 8 → 2 点岛；2 / 4 / 7 / 9 → 3 点岛。
 
@@ -28,17 +35,17 @@ export interface TerrainPlacement {
  * 双子岛：左右各一座大型 3 点基地岛与港口，中央与四周航道开阔，礁石点缀侧翼。
  */
 export const DEFAULT_TERRAIN_LAYOUT: TerrainPlacement[] = [
-  { kind: "island", u: 0.21, v: 0.34, scale: 2.1, seed: 2 },
-  { kind: "island", u: 0.79, v: 0.66, scale: 2.1, seed: 7 },
+  { id: "red_base", kind: "island", u: 0.21, v: 0.34, scale: 2.1, seed: 2 },
+  { id: "blue_base", kind: "island", u: 0.79, v: 0.66, scale: 2.1, seed: 7 },
   { kind: "reef", u: 0.4, v: 0.6, scale: 1.0 },
   { kind: "reef", u: 0.6, v: 0.4, scale: 1.0 },
   { kind: "reef", u: 0.5, v: 0.22, scale: 1.1 },
   { kind: "reef", u: 0.5, v: 0.78, scale: 1.1 },
   { kind: "reef", u: 0.22, v: 0.79, scale: 0.9 },
   { kind: "reef", u: 0.78, v: 0.21, scale: 0.9 },
-  // 红蓝船厂分别贴在左右 3 点基地岛靠中央一侧岸线上
-  { kind: "shipyard", u: 0.26211, v: 0.35918, rotation: -0.037, team: "red" },
-  { kind: "shipyard", u: 0.73485, v: 0.63461, rotation: -2.1173, team: "blue" },
+  // 红蓝船厂自动吸附在各自 3 点基地岛朝向中央航道的海岸线上
+  { kind: "shipyard", attachTo: "red_base", coastAngleDeg: 9, team: "red" },
+  { kind: "shipyard", attachTo: "blue_base", coastAngleDeg: -158, team: "blue" },
 ];
 
 /**
@@ -46,14 +53,14 @@ export const DEFAULT_TERRAIN_LAYOUT: TerrainPlacement[] = [
  * 包含 2 座 2 点岛、3 座大型 3 点岛与 6 座单点岛，仅红方拥有港口。
  */
 export const STRAIT_TERRAIN_LAYOUT: TerrainPlacement[] = [
-  // 北岸岛链（向外推移并加大 2 点 / 3 点岛体量）
-  { kind: "island", u: 0.09, v: 0.21, scale: 1.65, seed: 1 },
+  // 北岸岛链
+  { id: "red_nw_base", kind: "island", u: 0.09, v: 0.21, scale: 1.65, seed: 1 },
   { kind: "island", u: 0.27, v: 0.13, scale: 1.9, seed: 2 },
   { kind: "island", u: 0.44, v: 0.18, scale: 1.15 },
   { kind: "island", u: 0.6, v: 0.16, scale: 1.9, seed: 4 },
   { kind: "island", u: 0.77, v: 0.32, scale: 1.2, seed: 5 },
   { kind: "island", u: 0.92, v: 0.18, scale: 1.15, seed: 10 },
-  // 南岸岛链（向外推移并加大 2 点 / 3 点岛体量）
+  // 南岸岛链
   { kind: "island", u: 0.13, v: 0.83, scale: 1.2, seed: 15 },
   { kind: "island", u: 0.35, v: 0.82, scale: 1.9, seed: 3 },
   { kind: "island", u: 0.49, v: 0.74, scale: 1.15 },
@@ -65,8 +72,8 @@ export const STRAIT_TERRAIN_LAYOUT: TerrainPlacement[] = [
   { kind: "reef", u: 0.5, v: 0.44 },
   { kind: "reef", u: 0.63, v: 0.56 },
   { kind: "reef", u: 0.79, v: 0.47 },
-  // 仅红方船厂贴在西北 2 点岛靠海一侧岸线上；蓝方无港口
-  { kind: "shipyard", u: 0.13283, v: 0.26062, rotation: 0.1952, team: "red" },
+  // 仅红方船厂自动吸附在西北 2 点基地岛东南侧岸线上；蓝方无港口
+  { kind: "shipyard", attachTo: "red_nw_base", coastAngleDeg: 29, team: "red" },
 ];
 
 /**
@@ -74,8 +81,8 @@ export const STRAIT_TERRAIN_LAYOUT: TerrainPlacement[] = [
  */
 export const ARCHIPELAGO_TERRAIN_LAYOUT: TerrainPlacement[] = [
   // 红蓝双方基地岛（2 点岛）
-  { kind: "island", u: 0.16, v: 0.22, scale: 1.25, seed: 3 },
-  { kind: "island", u: 0.84, v: 0.74, scale: 1.25, seed: 8 },
+  { id: "red_base", kind: "island", u: 0.16, v: 0.22, scale: 1.25, seed: 3 },
+  { id: "blue_base", kind: "island", u: 0.84, v: 0.74, scale: 1.25, seed: 8 },
   // 其余 6 座单点岛
   { kind: "island", u: 0.24, v: 0.78, scale: 1.0 },
   { kind: "island", u: 0.42, v: 0.24, scale: 0.85, seed: 5 },
@@ -96,40 +103,13 @@ export const ARCHIPELAGO_TERRAIN_LAYOUT: TerrainPlacement[] = [
   { kind: "reef", u: 0.74, v: 0.46 },
   { kind: "reef", u: 0.86, v: 0.54 },
   { kind: "reef", u: 0.92, v: 0.18 },
-  // 红蓝船厂分别贴在双方 2 点基地岛靠海一侧岸线上
-  { kind: "shipyard", u: 0.19515, v: 0.22973, rotation: 0.5424, team: "red" },
-  { kind: "shipyard", u: 0.81805, v: 0.7019, rotation: -2.5573, team: "blue" },
+  // 红蓝船厂自动吸附在双方 2 点基地岛朝海岸线上
+  { kind: "shipyard", attachTo: "red_base", coastAngleDeg: 15, team: "red" },
+  { kind: "shipyard", attachTo: "blue_base", coastAngleDeg: -139, team: "blue" },
 ];
 
-/** 归一化摆位 → 世界坐标（供地图定义船厂出生地时复用同一份数据） */
-export function placementToWorld(placement: TerrainPlacement, worldWidth: number, worldHeight: number): { x: number; y: number } {
-  return { x: placement.u * worldWidth, y: placement.v * worldHeight };
-}
-
-// 单条摆位 → 世界坐标的地物
-function toTerrainItem(placement: TerrainPlacement, index: number, worldWidth: number, worldHeight: number, mapSeed: number): TerrainItem {
-  const point = placementToWorld(placement, worldWidth, worldHeight);
-  // 缺省 seed 由地图默认 seed 与序号共同派生，保证同一张图每次细节稳定；
-  // 单个摆位只需填个位数 seed（如 0..9）即可独立切换该岛轮廓/植被/岩石细节。
-  const derivedSeed = Math.abs(Math.floor(mapSeed * 13 + index * 7 + 1));
-  return {
-    id: `${placement.kind}_${index}`,
-    kind: placement.kind,
-    x: point.x,
-    y: point.y,
-    scale: placement.scale ?? 1,
-    seed: placement.seed ?? derivedSeed,
-    rotation: placement.rotation ?? 0,
-    team: placement.team ?? (placement.kind === "shipyard" ? (placement.u < 0.5 ? "red" : "blue") : undefined),
-  };
-}
-
 /**
- * 把归一化摆位表展开成世界坐标的地物列表
- * @param worldWidth 战场宽度（世界单位）
- * @param worldHeight 战场高度（世界单位）
- * @param layout 摆位表，缺省用 DEFAULT_TERRAIN_LAYOUT
- * @param mapSeed 地图级默认种子，用于派生未单独指定 seed 的地物细节
+ * 把地形摆位表展开成世界坐标的地物列表（自动分两阶段解析岛礁坐标与 attachTo 岸线吸附设施）
  */
 export function createTerrainItems(
   worldWidth: number,
@@ -137,5 +117,81 @@ export function createTerrainItems(
   layout: readonly TerrainPlacement[] = DEFAULT_TERRAIN_LAYOUT,
   mapSeed = 1,
 ): TerrainItem[] {
-  return layout.map((placement, index) => toTerrainItem(placement, index, worldWidth, worldHeight, mapSeed));
+  const resolved: (TerrainItem | null)[] = Array.from({ length: layout.length }, () => null);
+  const islandsById = new Map<string, TerrainItem>();
+
+  // 第一阶段：展开所有直接给定 u/v 的地物（主要是岛屿与礁石），登记岛屿索引供岸线设施绑定
+  for (let index = 0; index < layout.length; index++) {
+    const placement = layout[index];
+    if (placement.attachTo !== undefined) continue;
+    if (placement.u === undefined || placement.v === undefined) {
+      throw new Error(`[TerrainLayout] 第 ${index} 项 (${placement.kind}) 未设置 attachTo，必须提供归一化坐标 u/v`);
+    }
+    const id = placement.id ?? `${placement.kind}_${index}`;
+    const derivedSeed = Math.abs(Math.floor(mapSeed * 13 + index * 7 + 1));
+    const x = placement.u * worldWidth;
+    const y = placement.v * worldHeight;
+    const item: TerrainItem = {
+      id,
+      kind: placement.kind,
+      x,
+      y,
+      scale: placement.scale ?? 1,
+      seed: placement.seed ?? derivedSeed,
+      rotation: placement.rotation ?? 0,
+      team: placement.team ?? (placement.kind === "shipyard" ? (placement.u < 0.5 ? "red" : "blue") : undefined),
+    };
+    resolved[index] = item;
+    if (item.kind === "island") {
+      islandsById.set(id, item);
+      // 同时支持按默认槽位名 island_${index} 引用
+      islandsById.set(`island_${index}`, item);
+    }
+  }
+
+  // 第二阶段：解算所有通过 attachTo + coastAngleDeg 吸附在宿主岛屿岸线上的设施
+  for (let index = 0; index < layout.length; index++) {
+    const placement = layout[index];
+    if (placement.attachTo === undefined) continue;
+    const host = islandsById.get(placement.attachTo);
+    if (!host) {
+      throw new Error(`[TerrainLayout] 第 ${index} 项 (${placement.kind}) attachTo="${placement.attachTo}" 未找到对应岛屿`);
+    }
+    const id = placement.id ?? `${placement.kind}_${index}`;
+    const derivedSeed = Math.abs(Math.floor(mapSeed * 13 + index * 7 + 1));
+    const scale = placement.scale ?? 1;
+    const snap = resolveShipyardOnIslandCoast(host, placement.coastAngleDeg ?? 0, scale);
+    resolved[index] = {
+      id,
+      kind: placement.kind,
+      x: snap.x,
+      y: snap.y,
+      scale,
+      seed: placement.seed ?? derivedSeed,
+      rotation: placement.rotation ?? snap.rotation,
+      team: placement.team ?? (placement.kind === "shipyard" ? (snap.x < worldWidth * 0.5 ? "red" : "blue") : undefined),
+    };
+  }
+
+  return resolved as TerrainItem[];
+}
+
+/** 归一化摆位 → 世界坐标（支持直接读取 u/v，或在传入完整 layout 时解析 attachTo 岸线锚点） */
+export function placementToWorld(
+  placement: TerrainPlacement,
+  worldWidth: number,
+  worldHeight: number,
+  layout?: readonly TerrainPlacement[],
+  mapSeed = 1,
+): { x: number; y: number } {
+  if (placement.u !== undefined && placement.v !== undefined) {
+    return { x: placement.u * worldWidth, y: placement.v * worldHeight };
+  }
+  if (placement.attachTo && layout) {
+    const idx = layout.indexOf(placement);
+    const items = createTerrainItems(worldWidth, worldHeight, layout, mapSeed);
+    const resolved = idx === -1 ? items.find((item) => item.id === placement.id) : items[idx];
+    if (resolved) return { x: resolved.x, y: resolved.y };
+  }
+  throw new Error(`[TerrainLayout] 摆位 "${placement.id ?? placement.kind}" 缺少 u/v 坐标或宿主 layout 上下文`);
 }

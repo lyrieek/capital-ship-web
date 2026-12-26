@@ -6,6 +6,7 @@ import {
   DEFAULT_SHIP_STERN,
   DEFAULT_STERN_WIDTH_RATIO,
   DEFAULT_TURRET_RADIUS,
+  degToRad,
   getDeckSurfaceZAtX,
   getTurretMountZFromHull,
   type BoxModuleSpec,
@@ -32,9 +33,11 @@ import {
   buildShipShadowMesh,
   buildStreamlinedBridgeParts,
   buildTorpedoPodParts,
+  buildTurretMountParts,
   shearMeshAft,
 } from "./hull-details";
 import { buildDetailedMastParts } from "./mast-3d";
+import { resolveTurretElevation } from "./deck-layout";
 import { getShipClassSpec, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 
 // 舰体通用配色（二战军舰五层明度阶梯：深海军蓝灰甲板 → 中灰舷侧 → 亮灰舷墙内描边 → 浅灰上层建筑 → 亮白顶面/细部，水线配暗红防污底漆）
@@ -345,7 +348,7 @@ function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: 
   const funnelH = mod.height * ctx.shipSize;
   const capH = mod.capHeight * ctx.shipSize;
   const capOffset = (mod.capZOffset ?? 0.25) * ctx.shipSize;
-  const rakeRad = mod.rakeRad ?? 0;
+  const rakeRad = degToRad(mod.rakeDeg ?? 0);
   const parts: Mesh[] = [
     // 烟囱底座接缝：隐约的阵营色识别环
     makeFlatCylinder(
@@ -420,7 +423,7 @@ function buildTorpedoPodModule(ctx: ModuleBuildContext, mod: TorpedoPodModuleSpe
           tubeLen: mod.tubeLen * ctx.shipSize,
           tubeDia: mod.tubeDia * ctx.shipSize,
           tubeCount: mod.tubeCount,
-          yawRad: mod.yawRad * side,
+          yawRad: degToRad(mod.yawDeg) * side,
           shipSize: ctx.shipSize,
         },
         { makeFlatBox, makeFlatCylinder },
@@ -443,7 +446,7 @@ function buildSecondaryTurretModule(ctx: ModuleBuildContext, mod: SecondaryTurre
         zBase,
         mod.radius * ctx.shipSize,
         mod.barrelLen * ctx.shipSize,
-        mod.yawRad * side,
+        degToRad(mod.yawDeg) * side,
         ctx.shipSize,
         { makeFlatBox, makeFlatCylinder },
       ),
@@ -453,7 +456,7 @@ function buildSecondaryTurretModule(ctx: ModuleBuildContext, mod: SecondaryTurre
 }
 
 function buildFloatplaneModule(ctx: ModuleBuildContext, mod: FloatplaneModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
-  return buildFloatplaneParts(`${ctx.name}_m${idx}_plane`, ctx.scene, baseX, baseY, zBase, mod.scale * ctx.shipSize, mod.yawRad ?? 0);
+  return buildFloatplaneParts(`${ctx.name}_m${idx}_plane`, ctx.scene, baseX, baseY, zBase, mod.scale * ctx.shipSize, degToRad(mod.yawDeg ?? 0));
 }
 
 function buildBoxModule(ctx: ModuleBuildContext, mod: BoxModuleSpec, idx: number, baseX: number, zBase: number): { parts: Mesh[]; zTop: number } {
@@ -566,52 +569,6 @@ export function createShipTorpedoTubeMesh(name: string, ship: HullMeshShip, scen
     (mod) => mod.kind === "torpedoPod",
   );
   return mergeParts(name, parts, scene);
-}
-
-function buildTurretBarbetteParts(
-  name: string,
-  scene: Scene,
-  turrets: readonly ShipTurretSpec[],
-  len: number,
-  turretRadius: number,
-  barbetteH: number,
-  shipSize: number,
-  zDeckForRatio: (xRatio: number) => number,
-  seamAccentColor: Color3,
-): Mesh[] {
-  return turrets.flatMap((mount, i) => {
-    const bx = mount.offsetRatio * len;
-    const zMountDeck = zDeckForRatio(mount.offsetRatio);
-    const diameter = turretRadius * mount.scale * 2.15 * shipSize;
-    const liftH = (mount.zLift ?? 0) * shipSize;
-    const totalH = barbetteH + liftH;
-    return [
-      makeFlatCylinder(
-        `${name}_barbetteSeam_${i}`,
-        scene,
-        diameter * 1.04,
-        diameter * 1.08,
-        0.26 * shipSize,
-        12,
-        bx,
-        0,
-        zMountDeck - 0.13 * shipSize,
-        seamAccentColor,
-      ),
-      makeFlatCylinder(
-        `${name}_barbette_${i}`,
-        scene,
-        diameter * 0.94,
-        diameter * (liftH > 0 ? 1.04 : 1),
-        totalH,
-        12,
-        bx,
-        0,
-        zMountDeck - totalH / 2,
-        BARBETTE_COLOR,
-      ),
-    ];
-  });
 }
 
 /** 构建 3D 舰体网格（吃水线 + 干舷船壳 + 甲板 + 缝隙阵营嵌边 + 数据驱动上层建筑 + 炮圈底座） */
@@ -757,10 +714,25 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
       { ...contour, zDeckTop, zFreeboardTop, shipSize, forecastleStartX: fcStartX, forecastleHeight: fcH, turretZones },
       { makeFlatBox, makeFlatCylinder },
     ),
-    // 4. 数据驱动上层建筑与装备细节
+    // 4. 数据驱动上层建筑、背负式炮塔自动装甲座台与甲板炮圈底座
     ...superstructure,
-    // 5. 甲板炮圈底座（Barbette）：底圈嵌细微阵营缝隙色，自动贴合首楼高度，背负式炮塔自动增高
-    ...buildTurretBarbetteParts(name, scene, turrets, len, turretRadius, barbetteH, shipSize, zDeckForRatio, seamAccentColor),
+    ...buildTurretMountParts(
+      {
+        name,
+        scene,
+        rawLen: ship.len,
+        rawWid: ship.wid,
+        hull,
+        turrets,
+        turretRadius,
+        barbetteH,
+        shipSize,
+        pedestalColor: bridgeTeamAccent,
+        barbetteColor: BARBETTE_COLOR,
+        seamAccentColor,
+      },
+      { makeFlatBox, makeFlatCylinder },
+    ),
   ];
 
   return mergeParts(name, parts, scene);
@@ -778,12 +750,16 @@ export function getHullGeometryKey(ship: Pick<HullMeshShip, "shipClass" | "len" 
   return `${ship.shipClass ?? "custom"}:${ship.len}:${ship.wid}:${ship.light}:${ship.dark}:${shipSize}`;
 }
 
-/** 构造炮塔局部位置（挂在 hull 下，自动计入首楼抬升） */
+/** 构造炮塔局部位置（挂在 hull 下，自动计入首楼抬升、mountOn 宿主甲板室高度与背负 zLift） */
 export function getTurretPivotOffset(
-  ship: Pick<HullMeshShip, "shipClass" | "spec" | "hull" | "len">,
-  offsetRatio: number,
+  ship: Pick<HullMeshShip, "shipClass" | "spec" | "hull" | "len" | "wid">,
+  offsetRatioOrMount: number | ShipTurretSpec,
   shipSize: number,
 ): Vector3 {
   const { hull } = resolveHullAndTurrets(ship);
-  return new Vector3(offsetRatio * ship.len * shipSize, 0, getTurretMountZFromHull(hull, shipSize, offsetRatio));
+  if (typeof offsetRatioOrMount === "number") {
+    return new Vector3(offsetRatioOrMount * ship.len * shipSize, 0, getTurretMountZFromHull(hull, shipSize, offsetRatioOrMount));
+  }
+  const elev = resolveTurretElevation(hull, ship.len, ship.wid, offsetRatioOrMount);
+  return new Vector3(offsetRatioOrMount.offsetRatio * ship.len * shipSize, 0, -elev.hPivot * shipSize);
 }

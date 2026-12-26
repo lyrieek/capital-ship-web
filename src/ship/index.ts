@@ -10,18 +10,33 @@ export { Destroyer } from "./classes/Destroyer";
 export { LightCruiser } from "./classes/LightCruiser";
 export { HeavyCruiser } from "./classes/HeavyCruiser";
 export {
+  DEFAULT_TURRET_HALF_ARC,
+  DEFAULT_TURRET_HALF_ARC_DEG,
   SHIP_CLASS_IDS,
   SHIP_CLASS_SPECS,
+  SHIP_SPEC_SCHEMA_VERSION,
   getShipClassCost,
   getShipClassIds,
   getShipClassSpec,
   hasShipClass,
   isBuiltinShipClass,
   registerShipClass,
+  turretHalfArcRad,
   unregisterShipClass,
 } from "./ship-class";
-export type { BuiltinShipClassId, ShipActionType, ShipClassSpec, ShipTurretSpec } from "./ship-class";
-export { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, getTurretMountZFromHull } from "./hull-spec";
+export type { BuiltinShipClassId, ShipActionType, ShipClassSpec, ShipTurretSpec, TurretPedestalSpec } from "./ship-class";
+export {
+  analyzeShipTurretArcs,
+  checkShipDeckInterference,
+  resolveAutoTurretPedestals,
+  resolveEffectiveTurretHalfArcRad,
+  resolveHullModuleAnchors,
+  resolveTurretElevation,
+} from "./deck-layout";
+export type { DeckInterferenceItem, DeckInterferenceResult, ResolvedModuleAnchor, ResolvedTurretPedestal, TurretArcAnalysis } from "./deck-layout";
+export { parseShipClassSpec, serializeShipClassSpec, validateShipClassSpec } from "./ship-spec-json";
+export type { ShipSpecValidateResult } from "./ship-spec-json";
+export { DEFAULT_SHIP_BOW, DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, degToRad, getTurretMountZFromHull } from "./hull-spec";
 export type {
   BoxModuleSpec,
   BreakwaterModuleSpec,

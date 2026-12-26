@@ -1,6 +1,9 @@
 // 舰船程序化甲板与船体细节构建（纯顶点色 Low-Poly 几何，与舰体合并为单次绘制）。
 // 包含：甲板拼缝/走道板、锚机与锚链、系缆桩、侧舷防擦条、舰桥舷窗带、甲板舱盖、流线驾驶室、副炮造型与舰载水上机。
 import { Color3, Mesh, MeshBuilder, StandardMaterial, VertexBuffer, VertexData, type Scene } from "@babylonjs/core";
+import { resolveAutoTurretPedestals, resolveHullModuleAnchors, resolveTurretElevation } from "./deck-layout";
+import type { ShipHullSpec } from "./hull-spec";
+import type { ShipTurretSpec } from "./ship-class";
 
 export interface HullDetailBuilders {
   makeFlatBox: (
@@ -651,4 +654,80 @@ export function buildShipShadowMesh(name: string, len: number, wid: number, scen
   mat.disableDepthWrite = true;
   mesh.material = mat;
   return mesh;
+}
+
+export interface TurretMountPartsOptions {
+  name: string;
+  scene: Scene;
+  rawLen: number;
+  rawWid: number;
+  hull: ShipHullSpec;
+  turrets: readonly ShipTurretSpec[];
+  turretRadius: number;
+  barbetteH: number;
+  shipSize: number;
+  pedestalColor: Color3;
+  barbetteColor: Color3;
+  seamAccentColor: Color3;
+}
+
+/** 构建背负炮塔自动装甲座台与全舰主炮圈底座（含首楼/后高台 mountOn 高度继承与缝隙阵营嵌边） */
+export function buildTurretMountParts(o: TurretMountPartsOptions, b: HullDetailBuilders): Mesh[] {
+  const { name, scene, rawLen, rawWid, hull, turrets, turretRadius, barbetteH, shipSize, pedestalColor, barbetteColor, seamAccentColor } = o;
+  const pedestals = resolveAutoTurretPedestals({ len: rawLen, wid: rawWid, hull, turrets });
+  const pedestalMeshes = pedestals.map((ped) => {
+    const boxLen = ped.len * shipSize;
+    const boxWid = ped.wid * shipSize;
+    const boxH = ped.height * shipSize;
+    const zDeck = ped.zDeck * shipSize;
+    return b.makeFlatBox(
+      `${name}_autoPedestal_${ped.turretIndex}`,
+      scene,
+      boxLen,
+      boxWid,
+      boxH,
+      ped.x * shipSize,
+      0,
+      zDeck - boxH * 0.5,
+      pedestalColor,
+    );
+  });
+
+  const { byId } = resolveHullModuleAnchors(hull, rawLen, rawWid);
+  const barbetteMeshes = turrets.flatMap((mount, i) => {
+    const bx = mount.offsetRatio * rawLen * shipSize;
+    const elev = resolveTurretElevation(hull, rawLen, rawWid, mount, byId);
+    const zMountSurface = -elev.hMountSurface * shipSize;
+    const diameter = turretRadius * mount.scale * 2.15 * shipSize;
+    const liftH = elev.extraLift * shipSize;
+    const totalH = barbetteH + liftH;
+    return [
+      b.makeFlatCylinder(
+        `${name}_barbetteSeam_${i}`,
+        scene,
+        diameter * 1.04,
+        diameter * 1.08,
+        0.26 * shipSize,
+        12,
+        bx,
+        0,
+        zMountSurface - 0.13 * shipSize,
+        seamAccentColor,
+      ),
+      b.makeFlatCylinder(
+        `${name}_barbette_${i}`,
+        scene,
+        diameter * 0.94,
+        diameter * (liftH > 0 ? 1.04 : 1),
+        totalH,
+        12,
+        bx,
+        0,
+        zMountSurface - totalH / 2,
+        barbetteColor,
+      ),
+    ];
+  });
+
+  return [...pedestalMeshes, ...barbetteMeshes];
 }

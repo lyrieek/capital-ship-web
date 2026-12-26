@@ -12,6 +12,11 @@ export const DEFAULT_STERN_WIDTH_RATIO = 0.62;
 export const DEFAULT_TURRET_RADIUS = 9;
 export const DEFAULT_TURRET_BARREL = 21;
 
+/** 角度转弧度（JSON 配置统一存角度制，渲染与几何解算边界转弧度） */
+export function degToRad(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
 /** 甲板箱体模块可用的配色语义角色 */
 export type HullBoxColorRole = "bridge" | "roof" | "barbette" | "lifeboat" | "funnel";
 
@@ -68,8 +73,8 @@ export interface FunnelModuleSpec extends HullModuleBase {
   capHeight: number;
   /** 烟囱帽相对烟囱顶部的 Z 偏移（世界单位，shipSize = 1） */
   capZOffset?: number;
-  /** 烟囱向舰尾倾斜角（弧度，正值向舰尾后倾） */
-  rakeRad?: number;
+  /** 烟囱向舰尾倾斜角（度，正值向舰尾后倾） */
+  rakeDeg?: number;
 }
 
 /** 桅杆精细化样式（缺省 "pole" 保持经典单柱桅，巡洋舰与重巡洋舰使用多层三脚塔桅与雷达阵） */
@@ -92,8 +97,8 @@ export interface TorpedoPodModuleSpec extends HullModuleBase {
   tubeLen: number;
   tubeDia: number;
   tubeCount: number;
-  /** 向外偏转角（弧度） */
-  yawRad: number;
+  /** 向外偏转角（度） */
+  yawDeg: number;
 }
 
 /** 舰首 V 形防浪板模块 */
@@ -127,8 +132,8 @@ export interface SecondaryTurretModuleSpec extends HullModuleBase {
   radius: number;
   /** 炮管长度（世界单位，shipSize = 1） */
   barrelLen: number;
-  /** 停靠偏角（弧度，0=朝舰首，Math.PI/2=朝外舷；mirrorY 时自动镜像） */
-  yawRad: number;
+  /** 停靠偏角（度，0=朝舰首，90=朝外舷，180=朝舰尾；mirrorY 时自动镜像） */
+  yawDeg: number;
 }
 
 /** 舰载水上侦察机与弹射滑轨模块 */
@@ -136,8 +141,8 @@ export interface FloatplaneModuleSpec extends HullModuleBase {
   kind: "floatplane";
   /** 机长尺度（世界单位，shipSize = 1） */
   scale: number;
-  /** 相对舰首的停放偏角（弧度） */
-  yawRad?: number;
+  /** 相对舰首的停放偏角（度） */
+  yawDeg?: number;
 }
 
 /** 数据驱动的舰船上层建筑/甲板装备模块 */

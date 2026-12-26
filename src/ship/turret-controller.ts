@@ -1,5 +1,6 @@
 import type { CombatTarget, ManualAimStatus, SailOrder, Ship } from "./ship";
-import { DEFAULT_TURRET_HALF_ARC, turretRestAngle, type ShipClassSpec } from "./ship-class";
+import { resolveEffectiveTurretHalfArcRad } from "./deck-layout";
+import { turretRestAngle, type ShipClassSpec } from "./ship-class";
 import { P, rand, clamp, angleDiff, approachValue } from "../game/utils";
 import { getGameInstance } from "../game/Game";
 import {
@@ -82,7 +83,7 @@ function isInTurretArc(host: TurretHost, index: number, worldAim: number): boole
   const mount = host.spec.turrets[index];
   if (!mount) return false;
   const rest = turretRestAngle(mount);
-  const halfArc = mount.halfArc ?? DEFAULT_TURRET_HALF_ARC;
+  const halfArc = resolveEffectiveTurretHalfArcRad(host.spec, index);
   return Math.abs(angleDiff(host.angle + rest, worldAim)) <= halfArc + 0.01;
 }
 
@@ -106,7 +107,7 @@ function stepTurretToward(host: TurretHost, index: number, worldAim: number, dt:
   const mount = host.spec.turrets[index];
   if (!mount) return;
   const rest = turretRestAngle(mount);
-  const halfArc = mount.halfArc ?? DEFAULT_TURRET_HALF_ARC;
+  const halfArc = resolveEffectiveTurretHalfArcRad(host.spec, index);
   const localCurrent = angleDiff(rest, host.turretAngles[index] ?? rest);
   const localTarget = clamp(angleDiff(host.angle + rest, worldAim), -halfArc, halfArc);
   const step = P.turretTurnRate * dt * rateScale * (mount.turnRateScale ?? 1);

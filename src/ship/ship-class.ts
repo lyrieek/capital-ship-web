@@ -1,9 +1,11 @@
 // 舰种（舰级）数据表与运行时注册表：尺寸、生命值、3D 舰体结构、炮塔布局与鱼雷齐射数量集中在这里。
-// 具体舰船类（TorpedoBoat / Frigate）与未来自定义舰船预设均通过同一份 ShipClassSpec 驱动，
-// 数值平衡、3D 渲染、调试页展示和后续舰船编辑器都读同一份配置。
-import { P } from "../game/utils";
+// 具体舰船类（TorpedoBoat / Frigate）与未来自定义舰船预设均通过同一份纯数据 ShipClassSpec 驱动，
+// 100% JSON 可序列化（角度制 deg、显式数值字面量、schemaVersion: 1），无运行时常量耦合。
 import { HEAVY_CRUISER_SPEC, LIGHT_CRUISER_SPEC } from "./cruiser-specs";
-import type { ShipHullSpec } from "./hull-spec";
+import { degToRad, type ShipHullSpec } from "./hull-spec";
+
+/** 舰种纯数据协议版本号 */
+export const SHIP_SPEC_SCHEMA_VERSION = 1 as const;
 
 /** 内置基础舰种 */
 export type BuiltinShipClassId = "torpedoBoat" | "frigate" | "destroyer" | "lightCruiser" | "heavyCruiser";
@@ -15,10 +17,21 @@ export type ShipClassId = string;
 export type ShipActionType = "torpedoBoat" | "frigate";
 
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
-export const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
+export const DEFAULT_TURRET_HALF_ARC_DEG = 126;
+export const DEFAULT_TURRET_HALF_ARC = degToRad(DEFAULT_TURRET_HALF_ARC_DEG);
 
 /** 炮塔样式：heavy=102mm炮，twin=114mm双联炮，light=76mm炮，single127=127mm单装炮，twin127=127mm双联炮，triple152=152mm三联炮，triple203=203mm三联炮 */
 export type ShipTurretVariant = "heavy" | "twin" | "light" | "single127" | "twin127" | "triple152" | "triple203";
+
+/** 背负式高位炮塔自动装甲座台微调参数 */
+export interface TurretPedestalSpec {
+  /** 座台纵向长度（世界单位，shipSize = 1；缺省按炮座直径自动推算） */
+  len?: number;
+  /** 座台横向宽度占舰宽比例（缺省按炮座直径与舰宽自动推算） */
+  widRatio?: number;
+  /** 座台高度（世界单位，shipSize = 1；缺省为 zLift - 0.4） */
+  height?: number;
+}
 
 /** 单个炮塔在舰体上的安装位置 */
 export interface ShipTurretSpec {
@@ -28,14 +41,18 @@ export interface ShipTurretSpec {
   scale: number;
   /** 炮塔样式，缺省按 scale >= 0.9 推算 */
   variant?: ShipTurretVariant;
-  /** 单侧最大偏转角（弧度，相对停靠朝向），缺省 DEFAULT_TURRET_HALF_ARC */
-  halfArc?: number;
+  /** 单侧最大偏转角（度，相对停靠朝向），缺省 DEFAULT_TURRET_HALF_ARC_DEG (126°) */
+  halfArcDeg?: number;
   /** 炮塔转速倍率（相对 P.turretTurnRate），小炮更快、双联重炮略慢 */
   turnRateScale?: number;
   /** 非交战时的停靠朝向：缺省朝舰首；舰尾炮通常朝后 */
   facing?: "forward" | "aft";
-  /** 相对甲板标准炮圈顶面的额外抬升高度（世界单位，shipSize = 1 时，用于背负式高炮塔） */
+  /** 可选挂载宿主甲板室模块 id（如驱逐舰后高台 "aftHouse"），设置后自动继承其顶面高度 */
+  mountOn?: string;
+  /** 相对挂载基准面（甲板或 mountOn 顶面）的额外抬升高度（世界单位，shipSize = 1 时，用于背负式高炮塔） */
   zLift?: number;
+  /** 背负座台策略：zLift > 0 且未设置 mountOn 时缺省按 "auto" 自动生成下方装甲座台；"none" 仅增高圆柱炮圈 */
+  pedestal?: "auto" | "none" | TurretPedestalSpec;
 }
 
 /** 炮塔在舰体本地坐标系下的停靠朝向（0=舰首，PI=舰尾） */
@@ -43,8 +60,15 @@ export function turretRestAngle(mount: ShipTurretSpec): number {
   return mount.facing === "aft" ? Math.PI : 0;
 }
 
-/** 一种舰船的完整参数 */
+/** 炮塔单侧最大偏转角（弧度） */
+export function turretHalfArcRad(mount: ShipTurretSpec): number {
+  return degToRad(mount.halfArcDeg ?? DEFAULT_TURRET_HALF_ARC_DEG);
+}
+
+/** 一种舰船的完整纯数据参数（100% JSON 可序列化） */
 export interface ShipClassSpec {
+  /** 数据协议版本号（当前固定为 1） */
+  schemaVersion?: number;
   /** 舰种标识 */
   id: ShipClassId;
   /** 舰种简称代号（二战美军舷号体系，如 PT / DE / DD / CL / CA / BB） */
@@ -91,6 +115,7 @@ export interface ShipClassSpec {
 export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
   // 鱼雷艇：现有舰船的默认形态，体积小、速度快，两门炮（舰首主炮 + 舰尾副炮）
   torpedoBoat: {
+    schemaVersion: 1,
     id: "torpedoBoat",
     code: "PT",
     nameKey: "ship.class.torpedoBoat",
@@ -99,13 +124,14 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     len: 100,
     wid: 26,
     maxHp: 150,
-    cruiseFactor: P.normalFactor,
+    // 标准巡航基准 0.50 × 1.00
+    cruiseFactor: 0.5,
     cost: 10,
     // 鱼雷艇靠雷击爆发，主炮射速只有标准的一半
     gunCooldownFactor: 2,
     turrets: [
-      { offsetRatio: 0.186, scale: 1, variant: "heavy", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1 },
-      { offsetRatio: -0.27, scale: 0.72, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
+      { offsetRatio: 0.186, scale: 1, variant: "heavy", halfArcDeg: 126, turnRateScale: 1 },
+      { offsetRatio: -0.27, scale: 0.72, variant: "light", halfArcDeg: 126, turnRateScale: 1.8, facing: "aft" },
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
@@ -170,7 +196,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           tubeLen: 14.0,
           tubeDia: 1.65,
           tubeCount: 2,
-          yawRad: 0.16,
+          yawDeg: 9.2,
         },
         {
           kind: "breakwater",
@@ -192,6 +218,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
   },
   // 护航舰 (DE)：舰体更大、更耐打，三门炮（前背负双联两座 + 舰尾副炮），鱼雷数量与鱼雷艇一致
   frigate: {
+    schemaVersion: 1,
     id: "frigate",
     code: "DE",
     nameKey: "ship.class.frigate",
@@ -200,15 +227,15 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     len: 156,
     wid: 32,
     maxHp: 360,
-    // 原 0.9，再降低 20% → 0.72；重甲炮台舰更慢
-    cruiseFactor: P.normalFactor * 0.9 * 0.8,
+    // 标准巡航基准 0.50 × 0.72 = 0.36；重甲炮台舰更慢
+    cruiseFactor: 0.36,
     cost: 15,
     // 护卫舰保留标准射速
     gunCooldownFactor: 1,
     turrets: [
-      { offsetRatio: 0.325, scale: 1, variant: "twin", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.9 },
-      { offsetRatio: 0.21, scale: 0.92, variant: "twin", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.9, zLift: 3.4 },
-      { offsetRatio: -0.375, scale: 0.85, variant: "light", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.8, facing: "aft" },
+      { offsetRatio: 0.325, scale: 1, variant: "twin", halfArcDeg: 126, turnRateScale: 0.9 },
+      { offsetRatio: 0.21, scale: 0.92, variant: "twin", halfArcDeg: 126, turnRateScale: 0.9, zLift: 3.4, pedestal: "auto" },
+      { offsetRatio: -0.375, scale: 0.85, variant: "light", halfArcDeg: 126, turnRateScale: 1.8, facing: "aft" },
     ],
     torpedoSalvoMin: 3,
     torpedoSalvoMax: 5,
@@ -226,16 +253,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
       turretRadius: 7.8,
       turretBarrelLen: 18.0,
       modules: [
-        // 前 B 炮塔背负座台
-        {
-          kind: "box",
-          xRatio: 0.21,
-          len: 14.0,
-          widRatio: 0.46,
-          height: 3.1,
-          color: "bridge",
-        },
-        // 舯部紧凑一体上层建筑基座（连接舰桥、烟囱与后甲板室）
+        // 舯部紧凑一体上层建筑基座（连接舰桥、烟囱与后甲板室；前 B 炮塔背负座台由 pedestal: "auto" 自动生成）
         {
           id: "midDeck",
           kind: "box",
@@ -282,7 +300,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           height: 7.2,
           capHeight: 0.85,
           capZOffset: 0.32,
-          rakeRad: 0.08,
+          rakeDeg: 4.6,
         },
         {
           id: "aftHouse",
@@ -310,7 +328,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           tubeLen: 14.2,
           tubeDia: 1.35,
           tubeCount: 3,
-          yawRad: 0.14,
+          yawDeg: 8,
         },
         {
           kind: "box",
@@ -352,6 +370,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
   },
   // 驱逐舰（参考二战美国海军弗莱彻级 Fletcher-class）：修长高速，5 门 127mm/38 单装炮，双座五联装鱼雷管
   destroyer: {
+    schemaVersion: 1,
     id: "destroyer",
     code: "DD",
     nameKey: "ship.class.destroyer",
@@ -361,8 +380,8 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     len: 194,
     wid: 35,
     maxHp: 520,
-    // 驱逐舰高速机动：介于鱼雷艇（1.0x）与护卫舰（0.72x）之间
-    cruiseFactor: P.normalFactor * 0.88,
+    // 驱逐舰高速机动：标准巡航基准 0.50 × 0.88 = 0.44（介于鱼雷艇 0.50 与护卫舰 0.36 之间）
+    cruiseFactor: 0.44,
     cost: 25,
     // 5 门 127mm/38 单装炮
     gunCooldownFactor: 1.0,
@@ -370,15 +389,15 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     // 1(A) 前甲板，2(B) 前背负高台，3(Q) 与 4(X) 同在后高台，5(Y) 舰尾甲板
     turrets: [
       // 1号 (A)：舰首主甲板
-      { offsetRatio: 0.345, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05 },
-      // 2号 (B)：舰首背负式高位炮塔
-      { offsetRatio: 0.245, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, zLift: 3.8 },
-      // 3号 (Q)：后高台前段（与前两门一致朝前，无 facing: "aft"）
-      { offsetRatio: -0.205, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, zLift: 4.2 },
-      // 4号 (X)：后高台后段
-      { offsetRatio: -0.315, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, facing: "aft", zLift: 4.2 },
+      { offsetRatio: 0.345, scale: 0.92, variant: "single127", halfArcDeg: 126, turnRateScale: 1.05 },
+      // 2号 (B)：舰首背负式高位炮塔（自动生成下方装甲座台）
+      { offsetRatio: 0.245, scale: 0.92, variant: "single127", halfArcDeg: 126, turnRateScale: 1.05, zLift: 3.8, pedestal: "auto" },
+      // 3号 (Q)：直接挂载于后高台 aftHouse 顶面前段（自动继承后高台高度）
+      { offsetRatio: -0.205, scale: 0.92, variant: "single127", halfArcDeg: 126, turnRateScale: 1.05, mountOn: "aftHouse" },
+      // 4号 (X)：直接挂载于后高台 aftHouse 顶面后段
+      { offsetRatio: -0.315, scale: 0.92, variant: "single127", halfArcDeg: 126, turnRateScale: 1.05, facing: "aft", mountOn: "aftHouse" },
       // 5号 (Y)：舰尾主甲板
-      { offsetRatio: -0.41, scale: 0.92, variant: "single127", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 1.05, facing: "aft" },
+      { offsetRatio: -0.41, scale: 0.92, variant: "single127", halfArcDeg: 126, turnRateScale: 1.05, facing: "aft" },
     ],
     // 双座五联装鱼雷发射管
     torpedoSalvoMin: 4,
@@ -435,7 +454,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           height: 8.2,
           capHeight: 0.9,
           capZOffset: 0.34,
-          rakeRad: 0.12,
+          rakeDeg: 6.9,
         },
         {
           kind: "funnel",
@@ -444,7 +463,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           height: 7.5,
           capHeight: 0.85,
           capZOffset: 0.3,
-          rakeRad: 0.12,
+          rakeDeg: 6.9,
         },
         // 4. 舰中线双座五联装鱼雷发射管（微偏角强化五联轮廓辨识）
         {
@@ -455,7 +474,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           tubeLen: 11.4,
           tubeDia: 1.18,
           tubeCount: 5,
-          yawRad: 0.22,
+          yawDeg: 12.6,
         },
         {
           kind: "torpedoPod",
@@ -465,7 +484,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           tubeLen: 11.0,
           tubeDia: 1.15,
           tubeCount: 5,
-          yawRad: -0.22,
+          yawDeg: -12.6,
         },
         // 5. 舯部双侧防空炮座 / 救生艇
         {
@@ -489,16 +508,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
           zLift: 1.15,
           color: "lifeboat",
         },
-        // 6. 前 2 号 (B) 炮塔背负座台
-        {
-          kind: "box",
-          xRatio: 0.245,
-          len: 14.0,
-          widRatio: 0.46,
-          height: 3.4,
-          color: "bridge",
-        },
-        // 7. 后高台（承载 3 号 Q、4 号 X 炮塔）+ 纤细后副桅（直接承载军舰旗，去除笨重方柱）
+        // 6. 后高台（承载 3 号 Q、4 号 X 炮塔）+ 纤细后副桅（前 2 号 B 炮塔座台由 pedestal: "auto" 自动生成）
         {
           id: "aftHouse",
           kind: "box",

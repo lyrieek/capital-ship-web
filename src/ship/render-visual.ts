@@ -282,9 +282,7 @@ function createTurret(
     teamTintScale,
   });
   turret.pivot.parent = hull;
-  const pos = getTurretPivotOffset(ship, mount.offsetRatio, shipSize);
-  pos.z -= (mount.zLift ?? 0) * shipSize;
-  turret.pivot.position.copyFrom(pos);
+  turret.pivot.position.copyFrom(getTurretPivotOffset(ship, mount, shipSize));
   turret.setAimAngle(restAngle);
 
   return { ...turret, scale: mount.scale, restAngle };

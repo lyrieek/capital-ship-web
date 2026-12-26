@@ -23,9 +23,11 @@ src/terrain/
   spec.ts           // TERRAIN_SPECS：基准半径、高度、solid、碰撞半径、默认配色
   style.ts          // TerrainStyle / TerrainPalette / TerrainStyleProfile 抽象定义
   style-tropical.ts // TROPICAL_STYLE：热带海岛调色板与椰林配置
-  style-boreal.ts   // BOREAL_STYLE：寒带玄武岩调色板与冷杉配置
+  style-boreal.ts   // BOREAL_VOLCANIC_STYLE：寒带玄武岩调色板与冷杉配置
+  style-registry.ts // TerrainStyleId ("tropical" | "boreal-volcanic") 注册表，供纯数据海图 JSON 解析风格
   coastline.ts      // 1/2/3 点骨架 SDF 势场、平滑并集 smin、islandRadiusAt()
-  layout.ts         // 归一化摆位（u/v）、三张地图布局、createTerrainItems()
+  coast-attach.ts   // 岸线设施极坐标自动贴岸解算（attachTo + coastAngleDeg → 海岸交点、弦向法线与净空微调）
+  layout.ts         // 归一化摆位（u/v）与岸线极坐标绑定（attachTo）、三张地图布局、createTerrainItems()
   shipyard-zone.ts  // 船厂陆域占地、船坞矩形、本地 ↔ 世界坐标换算
   shipyard-check.ts // 船厂落位校验：陆域在陆、船坞在水、接缝贴岸
   field.ts          // TerrainField：陆地查询、terrainRadiusAt、进厂检测、避让
@@ -53,11 +55,11 @@ mesh.rotation.z = -(item.rotation ?? 0);
 ## 4. 地形数据、骨架与摆位
 
 - `coastline.ts` 根据 `seed` 个位数生成 1 / 2 / 3 个控制点骨架（`IslandLobe`），通过多项式平滑并集 `smin` 与高频岸线噪声形成海湾、山鞍与不规则岸线，并缓存轮廓采样。
-- `layout.ts` 使用归一化坐标 `u/v`（`0..1`）定义三张内置地图布局：
+- `layout.ts` 使用归一化坐标 `u/v`（`0..1`）放置岛礁，并通过 `attachTo + coastAngleDeg` 将船厂自动吸附在宿主岛屿指定极角的海岸线上，定义三张内置地图布局：
   - `DEFAULT_TERRAIN_LAYOUT`（双子岛）
   - `STRAIT_TERRAIN_LAYOUT`（中央海峡，仅红方有港口）
   - `ARCHIPELAGO_TERRAIN_LAYOUT`（群岛浅滩）
-- `createTerrainItems(worldWidth, worldHeight, layout)` 将归一化摆位展开为世界坐标的 `TerrainItem[]`。
+- `createTerrainItems(worldWidth, worldHeight, layout)` 分两阶段将岛礁摆位与岸线吸附船厂展开为世界坐标的 `TerrainItem[]`。
 
 ## 5. 船厂与进厂机制
 

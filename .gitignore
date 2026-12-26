@@ -4,4 +4,5 @@
 /dist
 /tmp
 /.commandcode
+/test-results
 PLAN.md

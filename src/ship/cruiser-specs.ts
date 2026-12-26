@@ -1,11 +1,9 @@
-// 巡洋舰级（克利夫兰级轻巡 / 巴尔的摩级重巡）完整参数与 3D 舰体配置，从 ship-class.ts 拆出以保持单文件精简。
-import { P } from "../game/utils";
+// 巡洋舰级（克利夫兰级轻巡 / 巴尔的摩级重巡）完整纯数据参数与 3D 舰体配置，100% JSON 可序列化。
 import type { ShipClassSpec } from "./ship-class";
-
-const DEFAULT_TURRET_HALF_ARC = Math.PI * 0.7;
 
 // 轻巡洋舰（参考二战美国海军克利夫兰级 Cleveland-class）：4 座 152mm 三联装主炮（AB-XY 背负式），无鱼雷，中远程火力核心
 export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
+  schemaVersion: 1,
   id: "lightCruiser",
   code: "CL",
   nameKey: "ship.class.lightCruiser",
@@ -15,20 +13,20 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
   len: 272,
   wid: 44,
   maxHp: 1000,
-  // 稳健巡航：略慢于驱逐舰（0.88x），略快于护卫舰（0.72x）
-  cruiseFactor: P.normalFactor * 0.78,
+  // 稳健巡航：标准巡航基准 0.50 × 0.78 = 0.39（略慢于驱逐舰 0.44，略快于护卫舰 0.36）
+  cruiseFactor: 0.39,
   cost: 40,
   gunCooldownFactor: 1.0,
   // 克利夫兰级 AB-XY 背负式 4 座 6"/47 Mark 16 152mm 三联装主炮（全舰 12 管齐射）
   turrets: [
     // 1号 (A)：舰首主甲板
-    { offsetRatio: 0.31, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78 },
-    // 2号 (B)：舰首背负高位炮塔
-    { offsetRatio: 0.195, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, zLift: 5.0 },
-    // 3号 (X)：舰尾背负高位炮塔
-    { offsetRatio: -0.28, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, facing: "aft", zLift: 5.0 },
+    { offsetRatio: 0.31, scale: 1.0, variant: "triple152", halfArcDeg: 126, turnRateScale: 0.78 },
+    // 2号 (B)：舰首背负高位炮塔（自动生成下方装甲座台）
+    { offsetRatio: 0.195, scale: 1.0, variant: "triple152", halfArcDeg: 126, turnRateScale: 0.78, zLift: 5.0, pedestal: "auto" },
+    // 3号 (X)：舰尾背负高位炮塔（自动生成下方装甲座台）
+    { offsetRatio: -0.28, scale: 1.0, variant: "triple152", halfArcDeg: 126, turnRateScale: 0.78, facing: "aft", zLift: 5.0, pedestal: "auto" },
     // 4号 (Y)：舰尾主甲板
-    { offsetRatio: -0.39, scale: 1.0, variant: "triple152", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.78, facing: "aft" },
+    { offsetRatio: -0.39, scale: 1.0, variant: "triple152", halfArcDeg: 126, turnRateScale: 0.78, facing: "aft" },
   ],
   // 历史克利夫兰级不装备鱼雷
   torpedoSalvoMin: 0,
@@ -98,7 +96,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         height: 9.6,
         capHeight: 1.05,
         capZOffset: 0.38,
-        rakeRad: 0.08,
+        rakeDeg: 4.6,
       },
       {
         kind: "funnel",
@@ -108,7 +106,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         height: 9.0,
         capHeight: 1.0,
         capZOffset: 0.35,
-        rakeRad: 0.08,
+        rakeDeg: 4.6,
       },
       // 4. 舯部双舷四座双联 127mm 高平两用副炮造型（小炮管、高仰角、贴合船身纵轴）+ 舰载小艇
       {
@@ -118,7 +116,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         mirrorY: true,
         radius: 3.8,
         barrelLen: 7.8,
-        yawRad: 0.32,
+        yawDeg: 18.3,
       },
       {
         kind: "secondaryTurret",
@@ -127,7 +125,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         mirrorY: true,
         radius: 3.8,
         barrelLen: 7.8,
-        yawRad: Math.PI - 0.32,
+        yawDeg: 161.7,
       },
       {
         kind: "box",
@@ -141,16 +139,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         zLift: 1.1,
         color: "lifeboat",
       },
-      // 5. 前 2 号 (B) 炮塔背负座台
-      {
-        kind: "box",
-        xRatio: 0.195,
-        len: 18.5,
-        widRatio: 0.44,
-        height: 4.6,
-        color: "bridge",
-      },
-      // 6. 后舰桥指挥塔 + 后指挥仪 + 后桅（承载军舰旗）
+      // 5. 后舰桥指挥塔 + 后指挥仪 + 后桅（承载军舰旗；B/X 主炮背负座台均由 pedestal: "auto" 自动生成）
       {
         id: "aftHouse",
         kind: "box",
@@ -180,16 +169,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         yardWidRatio: 0.34,
         style: "cruiserAft",
       },
-      // 7. 后 3 号 (X) 炮塔背负座台
-      {
-        kind: "box",
-        xRatio: -0.28,
-        len: 18.5,
-        widRatio: 0.44,
-        height: 4.6,
-        color: "bridge",
-      },
-      // 8. 舰首 V 形防浪板
+      // 6. 舰首 V 形防浪板
       {
         kind: "breakwater",
         xRatio: 0.405,
@@ -211,7 +191,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
         xRatio: -0.462,
         yRatio: 0.15,
         scale: 12.5,
-        yawRad: 0.28,
+        yawDeg: 16,
       },
     ],
   },
@@ -221,6 +201,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
 // 3 座 203mm/55 三联装主炮（前 A-B 背负 + 后 X，共 9 管）、无鱼雷、6 座双联 127mm 装饰副炮群与双水上机；
 // 理论 DPS 略低于轻巡，但凭借更远射程、厚重舰体以及「首轮试射 → 次轮校射收束」散布机制在中远程压制轻巡。
 export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
+  schemaVersion: 1,
   id: "heavyCruiser",
   code: "CA",
   nameKey: "ship.class.heavyCruiser",
@@ -230,8 +211,8 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
   len: 316,
   wid: 51,
   maxHp: 1550,
-  // 稳重巡航：略慢于轻巡（0.78x），快于护卫舰（0.72x）
-  cruiseFactor: P.normalFactor * 0.74,
+  // 稳重巡航：标准巡航基准 0.50 × 0.74 = 0.37（略慢于轻巡 0.39，快于护卫舰 0.36）
+  cruiseFactor: 0.37,
   cost: 50,
   gunCooldownFactor: 1.0,
   // 巴尔的摩级远程雷达/光学火控校射：第 1 轮试射散布 1.45x（偏散），第 2 轮收束至 0.52x，第 3 轮起锁定 0.34x
@@ -239,11 +220,11 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
   // 历史巴尔的摩级 A-B / X 布局：前背负两座 + 后单座 8"/55 Mark 15 203mm 三联装主炮（全舰 9 管）
   turrets: [
     // 1号 (A)：舰首首楼甲板
-    { offsetRatio: 0.315, scale: 1.0, variant: "triple203", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.62 },
-    // 2号 (B)：舰首背负高位炮塔
-    { offsetRatio: 0.185, scale: 1.0, variant: "triple203", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.62, zLift: 6.4 },
-    // 3号 (X)：舰尾背负炮塔（留出宽敞舰尾航空作业甲板）
-    { offsetRatio: -0.335, scale: 1.0, variant: "triple203", halfArc: DEFAULT_TURRET_HALF_ARC, turnRateScale: 0.62, facing: "aft", zLift: 3.4 },
+    { offsetRatio: 0.315, scale: 1.0, variant: "triple203", halfArcDeg: 126, turnRateScale: 0.62 },
+    // 2号 (B)：舰首背负高位炮塔（自动生成下方高装甲座台）
+    { offsetRatio: 0.185, scale: 1.0, variant: "triple203", halfArcDeg: 126, turnRateScale: 0.62, zLift: 6.4, pedestal: "auto" },
+    // 3号 (X)：舰尾背负炮塔（自动生成低矮装甲座台，留出宽敞舰尾航空作业甲板）
+    { offsetRatio: -0.335, scale: 1.0, variant: "triple203", halfArcDeg: 126, turnRateScale: 0.62, facing: "aft", zLift: 3.4, pedestal: "auto" },
   ],
   // 历史巴尔的摩级不装备鱼雷
   torpedoSalvoMin: 0,
@@ -289,7 +270,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         xRatio: 0,
         radius: 4.0,
         barrelLen: 8.4,
-        yawRad: 0,
+        yawDeg: 0,
       },
       // 2. 高大厚重阶梯式重巡前舰桥 + 宽阔露天翼桥 + 前 Mk 37 主炮指挥仪
       {
@@ -332,7 +313,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         height: 11.2,
         capHeight: 1.25,
         capZOffset: 0.44,
-        rakeRad: 0.09,
+        rakeDeg: 5.2,
       },
       {
         kind: "box",
@@ -351,7 +332,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         height: 10.6,
         capHeight: 1.2,
         capZOffset: 0.42,
-        rakeRad: 0.09,
+        rakeDeg: 5.2,
       },
       // 5. 舯部双舷四座双联 127mm 副炮（与前后中线两座组成经典六角 6×2 副炮群，纯视觉造型）
       {
@@ -361,7 +342,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         mirrorY: true,
         radius: 4.1,
         barrelLen: 8.6,
-        yawRad: 0.34,
+        yawDeg: 19.5,
       },
       {
         kind: "secondaryTurret",
@@ -370,7 +351,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         mirrorY: true,
         radius: 4.1,
         barrelLen: 8.6,
-        yawRad: Math.PI - 0.34,
+        yawDeg: 160.5,
       },
       // 前舰桥两侧 40mm 博福斯防空炮座 + 舯部救生艇
       {
@@ -395,16 +376,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         zLift: 1.1,
         color: "lifeboat",
       },
-      // 6. 前 2 号 (B) 203mm 主炮塔背负座台
-      {
-        kind: "box",
-        xRatio: 0.185,
-        len: 21.5,
-        widRatio: 0.45,
-        height: 6.0,
-        color: "bridge",
-      },
-      // 7. 后舰桥指挥塔 + 后 Mk 37 指挥仪 + 后副桅（承载军舰旗）
+      // 6. 后舰桥指挥塔 + 后 Mk 37 指挥仪 + 后副桅（承载军舰旗；B/X 主炮背负座台由 pedestal: "auto" 自动生成）
       {
         id: "aftHouse",
         kind: "box",
@@ -450,18 +422,9 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         xRatio: 0,
         radius: 4.0,
         barrelLen: 8.4,
-        yawRad: Math.PI,
+        yawDeg: 180,
       },
-      // 9. 后 3 号 (X) 203mm 主炮塔低矮背负座台
-      {
-        kind: "box",
-        xRatio: -0.335,
-        len: 21.5,
-        widRatio: 0.44,
-        height: 3.0,
-        color: "bridge",
-      },
-      // 10. 舰首 V 形防浪板
+      // 8. 舰首 V 形防浪板
       {
         kind: "breakwater",
         xRatio: 0.415,
@@ -483,14 +446,14 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
         xRatio: -0.446,
         yRatio: 0.21,
         scale: 13.5,
-        yawRad: 0.34,
+        yawDeg: 19.5,
       },
       {
         kind: "floatplane",
         xRatio: -0.446,
         yRatio: -0.21,
         scale: 13.5,
-        yawRad: -0.34,
+        yawDeg: -19.5,
       },
       {
         kind: "box",

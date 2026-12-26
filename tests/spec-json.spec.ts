@@ -1,0 +1,145 @@
+import { expect, test } from "@playwright/test";
+import {
+  ARCHIPELAGO_MAP_SPEC,
+  DEFAULT_MAP_SPEC,
+  STRAIT_MAP_SPEC,
+  getMaps,
+  parseGameMap,
+  parseMapSpec,
+  serializeMapSpec,
+  validateMapSpec,
+} from "../src/map";
+import { analyzeShipTurretArcs, checkShipDeckInterference, resolveAutoTurretPedestals, resolveTurretElevation } from "../src/ship/deck-layout";
+import { SHIP_CLASS_IDS, SHIP_SPEC_SCHEMA_VERSION, getShipClassSpec, type ShipClassSpec, type ShipTurretSpec } from "../src/ship/ship-class";
+import { parseShipClassSpec, serializeShipClassSpec, validateShipClassSpec } from "../src/ship/ship-spec-json";
+
+function withTurretPatch(spec: ShipClassSpec, index: number, patch: Partial<ShipTurretSpec>): ShipClassSpec {
+  const next = structuredClone(spec);
+  const turrets = [...next.turrets];
+  turrets[index] = { ...turrets[index], ...patch };
+  return { ...next, turrets };
+}
+
+test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验", () => {
+  test("全部内置舰种（5 种）可 100% JSON.stringify / parse 无损往返且甲板零干涉", () => {
+    expect(SHIP_CLASS_IDS).toEqual(["torpedoBoat", "frigate", "destroyer", "lightCruiser", "heavyCruiser"]);
+
+    for (const id of SHIP_CLASS_IDS) {
+      const spec = getShipClassSpec(id);
+      expect(spec.schemaVersion).toBe(SHIP_SPEC_SCHEMA_VERSION);
+
+      const check = validateShipClassSpec(spec);
+      expect(check.errors).toEqual([]);
+      expect(check.ok).toBe(true);
+
+      const interference = checkShipDeckInterference(spec);
+      expect(interference.conflicts).toEqual([]);
+      expect(interference.ok).toBe(true);
+
+      const arcs = analyzeShipTurretArcs(spec);
+      expect(arcs).toHaveLength(spec.turrets.length);
+      for (const arc of arcs) {
+        expect(arc.effectiveHalfArcDeg).toBe(126);
+      }
+
+      const json = serializeShipClassSpec(spec);
+      const restored = parseShipClassSpec(json);
+      expect(restored).toEqual(spec);
+    }
+  });
+
+  test("背负炮塔自动生成装甲座台，且 mountOn 甲板室高度继承与射界遮挡自动裁剪生效", () => {
+    const cl = getShipClassSpec("lightCruiser");
+    const clPedestals = resolveAutoTurretPedestals(cl);
+    // 克利夫兰级 B 炮塔与 X 炮塔自动生成 2 座背负装甲座台，无需在 hull.modules 手写底座 Box
+    expect(clPedestals.map((p) => p.turretIndex)).toEqual([1, 2]);
+    expect(clPedestals[0].height).toBeCloseTo(4.6, 5);
+
+    // 弗莱彻级 3 号 (Q) 与 4 号 (X) 主炮挂载在 aftHouse 上，修改 aftHouse.height 自动同步抬升炮塔高度
+    const dd = structuredClone(getShipClassSpec("destroyer"));
+    const elevBefore = resolveTurretElevation(dd.hull, dd.len, dd.wid, dd.turrets[2]);
+    expect(elevBefore.totalLiftAboveDeck).toBeCloseTo(4.2, 5);
+
+    const aftHouse = dd.hull.modules.find((m) => m.id === "aftHouse");
+    if (aftHouse && aftHouse.kind === "box") {
+      aftHouse.height = 5.6;
+    }
+    const elevAfter = resolveTurretElevation(dd.hull, dd.len, dd.wid, dd.turrets[2]);
+    expect(elevAfter.totalLiftAboveDeck).toBeCloseTo(5.6, 5);
+
+    // 将 B 炮塔向后推近高大前舰桥前缘（尚不穿模但紧贴舰桥），后向有效射界自动从 126° 收缩以避免炮管穿舰桥
+    const ddNearBridge = withTurretPatch(dd, 1, { offsetRatio: 0.228 });
+    expect(checkShipDeckInterference(ddNearBridge).ok).toBe(true);
+    const arcsNearBridge = analyzeShipTurretArcs(ddNearBridge);
+    expect(arcsNearBridge[1].effectiveHalfArcDeg).toBeLessThan(126);
+    expect(arcsNearBridge[1].effectiveHalfArcDeg).toBeGreaterThan(95);
+  });
+
+  test("非法舰船 JSON（炮圈重叠、同向背负未抬高、与舰桥穿模、悬空 mountOn）会被拦截", () => {
+    const base = getShipClassSpec("destroyer");
+
+    // 1) 同向紧邻 B 炮塔取消 zLift 背负抬高 -> 触发 superfiring_clearance 拦截
+    const noSuperfire = withTurretPatch(base, 1, { zLift: 0 });
+    const noSuperfireCheck = validateShipClassSpec(noSuperfire);
+    expect(noSuperfireCheck.ok).toBe(false);
+    expect(noSuperfireCheck.errors.some((e) => e.includes("背负抬升"))).toBe(true);
+
+    // 2) 两座主炮位置几乎重合 -> 触发 turret_overlap 拦截
+    const overlappingTurrets = withTurretPatch(base, 1, { offsetRatio: 0.335 });
+    expect(validateShipClassSpec(overlappingTurrets).ok).toBe(false);
+
+    // 3) 主炮直接塞进前舰桥中心 -> 触发 module_overlap 拦截
+    const insideBridge = withTurretPatch(base, 1, { offsetRatio: 0.145, zLift: 0 });
+    expect(validateShipClassSpec(insideBridge).ok).toBe(false);
+
+    // 4) 炮塔 mountOn 指向不存在的甲板模块 id -> 拦截
+    const badTurretMount = withTurretPatch(base, 2, { mountOn: "nonExistentDeck" });
+    expect(() => parseShipClassSpec(JSON.stringify(badTurretMount))).toThrow(/舰船蓝图 JSON 校验失败/u);
+  });
+
+  test("全部内置海图（3 张）使用 attachTo + coastAngleDeg 无损往返且岛屿缩放/换种子后自动贴岸", () => {
+    const builtinSpecs = [DEFAULT_MAP_SPEC, STRAIT_MAP_SPEC, ARCHIPELAGO_MAP_SPEC];
+    const maps = getMaps();
+    expect(maps).toHaveLength(3);
+
+    for (let i = 0; i < maps.length; i++) {
+      const map = maps[i];
+      const expectedSpec = builtinSpecs[i];
+
+      const check = validateMapSpec(expectedSpec);
+      expect(check.errors).toEqual([]);
+      expect(check.ok).toBe(true);
+
+      const json = serializeMapSpec(map);
+      const parsedSpec = parseMapSpec(json);
+      expect(parsedSpec).toEqual(expectedSpec);
+
+      const rebuiltMap = parseGameMap(json);
+      expect(rebuiltMap.validate().ok).toBe(true);
+      expect(rebuiltMap.toSpec()).toEqual(expectedSpec);
+    }
+
+    // 修改宿主基地岛的 scale、u/v 与轮廓 seed（1/2/3 点岛切换），不改任何船厂坐标依然 100% 自动贴岸通过校验
+    for (const seed of [0, 1, 4, 6, 9]) {
+      const mutated = structuredClone(DEFAULT_MAP_SPEC);
+      mutated.terrain = mutated.terrain.map((item) => (item.id === "red_base" ? { ...item, u: 0.23, v: 0.38, scale: 1.65, seed } : item));
+      const check = validateMapSpec(mutated);
+      expect(check.errors).toEqual([]);
+      expect(check.ok).toBe(true);
+
+      const mapInstance = parseGameMap(JSON.stringify(mutated));
+      expect(mapInstance.findTeamZone("red")?.shipyard).toBeDefined();
+    }
+  });
+
+  test("非法海图 JSON（attachTo 指向不存在岛屿或未知地形风格）会被校验拦截", () => {
+    const badAttach = structuredClone(DEFAULT_MAP_SPEC);
+    badAttach.terrain = badAttach.terrain.map((item) =>
+      item.kind === "shipyard" && item.team === "red" ? { ...item, attachTo: "ghost_island" } : item,
+    );
+    expect(validateMapSpec(badAttach).ok).toBe(false);
+
+    const badStyle = { ...structuredClone(DEFAULT_MAP_SPEC), styleId: "desert-mars" };
+    expect(validateMapSpec(badStyle).ok).toBe(false);
+  });
+});

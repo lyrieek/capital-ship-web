@@ -70,7 +70,7 @@ export function createPortBuildVisual(port: Port, scene: Scene): PortBuildVisual
       renderingGroupId: RG_SHIP,
     });
     turret.pivot.parent = hull;
-    turret.pivot.position.copyFrom(getTurretPivotOffset(previewShip, mount.offsetRatio, 1));
+    turret.pivot.position.copyFrom(getTurretPivotOffset(previewShip, mount, 1));
     turret.setAimAngle(turretRestAngle(mount));
     return turret;
   });

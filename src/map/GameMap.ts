@@ -1,16 +1,65 @@
 // 地图定义：一套限制区 + 一份地形摆位，就是一张可玩的战场。
 // 这里只做数据与校验，不创建 Babylon 对象；渲染与舰队初始化由 game 层读取本类。
 //
-// 地图在构造时立即校验：配置不对就在加载阶段抛 MapConfigError，
-// 而不是等进游戏后出现船越界、出生在岛上之类的问题。
-import { MIN_ZONE_COUNT, type MapTeam, type MapValidateResult, type MapZone } from "./types";
-import { validateMapZone } from "./RestrictArea";
-import { MapConfigError } from "./errors";
+// 当限制区未显式手写 shipyard 世界坐标、而地形摆位中存在同阵营船厂（含 attachTo 自动贴岸船厂）时，
+// GameMap 会在构造期自动从解算后的地形地物中绑定该阵营船厂坐标，彻底消除手工重复填写小数坐标的耦合。
+import { WORLD_H, WORLD_W } from "../game/world";
+import { createTerrainItems, type TerrainPlacement } from "../terrain/layout";
 import { validateTerrainLayout } from "../terrain/shipyard-check";
 import type { TerrainStyle } from "../terrain/style";
+import { getTerrainStyle, isTerrainStyleId } from "../terrain/style-registry";
 import { TROPICAL_STYLE } from "../terrain/style-tropical";
-import { WORLD_H, WORLD_W } from "../game/world";
-import type { TerrainPlacement } from "../terrain/layout";
+import { MapConfigError } from "./errors";
+import { validateMapZone } from "./RestrictArea";
+import { MAP_SPEC_SCHEMA_VERSION, MIN_ZONE_COUNT, type MapSpec, type MapTeam, type MapValidateResult, type MapZone } from "./types";
+
+function cloneZone(zone: MapZone): MapZone {
+  return {
+    ...zone,
+    bounds: { ...zone.bounds },
+    spawn: { ...zone.spawn },
+    ...(zone.shipyard ? { shipyard: { ...zone.shipyard } } : {}),
+  };
+}
+
+/** 从地形摆位解算各阵营船厂的世界坐标，自动回填未显式指定 shipyard 的限制区 */
+export function hydrateZonesWithTerrainShipyards(
+  zones: readonly MapZone[],
+  terrain: readonly TerrainPlacement[],
+  defaultSeed: number,
+  worldWidth = WORLD_W,
+  worldHeight = WORLD_H,
+): MapZone[] {
+  let shipyardByTeam: Map<MapTeam, { x: number; y: number }> | null = null;
+  const ensureShipyards = (): Map<MapTeam, { x: number; y: number }> => {
+    if (shipyardByTeam) return shipyardByTeam;
+    shipyardByTeam = new Map();
+    try {
+      const items = createTerrainItems(worldWidth, worldHeight, terrain, defaultSeed);
+      for (const item of items) {
+        if (item.kind !== "shipyard") continue;
+        const team: MapTeam = item.team ?? (item.x < worldWidth * 0.5 ? "red" : "blue");
+        if (!shipyardByTeam.has(team)) {
+          shipyardByTeam.set(team, { x: item.x, y: item.y });
+        }
+      }
+    } catch {
+      // 地形摆位本身非法时交由后续 validateTerrainLayout 统一报告详细错误
+    }
+    return shipyardByTeam;
+  };
+
+  return zones.map((zone) => {
+    const copy = cloneZone(zone);
+    if (!copy.shipyard) {
+      const autoShipyard = ensureShipyards().get(copy.team);
+      if (autoShipyard) {
+        copy.shipyard = { ...autoShipyard };
+      }
+    }
+    return copy;
+  });
+}
 
 /** 一张地图 */
 export class GameMap {
@@ -20,9 +69,11 @@ export class GameMap {
   readonly nameKey: string;
   /** 地图简介的 i18n key */
   readonly descriptionKey: string;
-  /** 限制区（红蓝双方） */
+  /** 限制区（红蓝双方；已自动回填同阵营地形船厂坐标） */
   readonly zones: readonly MapZone[];
-  /** 地形摆位：归一化坐标，与世界尺寸解耦 */
+  /** 原始限制区声明（保留供 toSpec 无损导出） */
+  private readonly rawZones: readonly MapZone[];
+  /** 地形摆位：归一化坐标或岸线极坐标锚定，与世界尺寸解耦 */
   readonly terrain: readonly TerrainPlacement[];
   /** 地形渲染风格（由地图决定，不下放给单个摆位） */
   readonly terrainStyle: TerrainStyle;
@@ -41,11 +92,32 @@ export class GameMap {
     this.id = id;
     this.nameKey = nameKey;
     this.descriptionKey = descriptionKey;
-    this.zones = zones;
-    this.terrain = terrain;
+    this.rawZones = zones.map((zone) => cloneZone(zone));
+    this.terrain = terrain.map((item) => ({ ...item }));
     this.terrainStyle = terrainStyle;
     this.defaultSeed = defaultSeed;
+    this.zones = hydrateZonesWithTerrainShipyards(this.rawZones, this.terrain, this.defaultSeed);
     this.assertValid();
+  }
+
+  /** 由纯数据 MapSpec 构造并校验 GameMap 实例 */
+  static fromSpec(spec: MapSpec): GameMap {
+    return new GameMap(spec.id, spec.nameKey, spec.descriptionKey, spec.zones, spec.terrain, getTerrainStyle(spec.styleId), spec.defaultSeed);
+  }
+
+  /** 导出为 100% JSON 可序列化的纯数据 MapSpec */
+  toSpec(): MapSpec {
+    const styleId = isTerrainStyleId(this.terrainStyle.id) ? this.terrainStyle.id : "tropical";
+    return {
+      schemaVersion: MAP_SPEC_SCHEMA_VERSION,
+      id: this.id,
+      nameKey: this.nameKey,
+      descriptionKey: this.descriptionKey,
+      styleId,
+      defaultSeed: this.defaultSeed,
+      zones: this.rawZones.map((zone) => cloneZone(zone)),
+      terrain: this.terrain.map((item) => ({ ...item })),
+    };
   }
 
   /** 按 id 查找限制区 */
@@ -91,9 +163,13 @@ export class GameMap {
     }
 
     // 船厂必须同时靠陆 + 靠海：在加载地图时检查陆域、船坞与岸线接缝
-    const terrainCheck = validateTerrainLayout(this.terrain, WORLD_W, WORLD_H, {}, this.defaultSeed);
-    for (const error of terrainCheck.errors) {
-      errors.push(`[Map] "${this.id}" ${error}`);
+    try {
+      const terrainCheck = validateTerrainLayout(this.terrain, WORLD_W, WORLD_H, {}, this.defaultSeed);
+      for (const error of terrainCheck.errors) {
+        errors.push(`[Map] "${this.id}" ${error}`);
+      }
+    } catch (err) {
+      errors.push(`[Map] "${this.id}" ${err instanceof Error ? err.message : String(err)}`);
     }
 
     return { ok: errors.length === 0, errors };

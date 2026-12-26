@@ -1,5 +1,10 @@
 // 地图数据层：只描述「一张地图由什么组成」，不依赖 Babylon / 渲染层。
 // 坐标统一为世界坐标：原点左上、Y 向下，1 世界单位 ≈ 1 屏幕像素。
+import type { TerrainPlacement } from "../terrain/layout";
+import type { TerrainStyleId } from "../terrain/style-registry";
+
+/** 地图纯数据协议版本号 */
+export const MAP_SPEC_SCHEMA_VERSION = 1 as const;
 
 /** 阵营：与舰船、限制区共用 */
 export type MapTeam = "red" | "blue";
@@ -46,6 +51,30 @@ export interface MapZone {
 export interface MapValidateResult {
   ok: boolean;
   errors: string[];
+}
+
+/** 一张海图的完整纯数据定义（100% JSON 可序列化，不含类实例或运行时常量引用） */
+export interface MapSpec {
+  /** 数据协议版本号（当前固定为 1） */
+  schemaVersion: number;
+  /** 地图唯一 id */
+  id: string;
+  /** 地图名称 i18n key */
+  nameKey: string;
+  /** 地图简介 i18n key */
+  descriptionKey: string;
+  /** 自定义地图直显名称（无 i18n key 时使用） */
+  name?: string;
+  /** 自定义地图直显简介（无 i18n key 时使用） */
+  description?: string;
+  /** 地形渲染风格标识 */
+  styleId: TerrainStyleId;
+  /** 地图级默认随机种子 */
+  defaultSeed: number;
+  /** 红蓝双方限制区 */
+  zones: readonly MapZone[];
+  /** 归一化地形摆位列表 */
+  terrain: readonly TerrainPlacement[];
 }
 
 /** 地图最少限制区数量（红蓝双方各一个） */
