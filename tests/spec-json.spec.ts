@@ -10,8 +10,23 @@ import {
   validateMapSpec,
 } from "../src/map";
 import { analyzeShipTurretArcs, checkShipDeckInterference, resolveAutoTurretPedestals, resolveTurretElevation } from "../src/ship/deck-layout";
-import { SHIP_CLASS_IDS, SHIP_SPEC_SCHEMA_VERSION, getShipClassSpec, type ShipClassSpec, type ShipTurretSpec } from "../src/ship/ship-class";
+import {
+  SHIP_CLASS_IDS,
+  SHIP_SPEC_SCHEMA_VERSION,
+  getShipClassSpec,
+  hasShipClass,
+  type ShipClassSpec,
+  type ShipTurretSpec,
+} from "../src/ship/ship-class";
 import { parseShipClassSpec, serializeShipClassSpec, validateShipClassSpec } from "../src/ship/ship-spec-json";
+import {
+  createCustomBlueprintFromBase,
+  deleteCustomBlueprint,
+  estimateShipMetrics,
+  exportShipBlueprintJson,
+  importShipBlueprintJson,
+  saveCustomBlueprint,
+} from "../src/shipyard/blueprint-store";
 
 function withTurretPatch(spec: ShipClassSpec, index: number, patch: Partial<ShipTurretSpec>): ShipClassSpec {
   const next = structuredClone(spec);
@@ -141,5 +156,28 @@ test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验
 
     const badStyle = { ...structuredClone(DEFAULT_MAP_SPEC), styleId: "desert-mars" };
     expect(validateMapSpec(badStyle).ok).toBe(false);
+  });
+
+  test("海军造船局蓝图指标估算、自定义蓝图注册与导入冲突自动转副本生效", () => {
+    const ptMetrics = estimateShipMetrics(getShipClassSpec("torpedoBoat"));
+    const caMetrics = estimateShipMetrics(getShipClassSpec("heavyCruiser"));
+    expect(caMetrics.tonnage).toBeGreaterThan(ptMetrics.tonnage * 5);
+    expect(caMetrics.steelCost).toBeGreaterThan(ptMetrics.steelCost * 3);
+    expect(caMetrics.totalBarrels).toBe(9);
+    expect(caMetrics.gunDps).toBeGreaterThan(0);
+
+    // 基于驱逐舰创建自定义蓝图 -> 保存入全局注册表 -> 导入内置 id JSON 自动派生副本 -> 清理注销
+    const custom = createCustomBlueprintFromBase(getShipClassSpec("destroyer"), "弗莱彻·海试型");
+    const saved = saveCustomBlueprint(custom);
+    expect(saved.ok).toBe(true);
+    expect(hasShipClass(custom.id)).toBe(true);
+
+    const exportedBuiltin = exportShipBlueprintJson(getShipClassSpec("lightCruiser"));
+    const importedAsCopy = importShipBlueprintJson(exportedBuiltin);
+    expect(importedAsCopy.id).not.toBe("lightCruiser");
+    expect(importedAsCopy.id.startsWith("custom_")).toBe(true);
+
+    expect(deleteCustomBlueprint(custom.id)).toBe(true);
+    expect(hasShipClass(custom.id)).toBe(false);
   });
 });

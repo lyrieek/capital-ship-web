@@ -298,7 +298,7 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
       {
         kind: "mast",
         mountOn: "bridge",
-        xRatio: -0.015,
+        xRatio: -0.01,
         height: 17.5,
         baseDia: 2.6,
         yardWidRatio: 0.48,

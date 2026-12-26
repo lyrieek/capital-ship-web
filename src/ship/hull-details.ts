@@ -1,6 +1,7 @@
 // 舰船程序化甲板与船体细节构建（纯顶点色 Low-Poly 几何，与舰体合并为单次绘制）。
 // 包含：甲板拼缝/走道板、锚机与锚链、系缆桩、侧舷防擦条、舰桥舷窗带、甲板舱盖、流线驾驶室、副炮造型与舰载水上机。
 import { Color3, Mesh, MeshBuilder, StandardMaterial, VertexBuffer, VertexData, type Scene } from "@babylonjs/core";
+import { buildRecessedBridgeTower, type BeveledBoxOptions } from "./bevel-box";
 import { resolveAutoTurretPedestals, resolveHullModuleAnchors, resolveTurretElevation } from "./deck-layout";
 import type { ShipHullSpec } from "./hull-spec";
 import type { ShipTurretSpec } from "./ship-class";
@@ -29,6 +30,7 @@ export interface HullDetailBuilders {
     zCenter: number,
     color: Color3,
   ) => Mesh;
+  makeBeveledBox?: (name: string, scene: Scene, options: BeveledBoxOptions) => Mesh;
 }
 
 const DECK_PANEL_DARK = Color3.FromHexString("#232d38");
@@ -37,7 +39,7 @@ const CHAIN_COLOR = Color3.FromHexString("#222830");
 const HARDWARE_COLOR = Color3.FromHexString("#74808c");
 const HATCH_COLOR = Color3.FromHexString("#596572");
 const RUB_RAIL_COLOR = Color3.FromHexString("#6b7783");
-const WINDOW_SLIT_COLOR = Color3.FromHexString("#141b22");
+export const WINDOW_SLIT_COLOR = Color3.FromHexString("#141b22");
 const SEC_TURRET_BASE = Color3.FromHexString("#47515c");
 const SEC_TURRET_BODY = Color3.FromHexString("#8c96a0");
 const SEC_TURRET_ROOF = Color3.FromHexString("#adb6bf");
@@ -344,26 +346,6 @@ export function buildDeckAndHullDetails(name: string, scene: Scene, m: HullDetai
   return parts;
 }
 
-/** 创建舰桥观测舷窗暗带（包裹顶层指挥塔前缘与两侧） */
-export function buildBridgeWindowSlit(
-  name: string,
-  scene: Scene,
-  x: number,
-  y: number,
-  zCenter: number,
-  len: number,
-  wid: number,
-  height: number,
-  b: HullDetailBuilders,
-): Mesh[] {
-  const slitH = Math.max(0.32, height * 0.24);
-  const slitZ = zCenter - height * 0.12;
-  return [
-    b.makeFlatBox(`${name}_winFront`, scene, len + 0.16, wid * 0.92, slitH, x + 0.08, y, slitZ, WINDOW_SLIT_COLOR),
-    b.makeFlatBox(`${name}_winSide`, scene, len * 0.78, wid + 0.16, slitH, x - len * 0.04, y, slitZ, WINDOW_SLIT_COLOR),
-  ];
-}
-
 /** 创建烟囱后侧细排汽管 */
 export function buildFunnelSteamPipe(
   name: string,
@@ -432,11 +414,45 @@ export function buildStreamlinedBridgeParts(name: string, scene: Scene, o: Strea
   shearMeshAft(nose, zBase, 0.34);
 
   return [
-    b.makeFlatBox(`${name}_seam`, scene, len + 0.8 * shipSize, wid + 0.8 * shipSize, 0.3 * shipSize, x, y, zBase - 0.15 * shipSize, seamColor),
-    b.makeFlatBox(`${name}_base`, scene, len * 0.82, wid, lowerH, x - len * 0.08, y, zLowerMid, bridgeColor),
+    b.makeBeveledBox
+      ? b.makeBeveledBox(`${name}_seam`, scene, {
+          width: len + 0.8 * shipSize,
+          depthY: wid + 0.8 * shipSize,
+          heightZ: 0.3 * shipSize,
+          x,
+          y,
+          zCenter: zBase - 0.15 * shipSize,
+          color: seamColor,
+          cornerRadius: Math.min(len, wid) * 0.1,
+        })
+      : b.makeFlatBox(`${name}_seam`, scene, len + 0.8 * shipSize, wid + 0.8 * shipSize, 0.3 * shipSize, x, y, zBase - 0.15 * shipSize, seamColor),
+    b.makeBeveledBox
+      ? b.makeBeveledBox(`${name}_base`, scene, {
+          width: len * 0.82,
+          depthY: wid,
+          heightZ: lowerH,
+          x: x - len * 0.08,
+          y,
+          zCenter: zLowerMid,
+          color: bridgeColor,
+          cornerRadius: Math.min(len * 0.82, wid) * 0.1,
+          topBevel: Math.min(0.26 * shipSize, lowerH * 0.14),
+        })
+      : b.makeFlatBox(`${name}_base`, scene, len * 0.82, wid, lowerH, x - len * 0.08, y, zLowerMid, bridgeColor),
     nose,
-    b.makeFlatBox(`${name}_cabin`, scene, upperLen, upperWid, upperH, upperX, y, zUpperMid, roofColor),
-    ...buildBridgeWindowSlit(`${name}_win`, scene, upperX, y, zUpperMid, upperLen, upperWid, upperH, b),
+    ...buildRecessedBridgeTower(`${name}_cabin`, scene, {
+      x: upperX,
+      y,
+      zCenter: zUpperMid,
+      len: upperLen,
+      wid: upperWid,
+      height: upperH,
+      shipSize,
+      wallColor: roofColor,
+      windowColor: WINDOW_SLIT_COLOR,
+      cornerRadius: Math.min(0.9 * shipSize, Math.min(upperLen, upperWid) * 0.1),
+      topBevel: Math.min(0.28 * shipSize, upperH * 0.14),
+    }),
     b.makeFlatBox(`${name}_visor`, scene, upperLen * 0.32, upperWid * 1.04, 0.28 * shipSize, upperX + upperLen * 0.42, y, zBase - height, roofColor),
   ];
 }
@@ -680,6 +696,20 @@ export function buildTurretMountParts(o: TurretMountPartsOptions, b: HullDetailB
     const boxWid = ped.wid * shipSize;
     const boxH = ped.height * shipSize;
     const zDeck = ped.zDeck * shipSize;
+    if (b.makeBeveledBox) {
+      const r = Math.min(1.1 * shipSize, Math.min(boxLen, boxWid) * 0.1);
+      return b.makeBeveledBox(`${name}_autoPedestal_${ped.turretIndex}`, scene, {
+        width: boxLen,
+        depthY: boxWid,
+        heightZ: boxH,
+        x: ped.x * shipSize,
+        y: 0,
+        zCenter: zDeck - boxH * 0.5,
+        color: pedestalColor,
+        cornerRadius: r,
+        topBevel: Math.min(0.32 * shipSize, boxH * 0.16, r * 0.4),
+      });
+    }
     return b.makeFlatBox(
       `${name}_autoPedestal_${ped.turretIndex}`,
       scene,

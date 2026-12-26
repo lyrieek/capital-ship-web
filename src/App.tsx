@@ -10,6 +10,7 @@ const TestHud = lazy(() => import("./playground/TestHud"));
 const TestExpanse = lazy(() => import("./playground/TestExpanse"));
 const TestWeapons = lazy(() => import("./playground/TestWeapons"));
 const TestShip = lazy(() => import("./playground/TestShip"));
+const ShipyardPage = lazy(() => import("./shipyard/ShipyardPage"));
 const ShipListPage = lazy(() => import("./components/ShipList"));
 
 function App() {
@@ -46,6 +47,7 @@ function App() {
     { to: "/expanse", label: t("expanse.title") },
     { to: "/weapons", label: t("weapons.title") },
     { to: "/ship", label: t("ship.title") },
+    { to: "/shipyard", label: t("shipyard.navTitle") },
     { to: "/ships", label: t("ships.title") },
   ];
 
@@ -82,6 +84,7 @@ function App() {
             <Route path="/expanse" element={<TestExpanse />} />
             <Route path="/weapons" element={<TestWeapons />} />
             <Route path="/ship" element={<TestShip />} />
+            <Route path="/shipyard" element={<ShipyardPage />} />
             <Route path="/ships" element={<ShipListPage />} />
           </Routes>
         </Suspense>

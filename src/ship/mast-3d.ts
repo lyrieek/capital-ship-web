@@ -52,6 +52,20 @@ function paintStrutGradient(mesh: Mesh, color: Color3): void {
   mesh.useVertexColors = true;
 }
 
+/** 计算斜撑中心线与水平面 z = zTarget 的精确交点 */
+function intersectZPlane(p0: Vector3, p1: Vector3, zTarget: number): Vector3 {
+  const dz = p1.z - p0.z;
+  if (Math.abs(dz) < 1e-5) return p0.clone();
+  const t = (zTarget - p0.z) / dz;
+  return Vector3.Lerp(p0, p1, t);
+}
+
+/** 创建桅杆或斜撑落地的装甲法兰底座垫块，使支撑脚稳固贴合顶面 */
+function makeFootPad(name: string, scene: Scene, x: number, y: number, zBase: number, dia: number, shipSize: number, b: HullDetailBuilders): Mesh {
+  const padH = 0.42 * shipSize;
+  return b.makeFlatCylinder(name, scene, dia * 1.16, dia * 1.32, padH, 8, x, y, zBase - padH * 0.5, RADAR_BODY_COLOR);
+}
+
 /** 创建连接任意两个 3D 端点的圆柱斜撑/桁架杆（平直着色 + 垂直明暗） */
 function makeStrut(name: string, scene: Scene, p0: Vector3, p1: Vector3, diaTop: number, diaBot: number, color: Color3, tessellation = 6): Mesh {
   const delta = p1.subtract(p0);
@@ -334,11 +348,17 @@ function buildHeavyCruiserForeMast(prefix: string, scene: Scene, o: MastBuildOpt
   const zYard1 = zBase - height * 0.61;
   const zYard2 = zBase - height * 0.79;
   const zYard3 = zBase - height * 0.91;
-  const legSpreadX = 3.5 * s;
-  const legSpreadY = 4.4 * s;
+  // 收拢脚距，确保四点支腿连同法兰底座完全稳落于重巡舰桥顶面倒角内侧
+  const legSpreadX = 2.5 * s;
+  const legSpreadY = 4.0 * s;
   const legDia = baseDia * 0.46;
+  const fwdFoot = new Vector3(baseX + 2.3 * s, baseY, zBase + 0.6 * s);
+  const fwdTop = new Vector3(baseX + 0.9 * s, baseY, zTier1 + 0.1 * s);
+  const fwdPadPos = intersectZPlane(fwdFoot, fwdTop, zBase);
 
   const parts: Mesh[] = [
+    // 主桅根部法兰领圈
+    makeFootPad(`${prefix}_trunkPad`, scene, baseX, baseY, zBase, baseDia, s, b),
     // 粗壮下主桅柱 + 中上段桅柱 + 细长顶桅针
     b.makeFlatCylinder(`${prefix}_trunk`, scene, baseDia * 0.66, baseDia, height * 0.66, 8, baseX, baseY, zBase - height * 0.33, MAST_POLE_COLOR),
     b.makeFlatCylinder(
@@ -358,7 +378,8 @@ function buildHeavyCruiserForeMast(prefix: string, scene: Scene, o: MastBuildOpt
     // 2. 二层主战斗桅楼（宽阔装甲雷达火控平台 + 前方指挥小室 + 两侧观测炮位圆鼓）
     ...makeArmoredPlatform(`${prefix}_t2`, scene, baseX + 0.6 * s, baseY, zTier2, 6.2 * s, 7.6 * s, 0.68 * s, 0.92 * s, b),
     b.makeFlatBox(`${prefix}_t2House`, scene, 2.8 * s, 3.8 * s, 1.95 * s, baseX + 1.5 * s, baseY, zTier2 - 1.65 * s, PLATFORM_RIM_COLOR),
-    b.makeFlatBox(`${prefix}_t2Win`, scene, 2.95 * s, 3.2 * s, 0.42 * s, baseX + 1.58 * s, baseY, zTier2 - 1.9 * s, WINDOW_SLIT_COLOR),
+    // 观测暗窗后缘缩入指挥室内部、前缘凸出 0.16s，避免背面共面闪烁
+    b.makeFlatBox(`${prefix}_t2Win`, scene, 2.0 * s, 3.2 * s, 0.42 * s, baseX + 2.06 * s, baseY, zTier2 - 1.9 * s, WINDOW_SLIT_COLOR),
     // 3. 三层 SG 对海雷达小巢与抛物面天线
     ...makeArmoredPlatform(`${prefix}_t3`, scene, baseX + 0.7 * s, baseY, zTier3, 3.1 * s, 3.4 * s, 0.48 * s, 0.55 * s, b),
     b.makeFlatCylinder(`${prefix}_sgPed`, scene, 0.9 * s, 1.15 * s, 1.2 * s, 6, baseX + 1.2 * s, baseY, zTier3 - 1.08 * s, RADAR_BODY_COLOR),
@@ -371,24 +392,21 @@ function buildHeavyCruiserForeMast(prefix: string, scene: Scene, o: MastBuildOpt
     ...makeBedspringRadar(`${prefix}_skRadar`, scene, baseX + 1.6 * s, baseY, zBase - height * 0.67, yardWidth * 0.36, 2.75 * s, 0.36 * s, 4, b),
     // 6. 顶桅 VHF/IFF 十字天线
     b.makeFlatBox(`${prefix}_topIff`, scene, 1.2 * s, yardWidth * 0.22, 0.55 * s, baseX, baseY, zBase - height * 0.97, RADAR_FRAME_COLOR),
-    // 7. 前向辅助斜撑腿（四点受力桁架，进一步拉开与轻巡的体量差异）
-    makeStrut(
-      `${prefix}_fwdLeg`,
-      scene,
-      new Vector3(baseX + 2.8 * s, baseY, zBase + 0.5 * s),
-      new Vector3(baseX + 0.9 * s, baseY, zTier1 + 0.1 * s),
-      legDia * 0.72,
-      legDia * 0.88,
-      MAST_STRUT_COLOR,
-    ),
+    // 7. 前向辅助斜撑腿及落地垫块（四点受力桁架）
+    makeFootPad(`${prefix}_fwdPad`, scene, fwdPadPos.x, fwdPadPos.y, zBase, legDia * 0.88, s, b),
+    makeStrut(`${prefix}_fwdLeg`, scene, fwdFoot, fwdTop, legDia * 0.72, legDia * 0.88, MAST_STRUT_COLOR),
   ];
 
-  // 重型双后三脚支腿 + 一层探照灯 + 二层侧翼观测鼓 + 双层横桁斜撑
+  const rearTiePoints: Vector3[] = [];
+  // 重型双后三脚支腿 + 落地垫块 + 一层探照灯 + 二层侧翼观测鼓 + 双层横桁斜撑
   for (const side of [-1, 1] as const) {
-    const pFoot = new Vector3(baseX - legSpreadX, baseY + side * legSpreadY, zBase + 0.5 * s);
-    const pMid = new Vector3(baseX - legSpreadX * 0.52, baseY + side * legSpreadY * 0.62, zTier1 + 0.1 * s);
+    const pFoot = new Vector3(baseX - legSpreadX, baseY + side * legSpreadY, zBase + 0.6 * s);
     const pTop = new Vector3(baseX - 0.5 * s, baseY + side * 1.45 * s, zTier2 + 0.1 * s);
+    const pPad = intersectZPlane(pFoot, pTop, zBase);
+    const pMid = intersectZPlane(pFoot, pTop, zTier1 + 0.1 * s);
+    rearTiePoints.push(intersectZPlane(pFoot, pTop, zBase - height * 0.14));
     parts.push(
+      makeFootPad(`${prefix}_legPad_${side}`, scene, pPad.x, pPad.y, zBase, legDia, s, b),
       makeStrut(`${prefix}_leg_${side}`, scene, pFoot, pTop, legDia * 0.82, legDia, MAST_STRUT_COLOR),
       // 一层平台两侧探照灯
       ...makeSearchlight(`${prefix}_sl_${side}`, scene, baseX - 1.1 * s, baseY + side * 3.1 * s, zTier1 - 0.62 * s, 0.92 * s, -1, b),
@@ -425,7 +443,7 @@ function buildHeavyCruiserForeMast(prefix: string, scene: Scene, o: MastBuildOpt
         0.34 * s,
         MAST_STRUT_COLOR,
       ),
-      // 腿间交叉斜撑（X 型桁架感）
+      // 腿间交叉斜撑（X 型桁架感，精确连接支腿中心线）
       makeStrut(
         `${prefix}_xBrace_${side}`,
         scene,
@@ -438,19 +456,8 @@ function buildHeavyCruiserForeMast(prefix: string, scene: Scene, o: MastBuildOpt
     );
   }
 
-  // 三脚腿下段横梁
-  const zLowTie = zBase - height * 0.14;
-  parts.push(
-    makeStrut(
-      `${prefix}_lowTie`,
-      scene,
-      new Vector3(baseX - legSpreadX * 0.76, baseY - legSpreadY * 0.82, zLowTie),
-      new Vector3(baseX - legSpreadX * 0.76, baseY + legSpreadY * 0.82, zLowTie),
-      0.4 * s,
-      0.4 * s,
-      MAST_STRUT_COLOR,
-    ),
-  );
+  // 三脚腿下段横梁（精确对齐两腿轴心）
+  parts.push(makeStrut(`${prefix}_lowTie`, scene, rearTiePoints[0], rearTiePoints[1], 0.4 * s, 0.4 * s, MAST_STRUT_COLOR));
 
   return parts;
 }
@@ -466,6 +473,7 @@ function buildHeavyCruiserAftMast(prefix: string, scene: Scene, o: MastBuildOpti
   const legDia = baseDia * 0.44;
 
   const parts: Mesh[] = [
+    makeFootPad(`${prefix}_trunkPad`, scene, baseX, baseY, zBase, baseDia, s, b),
     b.makeFlatCylinder(`${prefix}_trunk`, scene, baseDia * 0.64, baseDia, height * 0.68, 8, baseX, baseY, zBase - height * 0.34, MAST_POLE_COLOR),
     b.makeFlatCylinder(
       `${prefix}_topmast`,
@@ -499,17 +507,15 @@ function buildHeavyCruiserAftMast(prefix: string, scene: Scene, o: MastBuildOpti
     ...makeBedspringRadar(`${prefix}_aftRadar`, scene, baseX - 0.8 * s, baseY, zBase - height * 0.93, yardWidth * 0.3, 2.0 * s, 0.32 * s, 3, b),
   ];
 
+  const aftTiePoints: Vector3[] = [];
   for (const side of [-1, 1] as const) {
+    const pFoot = new Vector3(baseX - legSpreadX, baseY + side * legSpreadY, zBase + 0.6 * s);
+    const pTop = new Vector3(baseX - 0.4 * s, baseY + side * 1.3 * s, zPlat + 0.1 * s);
+    const pPad = intersectZPlane(pFoot, pTop, zBase);
+    aftTiePoints.push(intersectZPlane(pFoot, pTop, zBase - height * 0.23));
     parts.push(
-      makeStrut(
-        `${prefix}_leg_${side}`,
-        scene,
-        new Vector3(baseX - legSpreadX, baseY + side * legSpreadY, zBase + 0.5 * s),
-        new Vector3(baseX - 0.4 * s, baseY + side * 1.3 * s, zPlat + 0.1 * s),
-        legDia * 0.82,
-        legDia,
-        MAST_STRUT_COLOR,
-      ),
+      makeFootPad(`${prefix}_legPad_${side}`, scene, pPad.x, pPad.y, zBase, legDia, s, b),
+      makeStrut(`${prefix}_leg_${side}`, scene, pFoot, pTop, legDia * 0.82, legDia, MAST_STRUT_COLOR),
       // 左右双探照灯
       ...makeSearchlight(`${prefix}_sl_${side}`, scene, baseX - 1.3 * s, baseY + side * 2.1 * s, zPlat - 0.6 * s, 0.95 * s, -1, b),
       // 主横桁斜撑
@@ -526,18 +532,7 @@ function buildHeavyCruiserAftMast(prefix: string, scene: Scene, o: MastBuildOpti
   }
 
   // 三脚腿横向连杆
-  const midZ = zBase - height * 0.23;
-  parts.push(
-    makeStrut(
-      `${prefix}_tie`,
-      scene,
-      new Vector3(baseX - legSpreadX * 0.56, baseY - legSpreadY * 0.68, midZ),
-      new Vector3(baseX - legSpreadX * 0.56, baseY + legSpreadY * 0.68, midZ),
-      0.38 * s,
-      0.38 * s,
-      MAST_STRUT_COLOR,
-    ),
-  );
+  parts.push(makeStrut(`${prefix}_tie`, scene, aftTiePoints[0], aftTiePoints[1], 0.38 * s, 0.38 * s, MAST_STRUT_COLOR));
 
   return parts;
 }

@@ -21,9 +21,9 @@ import {
   type TorpedoPodModuleSpec,
 } from "./hull-spec";
 import type { Ship } from "./ship";
+import { buildStandardBridgeParts, createBeveledBoxMesh } from "./bevel-box";
 import {
   buildBreakwaterParts,
-  buildBridgeWindowSlit,
   buildDeckAndHullDetails,
   buildFloatplaneParts,
   buildForecastlePolygon,
@@ -35,6 +35,7 @@ import {
   buildTorpedoPodParts,
   buildTurretMountParts,
   shearMeshAft,
+  WINDOW_SLIT_COLOR,
 } from "./hull-details";
 import { buildDetailedMastParts } from "./mast-3d";
 import { resolveTurretElevation } from "./deck-layout";
@@ -169,7 +170,7 @@ function createPrismMesh(
   cxBot /= n;
   cyBot /= n;
 
-  // 1. 顶面（朝 -Z，从 -Z 看顺时针为正面）
+  // 1. 顶面（朝 -Z；Babylon 左手系默认绕序，顶面法线必须为 -Z）
   const topStart = positions.length / 3;
   pushVert(cxTop, cyTop, zTop, topColor, 1.03);
   for (let i = 0; i < n; i++) {
@@ -177,7 +178,7 @@ function createPrismMesh(
   }
   for (let i = 0; i < n; i++) {
     const next = (i + 1) % n;
-    indices.push(topStart, topStart + 1 + next, topStart + 1 + i);
+    indices.push(topStart, topStart + 1 + i, topStart + 1 + next);
   }
 
   // 2. 底面（朝 +Z）
@@ -188,10 +189,10 @@ function createPrismMesh(
   }
   for (let i = 0; i < n; i++) {
     const next = (i + 1) % n;
-    indices.push(botStart, botStart + 1 + i, botStart + 1 + next);
+    indices.push(botStart, botStart + 1 + next, botStart + 1 + i);
   }
 
-  // 3. 侧面（每个面独立 4 个顶点，保证平直法线和垂直明暗渐变）
+  // 3. 侧面（每个面独立 4 个顶点，保证平直法线朝外和垂直明暗渐变）
   for (let i = 0; i < n; i++) {
     const next = (i + 1) % n;
     const [x0t, y0t] = polygonTop[i];
@@ -204,7 +205,7 @@ function createPrismMesh(
     pushVert(x1t, y1t, zTop, sideColor, 1.02);
     pushVert(x1b, y1b, zBottom, sideColor, 0.82);
     pushVert(x0b, y0b, zBottom, sideColor, 0.82);
-    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
   }
 
   const normals: number[] = [];
@@ -266,9 +267,10 @@ function resolveBoxColor(role: HullBoxColorRole, bridgeColor: Color3): Color3 {
 }
 
 function buildBridgeModule(ctx: ModuleBuildContext, mod: BridgeModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
+  const s = ctx.shipSize;
   const bridgeLen = mod.lenRatio * ctx.len;
   const bridgeWid = mod.widRatio * ctx.wid;
-  const totalH = mod.height * ctx.shipSize;
+  const totalH = mod.height * s;
 
   if (mod.style === "streamlined") {
     return buildStreamlinedBridgeParts(
@@ -281,66 +283,32 @@ function buildBridgeModule(ctx: ModuleBuildContext, mod: BridgeModuleSpec, idx: 
         len: bridgeLen,
         wid: bridgeWid,
         height: totalH,
-        shipSize: ctx.shipSize,
+        shipSize: s,
         bridgeColor: ctx.bridgeColor,
         roofColor: BRIDGE_ROOF_COLOR,
         seamColor: ctx.seamAccentColor,
       },
-      { makeFlatBox, makeFlatCylinder },
+      { makeFlatBox, makeFlatCylinder, makeBeveledBox: createBeveledBoxMesh },
     );
   }
 
-  const tier1Ratio = mod.tier2 ? (mod.tier1Ratio ?? 0.64) : 1;
-  const tier1H = totalH * tier1Ratio;
-  const tier2H = totalH * (1 - tier1Ratio);
-
-  const parts: Mesh[] = [
-    // 舰桥底部缝隙：低透明感的阵营色嵌边（仍受偏移色影响）
-    makeFlatBox(
-      `${ctx.name}_m${idx}_bridgeSeam`,
-      ctx.scene,
-      bridgeLen + 0.9 * ctx.shipSize,
-      bridgeWid + 0.9 * ctx.shipSize,
-      0.34 * ctx.shipSize,
-      baseX,
-      baseY,
-      zBase - 0.17 * ctx.shipSize,
-      ctx.seamAccentColor,
-    ),
-    makeFlatBox(`${ctx.name}_m${idx}_bridge1`, ctx.scene, bridgeLen, bridgeWid, tier1H, baseX, baseY, zBase - tier1H / 2, ctx.bridgeColor),
-  ];
-
-  if (mod.wings) {
-    parts.push(
-      makeFlatBox(
-        `${ctx.name}_m${idx}_wings`,
-        ctx.scene,
-        bridgeLen * mod.wings.lenScale,
-        ctx.wid * mod.wings.widRatio,
-        mod.wings.height * ctx.shipSize,
-        baseX + bridgeLen * mod.wings.xShiftRatio,
-        baseY,
-        zBase - tier1H + mod.wings.zOffset * ctx.shipSize,
-        BRIDGE_ROOF_COLOR,
-      ),
-    );
-  }
-
-  if (mod.tier2 && tier2H > 0) {
-    const t2Len = bridgeLen * mod.tier2.lenScale;
-    const t2Wid = bridgeWid * mod.tier2.widScale;
-    const t2X = baseX + bridgeLen * mod.tier2.xShiftRatio;
-    const t2Z = zBase - tier1H - tier2H / 2;
-    parts.push(
-      makeFlatBox(`${ctx.name}_m${idx}_bridge2`, ctx.scene, t2Len, t2Wid, tier2H, t2X, baseY, t2Z, BRIDGE_ROOF_COLOR),
-      ...buildBridgeWindowSlit(`${ctx.name}_m${idx}_b2`, ctx.scene, t2X, baseY, t2Z, t2Len, t2Wid, tier2H, {
-        makeFlatBox,
-        makeFlatCylinder,
-      }),
-    );
-  }
-
-  return parts;
+  return buildStandardBridgeParts(`${ctx.name}_m${idx}`, ctx.scene, {
+    x: baseX,
+    y: baseY,
+    zBase,
+    shipWid: ctx.wid,
+    bridgeLen,
+    bridgeWid,
+    totalH,
+    shipSize: s,
+    bridgeColor: ctx.bridgeColor,
+    roofColor: BRIDGE_ROOF_COLOR,
+    seamColor: ctx.seamAccentColor,
+    windowColor: WINDOW_SLIT_COLOR,
+    tier1Ratio: mod.tier1Ratio,
+    wings: mod.wings,
+    tier2: mod.tier2,
+  });
 }
 
 function buildFunnelModule(ctx: ModuleBuildContext, mod: FunnelModuleSpec, idx: number, baseX: number, baseY: number, zBase: number): Mesh[] {
@@ -460,15 +428,34 @@ function buildFloatplaneModule(ctx: ModuleBuildContext, mod: FloatplaneModuleSpe
 }
 
 function buildBoxModule(ctx: ModuleBuildContext, mod: BoxModuleSpec, idx: number, baseX: number, zBase: number): { parts: Mesh[]; zTop: number } {
-  const boxLen = mod.len === undefined ? (mod.lenRatio ?? 0.1) * ctx.len : mod.len * ctx.shipSize;
-  const boxWid = mod.wid === undefined ? (mod.widRatio ?? 0.2) * ctx.wid : mod.wid * ctx.shipSize;
-  const boxH = mod.height * ctx.shipSize;
-  const zCenter = mod.zLift === undefined ? zBase - boxH / 2 : zBase - mod.zLift * ctx.shipSize;
+  const s = ctx.shipSize;
+  const boxLen = mod.len === undefined ? (mod.lenRatio ?? 0.1) * ctx.len : mod.len * s;
+  const boxWid = mod.wid === undefined ? (mod.widRatio ?? 0.2) * ctx.wid : mod.wid * s;
+  const boxH = mod.height * s;
+  const zCenter = mod.zLift === undefined ? zBase - boxH / 2 : zBase - mod.zLift * s;
   const color = resolveBoxColor(mod.color, ctx.bridgeColor);
   const sides: (1 | -1)[] = mod.mirrorY ? [1, -1] : [1];
+  const minSpan = Math.min(boxLen, boxWid);
+  const bevel = minSpan >= 2.2 * s && boxH >= 0.8 * s;
+  const cornerRadius = mod.color === "lifeboat" ? Math.min(1.15 * s, minSpan * 0.34) : Math.min(1.35 * s, minSpan * 0.08);
+  const topBevel =
+    mod.color === "lifeboat" ? Math.min(0.35 * s, boxH * 0.18, cornerRadius * 0.4) : Math.min(0.42 * s, boxH * 0.15, cornerRadius * 0.42);
   const parts = sides.map((side) => {
     const suffix = mod.mirrorY ? (side > 0 ? "L" : "R") : "";
     const y = (mod.yRatio ?? 0) * ctx.wid * side;
+    if (bevel) {
+      return createBeveledBoxMesh(`${ctx.name}_m${idx}_box${suffix}`, ctx.scene, {
+        width: boxLen,
+        depthY: boxWid,
+        heightZ: boxH,
+        x: baseX,
+        y,
+        zCenter,
+        color,
+        cornerRadius,
+        topBevel,
+      });
+    }
     return makeFlatBox(`${ctx.name}_m${idx}_box${suffix}`, ctx.scene, boxLen, boxWid, boxH, baseX, y, zCenter, color);
   });
   return { parts, zTop: zCenter - boxH / 2 };
@@ -731,7 +718,7 @@ export function createShipHullMesh(name: string, ship: HullMeshShip, scene: Scen
         barbetteColor: BARBETTE_COLOR,
         seamAccentColor,
       },
-      { makeFlatBox, makeFlatCylinder },
+      { makeFlatBox, makeFlatCylinder, makeBeveledBox: createBeveledBoxMesh },
     ),
   ];
 
