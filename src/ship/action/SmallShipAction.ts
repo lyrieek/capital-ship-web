@@ -13,6 +13,7 @@ import { angleDiff, clamp } from "../../game/utils";
 import { getTerrainField } from "../../terrain";
 import { getWeaponSpec } from "../../weapons";
 import { isHeadingOutOfBounds } from "../locomotion";
+import { MIN_TARGET_LOCK_TIME, RETARGET_INTERVAL, selectBestTarget } from "../targeting";
 import { ActionMode, type ActionDisplayState, type ActionIntent } from "./ActionMode";
 
 const SHELL_RANGE = getWeaponSpec("shell").range;
@@ -47,6 +48,14 @@ const BEHIND_ANGLE = (115 * Math.PI) / 180;
 // 距离小于环绕半径的这个比例就算「贴太近」，先加速拉开
 const TOO_CLOSE_FACTOR = 0.55;
 
+// 全局态势感知（解除隧道视野）：友舰防拥挤与非目标敌舰防贴脸势场权重上限
+const ALLY_AVOID_BLEND = 0.65;
+const ENEMY_STANDOFF_BLEND = 0.72;
+const ALLY_SAFE_BASE_MARGIN = 65;
+const ENEMY_STANDOFF_MIN = 220;
+const ENEMY_STANDOFF_MAX = 480;
+const CLOSE_ENEMY_OVERRIDE_MAX = 340;
+
 export type SmallShipPhase = "search" | "approach" | "engage" | "loop";
 
 export class SmallShipAction extends ActionMode {
@@ -56,6 +65,8 @@ export class SmallShipAction extends ActionMode {
   protected orbitSide: 1 | -1 = 1;
   protected loopT = 0;
   private shoreCheckTimer = 0;
+  private targetLockT = 0;
+  private retargetTimer = 0;
   /** 环绕半径相对舰长的比例；子类可据此调整绕行圈大小 */
   protected orbitRadiusPerLen = ORBIT_RADIUS_PER_LEN;
 
@@ -70,10 +81,12 @@ export class SmallShipAction extends ActionMode {
     this.orbitSide = 1;
     this.loopT = 0;
     this.shoreCheckTimer = 0;
+    this.targetLockT = 0;
+    this.retargetTimer = 0;
   }
 
   update(ship: Ship, dt: number): ActionIntent {
-    this.acquireTarget(ship);
+    this.acquireTarget(ship, dt);
 
     if ((this.phase === "search" || this.phase === "approach") && (!this.target || "shipClass" in this.target)) {
       this.shoreCheckTimer -= dt;
@@ -114,20 +127,114 @@ export class SmallShipAction extends ActionMode {
     }
 
     ship.target = target;
-    return { heading, speedFactor };
+    return this.applySituationalAwareness(ship, { heading, speedFactor }, orbitRadius);
   }
 
-  /** 目标锁定：活着就继续追，死了或不存在才重新找最近的敌人 */
-  protected acquireTarget(ship: Ship): void {
-    if (this.target?.alive) return;
+  /**
+   * 全局态势感知修正（解除隧道视野）：
+   *   1. 对过近的友舰施加推离斥力，提前错开航线不撞友舰；
+   *   2. 对过近的其他敌舰（含非当前锁定目标）施加保持距离斥力，防止盯着远处目标 A 却贴脸敌舰 B。
+   */
+  protected applySituationalAwareness(ship: Ship, intent: ActionIntent, orbitRadius: number, ignoreTargetStandoff = false): ActionIntent {
+    const game = getGameInstance();
+    if (!game) return intent;
+
+    let allyX = 0;
+    let allyY = 0;
+    let enemyX = 0;
+    let enemyY = 0;
+    const enemySafeDist = clamp(orbitRadius * 0.52, ENEMY_STANDOFF_MIN, ENEMY_STANDOFF_MAX);
+
+    for (const other of game.ships) {
+      if ((!other.alive && !other.sinking) || other === ship) continue;
+      const dx = ship.x - other.x;
+      const dy = ship.y - other.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist <= 1e-3) continue;
+
+      if (other.team === ship.team) {
+        const allySafeDist = (ship.len + other.len) * 0.55 + ALLY_SAFE_BASE_MARGIN;
+        if (dist < allySafeDist) {
+          const strength = (allySafeDist - dist) / allySafeDist;
+          allyX += (dx / dist) * strength;
+          allyY += (dy / dist) * strength;
+        }
+      } else if (other.alive) {
+        if (ignoreTargetStandoff && other === this.target) continue;
+        // 对非目标敌舰施加更强的防贴脸保护；对当前目标仍保留最小防撞保护
+        const safeDist = other === this.target ? Math.min(enemySafeDist * 0.72, 260) : enemySafeDist;
+        if (dist < safeDist) {
+          const strength = (safeDist - dist) / safeDist;
+          enemyX += (dx / dist) * strength;
+          enemyY += (dy / dist) * strength;
+        }
+      }
+    }
+
+    let hx = Math.cos(intent.heading);
+    let hy = Math.sin(intent.heading);
+
+    const enemyMag = Math.hypot(enemyX, enemyY);
+    if (enemyMag > 1e-4) {
+      const weight = Math.min(ENEMY_STANDOFF_BLEND, enemyMag * ENEMY_STANDOFF_BLEND);
+      hx = hx * (1 - weight) + (enemyX / enemyMag) * weight;
+      hy = hy * (1 - weight) + (enemyY / enemyMag) * weight;
+    }
+
+    const allyMag = Math.hypot(allyX, allyY);
+    if (allyMag > 1e-4) {
+      const weight = Math.min(ALLY_AVOID_BLEND, allyMag * ALLY_AVOID_BLEND);
+      hx = hx * (1 - weight) + (allyX / allyMag) * weight;
+      hy = hy * (1 - weight) + (allyY / allyMag) * weight;
+    }
+
+    if (Math.hypot(hx, hy) <= 1e-4) return intent;
+    return { heading: Math.atan2(hy, hx), speedFactor: intent.speedFactor };
+  }
+
+  /**
+   * 目标锁定与防抖动重评估：
+   *   - 目标死亡或不存在时立刻按综合评分选新目标；
+   *   - 目标存活时至少保持 MIN_TARGET_LOCK_TIME，之后每隔 RETARGET_INTERVAL 重评估一次，
+   *     且新目标需战胜当前目标的惯性加成才会切换，避免来回抽头。
+   */
+  protected acquireTarget(ship: Ship, dt: number): void {
+    if (this.target?.alive) {
+      // 对岸突击的港口由 checkShoreFallback 单独管理，不参与舰船重评估
+      if (!("shipClass" in this.target)) return;
+
+      this.targetLockT += dt;
+      // 若有其他敌舰已经贴脸且当前目标远得多，打破最短锁定时间立即重评估，避免隧道视野
+      const emergencyClose = this.hasCloserAmbushEnemy(ship);
+      if (!emergencyClose) {
+        if (this.targetLockT < MIN_TARGET_LOCK_TIME) return;
+        this.retargetTimer -= dt;
+        if (this.retargetTimer > 0) return;
+      }
+      this.retargetTimer = RETARGET_INTERVAL;
+
+      const candidate = selectBestTarget(ship, emergencyClose ? null : this.target);
+      if (!candidate || candidate === this.target) return;
+
+      this.target = candidate;
+      this.targetLockT = 0;
+      if (this.phase === "loop") {
+        this.phase = "engage";
+        this.loopT = 0;
+      }
+      this.onTargetChanged(ship);
+      return;
+    }
 
     const previous = this.target;
-    const next = ship.findTarget();
+    const next = selectBestTarget(ship, null);
     if (next !== this.target) {
       this.phase = "search";
       this.loopT = 0;
     }
     this.target = next;
+    this.targetLockT = 0;
+    this.retargetTimer = RETARGET_INTERVAL;
     // 只在目标真正发生变化时通知子类，避免每帧重复判定
     if (next !== previous) this.onTargetChanged(ship);
   }
@@ -163,6 +270,8 @@ export class SmallShipAction extends ActionMode {
     if (!bestPort) return;
     if (Math.random() < 0.8) {
       this.target = bestPort;
+      this.targetLockT = 0;
+      this.retargetTimer = RETARGET_INTERVAL;
       this.phase = "approach";
       this.loopT = 0;
       this.onTargetChanged(ship);
@@ -195,13 +304,30 @@ export class SmallShipAction extends ActionMode {
     }
     if (nearestShip && allyCount <= enemyCount) {
       this.target = nearestShip;
+      this.targetLockT = 0;
+      this.retargetTimer = RETARGET_INTERVAL;
       this.phase = "approach";
       this.loopT = 0;
       this.onTargetChanged(ship);
     }
   }
 
-  /** 目标发生变化时的钩子；例如护卫舰借此决定是否「观望」新目标 */
+  /** 检查是否有其他敌舰已经贴脸逼近、而当前目标在远处 */
+  private hasCloserAmbushEnemy(ship: Ship): boolean {
+    const game = getGameInstance();
+    const cur = this.target;
+    if (!game || !cur) return false;
+    const curDist = Math.hypot(cur.x - ship.x, cur.y - ship.y);
+    const threshold = Math.min(CLOSE_ENEMY_OVERRIDE_MAX, this.orbitRadius(ship) * 0.45);
+    for (const other of game.ships) {
+      if (!other.alive || other.team === ship.team || other === cur) continue;
+      const d = Math.hypot(other.x - ship.x, other.y - ship.y);
+      if (d < threshold && curDist > d * 1.6) return true;
+    }
+    return false;
+  }
+
+  /** 目标发生变化时的钩子；例如护航舰借此决定是否「观望」新目标 */
   // oxlint-disable-next-line class-methods-use-this
   protected onTargetChanged(_ship: Ship): void {
     // 默认不响应
@@ -242,7 +368,7 @@ export class SmallShipAction extends ActionMode {
     }
   }
 
-  /** 环绕半径按自身长度比例，并给一个下限；子类可覆盖（如护卫舰保持更远交战距离） */
+  /** 环绕半径按自身长度比例，并给一个下限；子类可覆盖（如护航舰保持更远交战距离） */
   protected orbitRadius(ship: Ship): number {
     return Math.max(MIN_ORBIT_RADIUS, ship.len * this.orbitRadiusPerLen);
   }
@@ -286,7 +412,7 @@ export class SmallShipAction extends ActionMode {
 
   protected static searchIntent(ship: Ship): ActionIntent {
     ship.target = null;
-    // 没有目标时沿当前方向巡航；撞边界后 driveShip 会更新 dir
+    // 没有目标时沿当前方向巡航；撞边界后 steerToHeading 会更新 dir
     return { heading: ship.dir > 0 ? 0 : Math.PI, speedFactor: 1 };
   }
 }

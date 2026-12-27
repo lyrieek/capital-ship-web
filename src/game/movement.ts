@@ -18,6 +18,8 @@ export function issueSailOrder(ship: Ship, x: number, y: number): void {
   // 同时清掉转向疲劳 / 卡位计时，让玩家指令立即得到完整的转向响应。
   ship.state = "normal";
   ship.evasionT = 0;
+  ship.evasionHeading = null;
+  ship.evasionAllowFire = false;
   ship.target = null;
   ship.turnFatigue = 0;
   ship.stuckT = 0;
@@ -51,7 +53,7 @@ export function updateSailOrder(ship: ShipMotionTarget, dt: number): boolean {
     return true;
   }
 
-  // 统一运动层：转向、地形预避让、边界 clamp 都在 driveShip 里处理；
+  // 统一运动层：转向、地形预避让、边界 clamp 都在 steerToHeading 里处理；
   // alignSpeed 保留手动航行「航向偏差大时慢一点」的旧手感。
   steerToHeading(ship, Math.atan2(dy, dx), 1, dt, { alignSpeed: true, bounce: false });
   return true;

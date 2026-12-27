@@ -44,6 +44,7 @@
     "no-inline-comments": "off",
     "no-await-in-loop": "off",
     "require-await": "warn",
+    "require-unicode-regexp": "off",
     "arrow-body-style": "off",
     "typescript/consistent-type-definitions": "off",
     "oxc/no-async-await": "off",

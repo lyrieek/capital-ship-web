@@ -62,7 +62,7 @@ const NAME_POOL = [
   "青州",
 ];
 
-/** 新对局默认舰船池：共 32 艘，重巡 2 艘、轻巡 2 艘、驱逐舰 4 艘、护卫舰 10 艘排在前面，其余为鱼雷艇；红蓝各 16 艘 */
+/** 新对局默认舰船池：共 32 艘，重巡 2 艘、轻巡 2 艘、驱逐舰 4 艘、护航舰 10 艘排在前面，其余为鱼雷艇；红蓝各 16 艘 */
 const DEFAULT_ROSTER: { shipClass: ShipClassId; team: "red" | "blue" }[] = [
   // 重巡洋舰（排在最前）
   { shipClass: "heavyCruiser", team: "red" },
@@ -75,7 +75,7 @@ const DEFAULT_ROSTER: { shipClass: ShipClassId; team: "red" | "blue" }[] = [
   { shipClass: "destroyer", team: "red" },
   { shipClass: "destroyer", team: "blue" },
   { shipClass: "destroyer", team: "blue" },
-  // 护卫舰
+  // 护航舰
   { shipClass: "frigate", team: "red" },
   { shipClass: "frigate", team: "red" },
   { shipClass: "frigate", team: "red" },

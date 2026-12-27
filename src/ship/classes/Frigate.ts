@@ -1,4 +1,4 @@
-// 护卫舰：舰体更大、更耐打，三门火炮；鱼雷数量与鱼雷艇一致（3~5 枚）。
+// 护航舰：舰体更大、更耐打，三门火炮；鱼雷数量与鱼雷艇一致（3~5 枚）。
 import { ShipImpl } from "../ShipImpl";
 import type { ShipConfig } from "../ship";
 

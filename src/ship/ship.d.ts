@@ -186,8 +186,12 @@ export interface Ship extends ShipConfig {
   state: "normal" | "dodge";
   // 规避计时器
   evasionT: number;
-  // 规避方向：1-向下（+Y），-1-向上（-Y）
+  // 规避方向：1-右舷/向下，-1-左舷/向上
   evasionSide: 1 | -1;
+  // 规避规划航向（弧度）；null 时回退到旧的 Y 轴横移
+  evasionHeading: number | null;
+  // 本次规避期间是否允许继续正常开火（纯加减速或小角度微调时为 true）
+  evasionAllowFire: boolean;
   // 规避行为实现
   evasionBehavior: EvasionBehavior;
   // 本次规避的速度系数 / 持续时间 / 横向幅度

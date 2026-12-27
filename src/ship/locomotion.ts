@@ -6,6 +6,7 @@ import { shipBounds } from "./bounds";
 import { angleDiff, approachValue, clamp, P } from "../game/utils";
 import { getGameInstance } from "../game/Game";
 import { getTerrainField, type TerrainField } from "../terrain";
+import { avoidNearbyShips, isShipPathBlocked } from "./ship-avoidance";
 
 // 避让时椭球半宽之外再留一点余量，避免贴到礁石才反应
 const AVOID_MARGIN = 12;
@@ -18,7 +19,7 @@ const RUDDER_REF_LEN = 100;
 const RUDDER_LEN_SCALE_MIN = 0.55;
 const RUDDER_LEN_SCALE_MAX = 1.2;
 // 基础转舵速率（舵量/秒，rudder ∈ [-1, 1]）：满左舵(-1)切满右舵(+1)跨度为 2，
-// 基准舰约 1.82s，护卫舰(150)约 2.22s，驱逐舰(194)约 2.53s。
+// 基准舰约 1.82s，护航舰(150)约 2.22s，驱逐舰(194)约 2.53s。
 const RUDDER_SHIFT_RATE = 1.1;
 // 硬紧急避让（地形/贴脸防撞/边界大转向/躲雷/脱困）时的操舵加速倍率
 const RUDDER_EMERGENCY_MULT = 1.8;
@@ -68,14 +69,6 @@ const ESCAPE_DIRECTIONS = 16;
 const ESCAPE_LOOK_AHEAD = 200;
 // 脱困时压到最低可航行速度，转弯半径更小，更容易蹭出来
 const ESCAPE_SPEED_FACTOR = 0.7;
-
-// 舰船之间提前避让的试探偏角幅值与横向安全余量
-const SHIP_AVOID_MAGS = [25, 50, 75, 100, 130].map((deg) => (deg * Math.PI) / 180);
-const SHIP_AVOID_LATERAL_MARGIN = 22;
-const SHIP_AVOID_FORWARD_MARGIN = 40;
-// 触发舰船互避后的侧向锁边与迟滞余量，避免在阻挡边界上高频来回抽头
-const SHIP_AVOID_HOLD = 0.6;
-const SHIP_AVOID_HYSTERESIS_MARGIN = 14;
 
 // ---- 边界贴边平行 ----
 // 靠近边界时，如果转不到 30° 以内就能顺着边界走，就优先平行航行而不是掉头。
@@ -363,89 +356,6 @@ function updateOscillationLog(ship: ShipMotionTarget, memory: DriveMemory, dt: n
   memory.reqCrossFlips = 0;
 }
 
-/** 判断沿 heading 前方是否会撞到其他存活舰船 */
-function isShipPathBlocked(ship: Ship, heading: number, ships: readonly Ship[], extraLateralMargin = 0): boolean {
-  const cos = Math.cos(heading);
-  const sin = Math.sin(heading);
-  for (const other of ships) {
-    if ((!other.alive && !other.sinking) || other === ship) continue;
-    const dx = other.x - ship.x;
-    const dy = other.y - ship.y;
-    const forward = dx * cos + dy * sin;
-    const maxForward = ship.len * 0.75 + other.len * 0.5 + SHIP_AVOID_FORWARD_MARGIN;
-    if (forward < -other.len * 0.25 || forward > maxForward) continue;
-    const lateral = Math.abs(-dx * sin + dy * cos);
-    const minLateral = ship.wid * 0.5 + other.wid * 0.5 + SHIP_AVOID_LATERAL_MARGIN + extraLateralMargin;
-    if (lateral < minLateral) return true;
-  }
-  return false;
-}
-
-/** 舰船互避：前方有船挡路时，优先往既接近当前航向、又不撞船/地形/边界的一侧绕开 */
-function avoidNearbyShips(
-  ship: Ship,
-  desired: number,
-  field: TerrainField | null,
-  terrainRadius: number,
-  memory: DriveMemory,
-): { heading: number; avoided: boolean; slowDown: boolean } {
-  const ships = getGameInstance()?.ships;
-  const extraMargin = memory.shipAvoidT > 0 ? SHIP_AVOID_HYSTERESIS_MARGIN : 0;
-  if (!ships || !isShipPathBlocked(ship, desired, ships, extraMargin)) {
-    return { heading: desired, avoided: false, slowDown: false };
-  }
-
-  // 检查是否已经贴近前方阻挡舰船，贴近时减速缩小转弯半径
-  const cos = Math.cos(ship.angle);
-  const sin = Math.sin(ship.angle);
-  let closeAhead = false;
-  for (const other of ships) {
-    if ((!other.alive && !other.sinking) || other === ship) continue;
-    const dx = other.x - ship.x;
-    const dy = other.y - ship.y;
-    const forward = dx * cos + dy * sin;
-    const lateral = Math.abs(-dx * sin + dy * cos);
-    if (forward > -other.len * 0.2 && forward < ship.len * 0.55 + other.len * 0.5 + 18 && lateral < ship.wid * 0.5 + other.wid * 0.5 + 18) {
-      closeAhead = true;
-      break;
-    }
-  }
-
-  const preferSign: 1 | -1 = memory.shipAvoidT > 0 ? memory.shipAvoidSign : angleDiff(desired, ship.angle) >= 0 ? 1 : -1;
-  for (const mag of SHIP_AVOID_MAGS) {
-    for (const sign of [preferSign, -preferSign as 1 | -1] as const) {
-      const candidate = desired + sign * mag;
-      if (isShipPathBlocked(ship, candidate, ships)) continue;
-      if (field?.isPathBlocked(ship.x, ship.y, candidate, 110, terrainRadius)) continue;
-      if (isHeadingOutOfBounds(ship, candidate, 120)) continue;
-      memory.shipAvoidSign = sign;
-      memory.shipAvoidT = SHIP_AVOID_HOLD;
-      return { heading: candidate, avoided: true, slowDown: closeAhead };
-    }
-  }
-
-  // 周围都很挤时按最近邻船的斥力方向微调，避免继续迎头顶上去
-  let rx = 0;
-  let ry = 0;
-  const senseRadius = ship.len + 45;
-  for (const other of ships) {
-    if ((!other.alive && !other.sinking) || other === ship) continue;
-    const dx = ship.x - other.x;
-    const dy = ship.y - other.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > 1e-3 && dist < senseRadius) {
-      const weight = (senseRadius - dist) / senseRadius;
-      rx += (dx / dist) * weight;
-      ry += (dy / dist) * weight;
-    }
-  }
-  if (Math.hypot(rx, ry) > 1e-3) {
-    memory.shipAvoidT = SHIP_AVOID_HOLD;
-    return { heading: Math.atan2(ry, rx), avoided: true, slowDown: true };
-  }
-  return { heading: desired, avoided: false, slowDown: closeAhead };
-}
-
 /** 卡位脱困：挑一个前方通畅、尽量远离边界、且不要突然掉头的方向 */
 function findEscapeHeading(ship: Ship, field: TerrainField | null): number {
   const bounds = shipBounds(ship);
@@ -670,12 +580,15 @@ function integrateSteering(
     }
   }
 
-  // 平滑加减速：不要瞬间从 0.7 跳到 1.6；脱困 / 边界大转向 / 贴近他舰避让时压到最低航速方便转弯
-  let targetSpeed = clamp(speedFactor, ship.speedMin, ship.speedMax);
+  // 平滑加减速：不要瞬间从 0.7 跳到 1.6；硬紧急机动（如急刹躲雷）允许压到 0.1 最低速
+  const effectiveMinSpeed = options.emergency ? Math.min(ship.speedMin, 0.1) : ship.speedMin;
+  let targetSpeed = clamp(speedFactor, effectiveMinSpeed, ship.speedMax);
   if (escaping) targetSpeed = clamp(ESCAPE_SPEED_FACTOR, ship.speedMin, ship.speedMax);
   else if (boundarySlow || shipAvoidSlow) targetSpeed = ship.speedMin;
   const slowing = targetSpeed < ship.speedFactor - 1e-3;
-  ship.speedFactor = approachValue(ship.speedFactor, targetSpeed, ship.accelRate * dt);
+  // 紧急急刹/全速躲雷时允许更快的动力响应
+  const accelMult = options.emergency ? 1.6 : 1;
+  ship.speedFactor = approachValue(ship.speedFactor, targetSpeed, ship.accelRate * accelMult * dt);
 
   const step = stepRudderAngle(ship, memory, desired, dt, rudderAuthority, options.useTurnFatigue === true, hardForced);
   let { nextAngle } = step;

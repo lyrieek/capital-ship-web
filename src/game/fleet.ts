@@ -15,7 +15,7 @@ export const FLEET_SCALE_ORDER: readonly FleetScale[] = ["skirmish", "battle", "
 export const FLEET_SCALE_BUDGETS: Record<FleetScale, number> = {
   skirmish: 40,
   battle: 90,
-  decisive: 150,
+  decisive: 180,
 };
 
 export const DEFAULT_FLEET_SCALE: FleetScale = "skirmish";
@@ -90,7 +90,7 @@ export function generateRandomTeamFleet(team: FleetTeam, budget: number, usedNam
     remaining -= picked.cost;
   }
 
-  // 按造价从高到低展示（驱逐舰 -> 护卫舰 -> 鱼雷艇）
+  // 按造价从高到低展示（驱逐舰 -> 护航舰 -> 鱼雷艇）
   fleet.sort((a, b) => b.cost - a.cost);
   return fleet;
 }

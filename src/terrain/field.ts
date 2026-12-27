@@ -184,7 +184,7 @@ export class TerrainField {
 
   /**
    * 沿 angle 方向的前方会不会撞到陆地
-   * 分 0.45 / 0.75 / 1.0 三个距离采样：
+   * 分 0.25 / 0.5 / 0.75 / 1.0 四个距离采样：
    * 只探一个点的话，礁石正好落在采样点和船之间时会被漏掉。
    */
   isPathBlocked(x: number, y: number, angle: number, lookAhead: number, radius: number): boolean {

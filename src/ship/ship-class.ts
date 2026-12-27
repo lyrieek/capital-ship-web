@@ -14,7 +14,7 @@ export type BuiltinShipClassId = "torpedoBoat" | "frigate" | "destroyer" | "ligh
 export type ShipClassId = string;
 
 /** 舰种行为 AI 模板类型 */
-export type ShipActionType = "torpedoBoat" | "frigate";
+export type ShipActionType = "torpedoBoat" | "frigate" | "destroyer" | "heavyCruiser";
 
 /** 默认炮塔半射界：126°（单侧），对应后方/前方 30% 盲区 */
 export const DEFAULT_TURRET_HALF_ARC_DEG = 126;
@@ -230,7 +230,7 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     // 标准巡航基准 0.50 × 0.72 = 0.36；重甲炮台舰更慢
     cruiseFactor: 0.36,
     cost: 15,
-    // 护卫舰保留标准射速
+    // 护航舰保留标准射速
     gunCooldownFactor: 1,
     turrets: [
       { offsetRatio: 0.325, scale: 1, variant: "twin", halfArcDeg: 126, turnRateScale: 0.9 },
@@ -374,13 +374,13 @@ export const SHIP_CLASS_SPECS: Record<BuiltinShipClassId, ShipClassSpec> = {
     id: "destroyer",
     code: "DD",
     nameKey: "ship.class.destroyer",
-    actionType: "frigate",
+    actionType: "destroyer",
     baseColors: { light: "#9cc9ff", dark: "#2a5d99" },
-    // 弗莱彻级修长比例（略缩短收窄）：长宽比 5.54（对比护卫舰 150×36 / 鱼雷艇 100×26）
+    // 弗莱彻级修长比例（略缩短收窄）：长宽比 5.54（对比护航舰 150×36 / 鱼雷艇 100×26）
     len: 194,
     wid: 35,
     maxHp: 520,
-    // 驱逐舰高速机动：标准巡航基准 0.50 × 0.88 = 0.44（介于鱼雷艇 0.50 与护卫舰 0.36 之间）
+    // 驱逐舰高速机动：标准巡航基准 0.50 × 0.88 = 0.44（介于鱼雷艇 0.50 与护航舰 0.36 之间）
     cruiseFactor: 0.44,
     cost: 25,
     // 5 门 127mm/38 单装炮
@@ -602,5 +602,7 @@ export function getShipClassCost(id: ShipClassId): number {
 export function getShipClassCode(id: ShipClassId): string {
   const spec = getShipClassSpec(id);
   if (spec.code) return spec.code;
+  if (spec.actionType === "heavyCruiser") return "CA";
+  if (spec.actionType === "destroyer") return "DD";
   return spec.actionType === "frigate" ? "DE" : "PT";
 }

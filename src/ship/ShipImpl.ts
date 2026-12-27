@@ -16,6 +16,7 @@ import { getGameInstance } from "../game/Game";
 import { getWeaponSpec } from "../weapons";
 import { getShipClassSpec, turretRestAngle, type ShipClassSpec } from "./ship-class";
 import { computeEvasionHeading, DefaultEvasionBehavior, findThreat as findTorpedoThreat, type EvasionBehavior } from "./evasion";
+import { selectBestTarget } from "./targeting";
 import { createDefaultActionMode, type ActionMode } from "./action";
 import { steerToHeading } from "./locomotion";
 import {
@@ -100,6 +101,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
   state: "normal" | "dodge";
   evasionT: number;
   evasionSide: 1 | -1;
+  evasionHeading: number | null;
+  evasionAllowFire: boolean;
   gunMode: "all" | "aftOnly";
   torpCD: number;
   torpRetryCD = 0;
@@ -170,6 +173,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
     this.state = "normal";
     this.evasionT = 0;
     this.evasionSide = 1;
+    this.evasionHeading = null;
+    this.evasionAllowFire = false;
     this.velocityX = 0;
     this.velocityY = 0;
 
@@ -264,28 +269,7 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
   }
 
   findTarget(): CombatTarget | null {
-    const game = getGameInstance();
-    if (!game) return null;
-    let best: CombatTarget | null = null;
-    let bestD = Infinity;
-    for (const s of game.ships) {
-      if (s.team === this.team || s.hp <= 0) continue;
-      const d = (s.x - this.x) ** 2 + (s.y - this.y) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = s;
-      }
-    }
-    if (best) return best;
-    for (const port of game.ports) {
-      if (port.team === this.team || port.hp <= 0) continue;
-      const d = (port.x - this.x) ** 2 + (port.y - this.y) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = port;
-      }
-    }
-    return best;
+    return selectBestTarget(this, this.target);
   }
 
   findThreat(): ThreatItem | null {
@@ -296,6 +280,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
     const plan = this.evasionBehavior.decide(this, th);
     if (!plan) return;
     this.evasionSide = plan.side;
+    this.evasionHeading = plan.heading ?? null;
+    this.evasionAllowFire = plan.allowFire === true;
     this.evasionSpeedFactor = plan.speedFactor;
     this.evasionDuration = plan.duration;
     this.evasionAmplitude = plan.amplitude;
@@ -336,8 +322,15 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
           emergency: true,
         });
         this.evasionT += dt;
-        if (this.evasionT >= this.evasionDuration && !this.findThreat()) {
-          this.state = "normal";
+        if (this.evasionT >= this.evasionDuration) {
+          const nextThreat = this.findThreat();
+          if (nextThreat) {
+            this.startEvasion(nextThreat);
+          } else {
+            this.state = "normal";
+            this.evasionHeading = null;
+            this.evasionAllowFire = false;
+          }
         }
       } else {
         // 行动模式只输出意图，转向 / 加减速 / 地形避让由 locomotion 统一执行
@@ -364,7 +357,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
 
   private updateWeapons(dt: number): void {
     updateFireControlRanging(this, dt);
-    const rate = this.state === "normal" ? 1 : P.firePenalty;
+    const suppressFire = this.state === "dodge" && !this.evasionAllowFire;
+    const rate = suppressFire ? P.firePenalty : 1;
     for (let i = 0; i < this.turretCDs.length; i++) {
       this.turretCDs[i] -= dt * rate;
     }
@@ -376,15 +370,15 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
       if (!updateAimOrder(this, dt) && this.manualAim) {
         turnTurretsTowardPoint(this, this.manualAim, dt);
       }
-      if (this.state !== "dodge") {
+      if (!suppressFire) {
         const target = this.target?.alive ? this.target : this.findTarget();
         if (target) tryAutoTorpedo(this, target);
       }
       return;
     }
 
-    // 规避机动期间暂停开火：先集中精力躲雷，机动结束后立刻恢复交战
-    if (this.state === "dodge") return;
+    // 大幅度规避机动期间暂停开火；纯加减速/小幅微调躲雷时保持正常开火
+    if (suppressFire) return;
 
     // 手动集火指令优先于自动主炮交战（超时后自动释放）
     if (updateAimOrder(this, dt)) return;

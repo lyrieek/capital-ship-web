@@ -252,7 +252,10 @@ function resolveStyleKey(shipClass: ShipClassId): ShipSideStyleKey {
   if (shipClass === "heavyCruiser") return "heavyCruiser";
   if (shipClass === "lightCruiser") return "lightCruiser";
   if (shipClass === "destroyer") return "destroyer";
-  if (shipClass === "frigate" || getShipClassSpec(shipClass).actionType === "frigate") return "frigate";
+  const actionType = getShipClassSpec(shipClass).actionType;
+  if (actionType === "heavyCruiser") return "heavyCruiser";
+  if (actionType === "destroyer") return "destroyer";
+  if (shipClass === "frigate" || actionType === "frigate") return "frigate";
   return "torpedoBoat";
 }
 

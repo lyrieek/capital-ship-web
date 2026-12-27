@@ -296,7 +296,7 @@ export function createShipFlags(
 
   const staffMaterial = createLitVertexMaterial(`flagStaffMat_${name}`, scene);
 
-  // ===== 1. 军舰旗（仅护卫舰及以上较大型舰船挂载，位于后甲板室上方/后缘，避免飘出船尾） =====
+  // ===== 1. 军舰旗（仅护航舰及以上较大型舰船挂载，位于后甲板室上方/后缘，避免飘出船尾） =====
   const showEnsign = ship.shipClass !== "torpedoBoat" && ship.len >= 120;
   let ensignPivot: TransformNode | null = null;
   if (showEnsign) {

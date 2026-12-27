@@ -1,4 +1,4 @@
-// 护卫舰行动模式：更保守的环绕炮战。
+// 护航舰行动模式：更保守的环绕炮战。
 //
 //   1. 交战距离比鱼雷艇更远（环绕半径约 850px），站在主炮射程边缘输出；
 //   2. 全程注意与最近友舰的间距，保持在 250~550px 的「不近不远」区间；
@@ -43,7 +43,7 @@ export class FrigateAction extends SmallShipAction {
 
   private holdT = 0;
   private spacingAlly: Ship | null = null;
-  /** 护卫舰保持更远的炮战距离；用实例字段满足覆写方法的 this 使用约定 */
+  /** 护航舰保持更远的炮战距离；用实例字段满足覆写方法的 this 使用约定 */
   private readonly engageOrbitRadius = ENGAGE_ORBIT_RADIUS;
 
   override getDisplayState(): ActionDisplayState {

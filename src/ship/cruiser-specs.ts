@@ -13,7 +13,7 @@ export const LIGHT_CRUISER_SPEC: ShipClassSpec = {
   len: 272,
   wid: 44,
   maxHp: 1000,
-  // 稳健巡航：标准巡航基准 0.50 × 0.78 = 0.39（略慢于驱逐舰 0.44，略快于护卫舰 0.36）
+  // 稳健巡航：标准巡航基准 0.50 × 0.78 = 0.39（略慢于驱逐舰 0.44，略快于护航舰 0.36）
   cruiseFactor: 0.39,
   cost: 40,
   gunCooldownFactor: 1.0,
@@ -205,13 +205,13 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
   id: "heavyCruiser",
   code: "CA",
   nameKey: "ship.class.heavyCruiser",
-  actionType: "frigate",
+  actionType: "heavyCruiser",
   baseColors: { light: "#c9a7ff", dark: "#5b3b96" },
   // 较克利夫兰级轻巡（272×44）大一档，长宽比 6.20，保留舰体修长与重巡压迫感
   len: 316,
   wid: 51,
   maxHp: 1550,
-  // 稳重巡航：标准巡航基准 0.50 × 0.74 = 0.37（略慢于轻巡 0.39，快于护卫舰 0.36）
+  // 稳重巡航：标准巡航基准 0.50 × 0.74 = 0.37（略慢于轻巡 0.39，快于护航舰 0.36）
   cruiseFactor: 0.37,
   cost: 50,
   gunCooldownFactor: 1.0,
