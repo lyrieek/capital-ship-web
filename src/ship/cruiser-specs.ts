@@ -215,8 +215,8 @@ export const HEAVY_CRUISER_SPEC: ShipClassSpec = {
   cruiseFactor: 0.37,
   cost: 50,
   gunCooldownFactor: 1.0,
-  // 巴尔的摩级远程雷达/光学火控校射：第 1 轮试射散布 1.45x（偏散），第 2 轮收束至 0.52x，第 3 轮起锁定 0.34x
-  rangingScatterMultipliers: [1.45, 0.52, 0.34],
+  // 巴尔的摩级远程雷达/光学火控校射：第 1 轮试射散布 1.3x（略散），第 2 轮收束至 0.82x，第 3 轮起锁定 0.68x（明显准于轻巡 1.0x 但仍保留自然散布）
+  rangingScatterMultipliers: [1.3, 0.82, 0.68],
   // 历史巴尔的摩级 A-B / X 布局：前背负两座 + 后单座 8"/55 Mark 15 203mm 三联装主炮（全舰 9 管）
   turrets: [
     // 1号 (A)：舰首首楼甲板

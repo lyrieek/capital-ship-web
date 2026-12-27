@@ -84,6 +84,7 @@
     "torpedoAimSuffixReady": "） · 鱼雷已就绪",
     "torpedoAimSuffixMultiReady": "） · {{ready}}/{{total}} 艘已就绪",
     "torpedoAimSuffixCooldown": "） · 鱼雷冷却: {{time}}秒",
+    "noTorpedoToast": "当前舰船未装备鱼雷",
     "selectionHint": "按 Esc 暂停并查看操作帮助",
     "winnerRed": "红方胜利",
     "winnerBlue": "蓝方胜利",

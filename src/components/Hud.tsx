@@ -30,6 +30,7 @@ import {
   buildClockIcon,
   createAutoTorpedoButton,
   createCheckboxPill,
+  createHudToast,
   createSegmentedSlider,
   createTopRightStats,
   createTorpedoAimBanner,
@@ -73,9 +74,11 @@ export default function Hud({ scene, allow2x }: HudProps) {
     root.addControl(autoTorpedoBtn.tooltip);
     autoTorpedoRef.current = autoTorpedoBtn;
 
-    // 中间上方鱼雷瞄准提示
+    // 中间上方鱼雷瞄准提示与轻量 Toast
     const torpedoAimBanner = createTorpedoAimBanner();
     root.addControl(torpedoAimBanner.root);
+    const hudToast = createHudToast();
+    root.addControl(hudToast.root);
 
     // 右上角游戏时间与帧率显示：节流刷新，避免每帧触发 GUI 纹理重绘
     const engine = scene.getEngine();
@@ -162,6 +165,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
       }
 
       torpedoAimBanner.sync(tRef.current);
+      hudToast.sync(tRef.current, now);
       topRightStats.sync(getGameInstance()?.time, engine.getFps(), now);
     });
 

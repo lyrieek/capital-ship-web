@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Ship, ShipMotionTarget } from "../src/ship/ship";
 
 // oxlint-disable-next-line max-lines-per-function
 test.describe("鱼雷规避与打分索敌测试", () => {
@@ -31,7 +32,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
       const savedPorts = game.ports;
       try {
         const dodger = createShip({ name: "Dodger", team: "red", shipClass: "torpedoBoat", x: 2000, y: 2000, dir: 1 });
-        dodger.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: Math.PI / 4, vx: 42, vy: 42, dir: 1 });
+        (dodger as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: Math.PI / 4, vx: 42, vy: 42, dir: 1 });
         const enemyShooter = createShip({ name: "Shooter", team: "blue", shipClass: "torpedoBoat", x: 2400, y: 2000, dir: -1 });
         game.ships = [dodger, enemyShooter];
         game.ports = [];
@@ -99,9 +100,9 @@ test.describe("鱼雷规避与打分索敌测试", () => {
           hasThreat: threat !== null,
           hasPlanHeading: typeof plan?.heading === "number" && Number.isFinite(plan.heading),
           planSpeedValid: plan !== null && plan.speedFactor >= dodger.speedMin && plan.speedFactor <= dodger.speedMax,
-          pickedLowHpName: pickedLowHp?.name ?? null,
-          pickedSpreadName: pickedSpread?.name ?? null,
-          keptStickyName: keptSticky?.name ?? null,
+          pickedLowHpName: pickedLowHp && "name" in pickedLowHp && typeof pickedLowHp.name === "string" ? pickedLowHp.name : null,
+          pickedSpreadName: pickedSpread && "name" in pickedSpread && typeof pickedSpread.name === "string" ? pickedSpread.name : null,
+          keptStickyName: keptSticky && "name" in keptSticky && typeof keptSticky.name === "string" ? keptSticky.name : null,
           stickyBeatCloser: stickyScore > closerScore,
         };
       } finally {
@@ -173,7 +174,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
 
         // 场景 A：三发扇形齐射鱼雷袭来，持续步进 4 秒，验证进入 dodge、全程不被任意一发命中、雷过后恢复 normal
         const dodgerA = createShip({ name: "DodgerA", team: "red", shipClass: "torpedoBoat", x: 1800, y: 1800, dir: 1 });
-        dodgerA.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
+        (dodgerA as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
         const shooterA = createShip({ name: "ShooterA", team: "blue", shipClass: "torpedoBoat", x: 2600, y: 1800, dir: -1 });
         game.ships = [dodgerA, shooterA];
         game.projectiles = [
@@ -192,17 +193,19 @@ test.describe("鱼雷规避与打分索敌测试", () => {
             p.x += p.vx * dt;
             p.y += p.vy * dt;
             p.life -= dt;
-            if (p.life <= 0) p.dead = true;
-            if (!p.dead) {
-              const clear = shipCapsuleClearance(p.x, p.y, {
-                x: dodgerA.x,
-                y: dodgerA.y,
-                len: dodgerA.len,
-                wid: dodgerA.wid,
-                angle: dodgerA.angle,
-              });
-              if (clear < minClearanceA) minClearanceA = clear;
+            if (p.life <= 0) {
+              p.dead = true;
+              continue;
             }
+            if (p.dead) continue;
+            const clear = shipCapsuleClearance(p.x, p.y, {
+              x: dodgerA.x,
+              y: dodgerA.y,
+              len: dodgerA.len,
+              wid: dodgerA.wid,
+              angle: dodgerA.angle,
+            });
+            minClearanceA = Math.min(minClearanceA, clear);
           }
           if (dodgerA.state === "dodge") enteredDodgeA = true;
         }
@@ -212,7 +215,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         const dummyBoundsShip = createShip({ name: "BoundsProbe", team: "red", shipClass: "torpedoBoat", x: 1800, y: 1800, dir: 1 });
         const bounds = shipBounds(dummyBoundsShip);
         const dodgerB = createShip({ name: "DodgerB", team: "red", shipClass: "torpedoBoat", x: 1800, y: bounds.minY + 30, dir: 1 });
-        dodgerB.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
+        (dodgerB as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
         game.ships = [dodgerB, shooterA];
         game.projectiles = [makeTorp(shooterA, 2180, dodgerB.y, -120, 0)];
         const threatB = findThreat(dodgerB);
@@ -223,7 +226,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         const reefFieldC = new TerrainField([{ id: "north_reef", kind: "reef", x: 1860, y: 1690, seed: 1 }]);
         setTerrainField(reefFieldC);
         const dodgerC = createShip({ name: "DodgerC", team: "red", shipClass: "torpedoBoat", x: 1800, y: 1800, dir: 1 });
-        dodgerC.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
+        (dodgerC as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
         game.ships = [dodgerC, shooterA];
         game.projectiles = [makeTorp(shooterA, 2180, 1800, -120, 0)];
         const threatC = findThreat(dodgerC);
@@ -233,7 +236,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         // 场景 D：规避期满时若仍有新威胁雷，应立即重新规划（保持 dodge 且重置 evasionT）
         setTerrainField(null);
         const dodgerD = createShip({ name: "DodgerD", team: "red", shipClass: "torpedoBoat", x: 1800, y: 1800, dir: 1 });
-        dodgerD.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
+        (dodgerD as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
         game.ships = [dodgerD, shooterA];
         game.projectiles = [makeTorp(shooterA, 2180, 1800, -120, 0)];
         const firstThreat = findThreat(dodgerD);
@@ -302,7 +305,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         const enemyPT = createShip({ name: "Enemy-PT", team: "blue", shipClass: "torpedoBoat", x: 1500, y: 1560, dir: -1 });
         game.ships = [dd, allyCA, farEnemy, enemyPT];
         dd.actionMode.update(dd, 0.05);
-        const ddInterceptTarget = dd.target?.name ?? null;
+        const ddInterceptTarget = dd.target && "name" in dd.target && typeof dd.target.name === "string" ? dd.target.name : null;
 
         // 鱼雷就绪且面对敌方中型舰（移除鱼雷艇和己方重巡） -> 雷击突击 -> 发射后脱离
         const enemyMid = createShip({ name: "Enemy-Mid", team: "blue", shipClass: "lightCruiser", x: 1850, y: 1500, dir: -1 });
@@ -402,24 +405,26 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         game.ships = [me, blockingAlly, farEnemy];
         const intentWithAlly = me.actionMode.update(me, 0.05);
         // 友舰在右上方(y < 1500)，推离后航向 Y 分量应比无友舰时明显更偏下（或向左推开）
-        const pushesAwayFromAlly = Math.cos(intentWithAlly.heading) < Math.cos(intentNoAlly.heading) - 0.1 || Math.sin(intentWithAlly.heading) > Math.sin(intentNoAlly.heading) + 0.1;
+        const pushesAwayFromAlly =
+          Math.cos(intentWithAlly.heading) < Math.cos(intentNoAlly.heading) - 0.1 ||
+          Math.sin(intentWithAlly.heading) > Math.sin(intentNoAlly.heading) + 0.1;
 
         // 2. 锁定远处敌舰后，尚未满最短锁定时间但旁边突然贴脸另一艘敌舰 -> 立刻打破锁定应对贴脸敌舰
         me.actionMode.reset();
         game.ships = [me, farEnemy];
         me.actionMode.update(me, 0.05);
-        const initialTargetName = me.target?.name ?? null;
+        const initialTargetName = me.target && "name" in me.target && typeof me.target.name === "string" ? me.target.name : null;
 
         const ambushEnemy = createShip({ name: "Enemy-Ambush", team: "blue", shipClass: "destroyer", x: 1120, y: 1320, dir: -1 });
         game.ships = [me, farEnemy, ambushEnemy];
         me.actionMode.update(me, 0.05);
-        const switchedTargetName = me.target?.name ?? null;
+        const switchedTargetName = me.target && "name" in me.target && typeof me.target.name === "string" ? me.target.name : null;
 
         // 3. 交叉航线 CPA 避碰：两艘友舰交叉行驶（A 朝东，B 在东南朝北），推进 3 秒保持安全间距
         const shipA = createShip({ name: "CrossA", team: "red", shipClass: "destroyer", x: 1500, y: 1500, dir: 1 });
         const shipB = createShip({ name: "CrossB", team: "red", shipClass: "destroyer", x: 1680, y: 1680, dir: 1 });
-        shipA.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 55, vy: 0, dir: 1 });
-        shipB.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: -Math.PI / 2, vx: 0, vy: -55, dir: 1 });
+        (shipA as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 55, vy: 0, dir: 1 });
+        (shipB as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: -Math.PI / 2, vx: 0, vy: -55, dir: 1 });
         const distantEnemy = createShip({ name: "Enemy-East", team: "blue", shipClass: "heavyCruiser", x: 3200, y: 1500, dir: -1 });
         game.ships = [shipA, shipB, distantEnemy];
 
@@ -504,7 +509,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         // 1. 纯加减速就能躲掉的横穿鱼雷：船以 60px/s 朝东，鱼雷在前方 2.5s 处从正北向正南横穿
         // 急刹减速(0.25x)或加速冲过(1.6x)即可 0° 不转向安全通过，且 allowFire === true
         const shipA = createShip({ name: "SpeedOnly", team: "red", shipClass: "torpedoBoat", x: 1500, y: 1800, dir: 1 });
-        shipA.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
+        (shipA as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 60, vy: 0, dir: 1 });
         const shooter = createShip({ name: "Shooter", team: "blue", shipClass: "torpedoBoat", x: 1650, y: 1400, dir: -1 });
         game.ships = [shipA, shooter];
         // 鱼雷 2.5s 后到达 (1675, 1800)，保持匀速会被命中船头，急刹即可 0° 不转向轻松让过
@@ -512,7 +517,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
 
         const threatA = findThreat(shipA);
         const planA = threatA ? new DefaultEvasionBehavior().decide(shipA, threatA) : null;
-        const speedOnlyTurnDeg = planA?.heading !== undefined ? (Math.abs(angleDiff(shipA.angle, planA.heading)) * 180) / Math.PI : 999;
+        const speedOnlyTurnDeg = planA?.heading === undefined ? 999 : (Math.abs(angleDiff(shipA.angle, planA.heading)) * 180) / Math.PI;
         const speedOnlyAllowFire = planA?.allowFire === true;
         const speedOnlyChangedSpeed = planA !== null && Math.abs(planA.speedFactor - 1) >= 0.35;
 
@@ -520,7 +525,7 @@ test.describe("鱼雷规避与打分索敌测试", () => {
         const reefField = new TerrainField([{ id: "blocker_reef", kind: "reef", x: 1950, y: 1800, seed: 3 }]);
         setTerrainField(reefField);
         const shipB = createShip({ name: "BehindReef", team: "red", shipClass: "torpedoBoat", x: 1680, y: 1800, dir: 1 });
-        shipB.applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 0, vy: 0, dir: 1 });
+        (shipB as Ship as ShipMotionTarget).applyMotionStep({ dx: 0, dy: 0, dt: 0, angle: 0, vx: 0, vy: 0, dir: 1 });
         game.ships = [shipB, shooter];
         const blockedTorp = makeTorp(shooter, 2150, 1800, -120, 0);
         game.projectiles = [blockedTorp];
@@ -550,5 +555,110 @@ test.describe("鱼雷规避与打分索敌测试", () => {
     expect(result.speedOnlyChangedSpeed).toBe(true);
     expect(result.effLife).toBeLessThan(2.5);
     expect(result.noFalseAlarmBehindReef).toBe(true);
+  });
+
+  test("进阶躲雷：下沉残骸挡雷不误报、预测性反雷扭动与大船两阶段速度切换", async ({ page }) => {
+    await page.goto("/?hideHeader=1", { timeout: 10_000 });
+    await page.locator(".map-card").first().click();
+    await page.locator(".map-select-start").click();
+    await expect(page.locator(".battle-canvas")).toBeVisible({ timeout: 10_000 });
+
+    const result = await page.evaluate(async () => {
+      const { getGameInstance } = await import("/src/game/Game.ts");
+      const { findThreat } = await import("/src/ship/evasion.ts");
+      const { createShip } = await import("/src/ship/create-ship.ts");
+      const { getTerrainField, setTerrainField } = await import("/src/terrain/field.ts");
+
+      const game = getGameInstance();
+      if (!game) throw new Error("Game instance not initialized");
+
+      const savedShips = game.ships;
+      const savedProjs = game.projectiles;
+      const savedPorts = game.ports;
+      const savedField = getTerrainField();
+
+      try {
+        setTerrainField(null);
+        game.ports = [];
+
+        // 1. 下沉中的残骸挡在鱼雷路径上 -> 鱼雷必然撞残骸引爆，背后友舰不误报威胁
+        const me = createShip({ name: "BehindWreck", team: "red", shipClass: "torpedoBoat", x: 1600, y: 1800, dir: 1 });
+        const wreck = createShip({ name: "SinkingCA", team: "red", shipClass: "heavyCruiser", x: 1850, y: 1800, dir: 1 });
+        wreck.takeDamage(wreck.maxHp + 100);
+        const shooter = createShip({ name: "EnemyPT", team: "blue", shipClass: "torpedoBoat", x: 2200, y: 1800, dir: -1 });
+        game.ships = [me, wreck, shooter];
+        game.projectiles = [
+          {
+            type: "torp" as const,
+            kind: "torpedo" as const,
+            owner: shooter,
+            x: 2050,
+            y: 1800,
+            z: 0,
+            vx: -120,
+            vy: 0,
+            vz: 0,
+            r: 5,
+            dmg: 30,
+            life: 6,
+            shotDistance: 600,
+            trail: [],
+            arc: {
+              curve: { x0: 2050, y0: 1800, cx: 1800, cy: 1800, x1: 1500, y1: 1800 },
+              t: 0,
+              duration: 6,
+              zStart: 0,
+              arcHeight: 0,
+            },
+          },
+        ];
+        const wreckIsSinking = wreck.sinking;
+        const noFalseAlarmBehindWreck = findThreat(me) === null;
+
+        // 2. 预测性反雷扭动：附近有快装填完毕的敌方鱼雷艇时，航向会叠加微幅周期偏航
+        game.projectiles = [];
+        const cruiser = createShip({ name: "CA-Wiggle", team: "red", shipClass: "heavyCruiser", x: 1200, y: 1500, dir: 1 });
+        const enemyPT = createShip({ name: "PT-Ready", team: "blue", shipClass: "torpedoBoat", x: 2100, y: 1500, dir: -1 });
+        enemyPT.torpCD = 1.0;
+        game.ships = [cruiser, enemyPT];
+        const i1 = cruiser.actionMode.update(cruiser, 0.5);
+        const i2 = cruiser.actionMode.update(cruiser, 1.25);
+        const wiggleChangedHeading = Math.abs(i1.heading - i2.heading) > 0.05;
+
+        // 3. 大船两阶段规避速度切换：进入第一阶段后降速，超过 phase1Duration 后切到第二阶段加速
+        cruiser.state = "dodge";
+        cruiser.evasionHeading = Math.PI / 2;
+        cruiser.evasionSpeedFactor = 0.45;
+        cruiser.evasionPhase1Duration = 0.5;
+        cruiser.evasionPhase2SpeedFactor = 1.55;
+        cruiser.evasionDuration = 1.8;
+        cruiser.evasionT = 0;
+        cruiser.speedFactor = 1.0;
+        game.ships = [cruiser, enemyPT];
+        for (let i = 0; i < 8; i++) cruiser.update(0.05);
+        const speedDuringP1 = cruiser.speedFactor;
+        for (let i = 0; i < 16; i++) cruiser.update(0.05);
+        const speedDuringP2 = cruiser.speedFactor;
+
+        return {
+          wreckIsSinking,
+          noFalseAlarmBehindWreck,
+          wiggleChangedHeading,
+          speedDuringP1,
+          speedDuringP2,
+        };
+      } finally {
+        setTerrainField(savedField);
+        game.ships = savedShips;
+        game.projectiles = savedProjs;
+        game.ports = savedPorts;
+      }
+    });
+
+    expect(result.wreckIsSinking).toBe(true);
+    expect(result.noFalseAlarmBehindWreck).toBe(true);
+    expect(result.wiggleChangedHeading).toBe(true);
+    expect(result.speedDuringP1).toBeLessThan(0.8);
+    expect(result.speedDuringP2).toBeGreaterThan(1.1);
   });
 });

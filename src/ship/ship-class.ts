@@ -95,7 +95,7 @@ export interface ShipClassSpec {
   gunCooldownFactor: number;
   /**
    * 校射散布收束序列（对同一目标连续齐射时的散布倍率；缺省不启用，恒为 1）。
-   * 例如 [1.45, 0.52, 0.34] 表示首轮试射散布较差，第二轮显著收束，第三轮起进入锁定精准齐射；
+   * 例如 [1.3, 0.82, 0.68] 表示首轮试射散布略散，第二轮开始收束，第三轮起进入锁定精准齐射；
    * 切换目标或脱战超时后重置回首轮。
    */
   rangingScatterMultipliers?: readonly number[];

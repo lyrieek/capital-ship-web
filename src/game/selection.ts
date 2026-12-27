@@ -296,11 +296,11 @@ export function bindPointerInput(scene: Scene, selection: ShipSelection, options
   };
 }
 
-// F 键：对当前选择执行一次攻击指令
+// F 键：对当前选择执行一次攻击指令（兼容中文输入法，优先匹配物理键码 KeyF）
 export function bindAttackKey(scene: Scene, attack: () => void): void {
   scene.onKeyboardObservable.add((info) => {
     if (info.type !== KeyboardEventTypes.KEYDOWN) return;
-    if (info.event.repeat || info.event.key.toLowerCase() !== "f") return;
+    if (info.event.repeat || (info.event.code !== "KeyF" && info.event.key.toLowerCase() !== "f")) return;
 
     info.event.preventDefault();
     attack();

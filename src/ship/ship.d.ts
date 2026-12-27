@@ -196,6 +196,9 @@ export interface Ship extends ShipConfig {
   evasionBehavior: EvasionBehavior;
   // 本次规避的速度系数 / 持续时间 / 横向幅度
   evasionSpeedFactor: number;
+  // 可选两阶段规避：第一阶段时长与第二阶段速度系数（先减速快转、再加速穿隙）
+  evasionPhase1Duration: number;
+  evasionPhase2SpeedFactor: number | null;
   evasionDuration: number;
   evasionAmplitude: number;
   // X方向速度

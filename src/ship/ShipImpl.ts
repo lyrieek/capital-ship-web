@@ -128,6 +128,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
 
   evasionBehavior: EvasionBehavior;
   evasionSpeedFactor: number;
+  evasionPhase1Duration: number;
+  evasionPhase2SpeedFactor: number | null;
   evasionDuration: number;
   evasionAmplitude: number;
 
@@ -196,6 +198,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
 
     this.evasionBehavior = cfg.evasionBehavior ?? new DefaultEvasionBehavior();
     this.evasionSpeedFactor = 0.65;
+    this.evasionPhase1Duration = 0;
+    this.evasionPhase2SpeedFactor = null;
     this.evasionDuration = 0.85;
     this.evasionAmplitude = 42;
   }
@@ -283,6 +287,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
     this.evasionHeading = plan.heading ?? null;
     this.evasionAllowFire = plan.allowFire === true;
     this.evasionSpeedFactor = plan.speedFactor;
+    this.evasionPhase1Duration = plan.phase1Duration ?? 0;
+    this.evasionPhase2SpeedFactor = plan.phase2SpeedFactor ?? null;
     this.evasionDuration = plan.duration;
     this.evasionAmplitude = plan.amplitude;
     this.state = "dodge";
@@ -316,7 +322,11 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
       }
 
       if (this.state === "dodge") {
-        steerToHeading(this, computeEvasionHeading(this), this.evasionSpeedFactor, dt, {
+        const activeSpeed =
+          this.evasionPhase2SpeedFactor !== null && this.evasionT >= this.evasionPhase1Duration
+            ? this.evasionPhase2SpeedFactor
+            : this.evasionSpeedFactor;
+        steerToHeading(this, computeEvasionHeading(this), activeSpeed, dt, {
           bounce: true,
           useTurnFatigue: true,
           emergency: true,
@@ -330,6 +340,8 @@ export class ShipImpl implements ShipMotionTarget, TurretHost, TorpedoHost {
             this.state = "normal";
             this.evasionHeading = null;
             this.evasionAllowFire = false;
+            this.evasionPhase1Duration = 0;
+            this.evasionPhase2SpeedFactor = null;
           }
         }
       } else {

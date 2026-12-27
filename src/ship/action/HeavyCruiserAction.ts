@@ -102,7 +102,8 @@ export class HeavyCruiserAction extends SmallShipAction {
     if (this.phase === "approach") {
       // 斜向逼近，提前摆出齐射角避免船头直冲
       const heading = bearing + this.orbitSide * 0.45;
-      return this.applySituationalAwareness(ship, { heading, speedFactor: CA_APPROACH_SPEED }, orbitRadius);
+      const wiggled = this.applyAntiTorpedoWiggle(ship, { heading, speedFactor: CA_APPROACH_SPEED }, dt);
+      return this.applySituationalAwareness(ship, wiggled, orbitRadius);
     }
 
     const heading = this.broadsideHeading(bearing, distance, orbitRadius);
@@ -115,7 +116,8 @@ export class HeavyCruiserAction extends SmallShipAction {
       error > 0
         ? Math.min(CA_ENGAGE_MAX_SPEED, CA_ENGAGE_BASE_SPEED + (error / orbitRadius) * 0.25)
         : Math.max(CA_ENGAGE_MIN_SPEED, CA_ENGAGE_BASE_SPEED + (error / orbitRadius) * 0.12);
-    return this.applySituationalAwareness(ship, { heading, speedFactor }, orbitRadius);
+    const wiggled = this.applyAntiTorpedoWiggle(ship, { heading, speedFactor }, dt);
+    return this.applySituationalAwareness(ship, wiggled, orbitRadius);
   }
 
   /** 沉稳阶段机：减少频繁进入 loop 打断校射，进入交战时优先选抢 T 字横头的一侧 */

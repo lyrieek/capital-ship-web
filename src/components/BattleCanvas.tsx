@@ -5,6 +5,7 @@ import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultipli
 import { endPerfFrame, recordSimSample } from "../game/perf";
 import { disposeRender, getShipSelection, initRender, resizeRender, renderGame, getRestrictError } from "../game/render";
 import { panCameraBy, scenePointToWorld, getCameraFocus, setCameraFocus } from "../game/camera-focus";
+import { clearHudToast, showHudToast } from "../game/hud-toast";
 import { cancelTorpedoAim, confirmTorpedoAim, enterTorpedoAim, isTorpedoAiming } from "../game/torpedo-aim";
 import type { Ship } from "../ship/ship";
 import { setTerrainField } from "../terrain";
@@ -54,7 +55,30 @@ import Model from "./Model";
 
 // Keyboard viewport panning: WASD and arrow keys, in world units per second.
 const PAN_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
+const CODE_TO_KEY: Record<string, string> = {
+  KeyW: "w",
+  KeyA: "a",
+  KeyS: "s",
+  KeyD: "d",
+  KeyE: "e",
+  KeyV: "v",
+  KeyT: "t",
+  ArrowUp: "arrowup",
+  ArrowDown: "arrowdown",
+  ArrowLeft: "arrowleft",
+  ArrowRight: "arrowright",
+  Escape: "escape",
+  Pause: "pause",
+  F2: "f2",
+  ShiftLeft: "shift",
+  ShiftRight: "shift",
+};
+const NO_TORPEDO_TOAST_THROTTLE_MS = 10_000;
 const PAN_SPEED = 760;
+
+function resolveShortcutKey(event: KeyboardEvent): string {
+  return CODE_TO_KEY[event.code] ?? event.key.toLowerCase();
+}
 const KEY_ROTATE_SPEED = 1.2;
 const MIDDLE_ORBIT_YAW_SENSITIVITY = 0.0034;
 const MIDDLE_ORBIT_PITCH_SENSITIVITY = 0.0028;
@@ -208,12 +232,12 @@ function attachKeyboardControls(
   onManualTorpedo: () => void,
 ): () => void {
   const handleKeyDown = (event: KeyboardEvent) => {
-    const key = event.key.toLowerCase();
+    const key = resolveShortcutKey(event);
     if (isEditableTarget(event.target)) return;
     // Don't swallow browser shortcuts like Ctrl+D / Cmd+W.
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-    if (!event.repeat && (key === "escape" || key === "pause" || event.code === "Pause")) {
+    if (!event.repeat && (key === "escape" || key === "pause")) {
       onTogglePause(event);
       return;
     }
@@ -263,7 +287,7 @@ function attachKeyboardControls(
     panKeys.add(key);
   };
   const handleKeyUp = (event: KeyboardEvent) => {
-    const key = event.key.toLowerCase();
+    const key = resolveShortcutKey(event);
     panKeys.delete(key);
     if (key === "a") rotateState.left = false;
     if (key === "d") rotateState.right = false;
@@ -369,7 +393,8 @@ function BattleStage({ map, fleets, enablePorts, onRematch, onChangeMap }: Battl
 
   // 对局生命周期：只在切换地图 / 编队时重建 Game 与地形数据
   useEffect(() => {
-    // 新对局：清掉上一局的结算快照，避免面板闪回旧记录
+    // 新对局：清掉上一局的结算快照与提示状态，避免面板闪回旧记录
+    clearHudToast(true);
     gameOverRef.current = false;
     winnerTeamRef.current = null;
     pausedRef.current = false;
@@ -472,7 +497,7 @@ function BattleStage({ map, fleets, enablePorts, onRematch, onChangeMap }: Battl
           return;
         }
         if (isUiBlocking()) return;
-        if (event.key.toLowerCase() === "escape" && getShipCameraTarget()) {
+        if (resolveShortcutKey(event) === "escape" && getShipCameraTarget()) {
           event.preventDefault();
           cancelTorpedoAim();
           setShipCameraTarget(null);
@@ -494,13 +519,14 @@ function BattleStage({ map, fleets, enablePorts, onRematch, onChangeMap }: Battl
           return;
         }
         const shipTarget = getShipCameraTarget() as Ship | null;
-        if (shipTarget) {
-          enterTorpedoAim([shipTarget], aim.x, aim.y);
-          return;
+        const candidates = shipTarget ? [shipTarget] : (getShipSelection()?.list ?? []);
+        const enterResult = enterTorpedoAim(candidates, aim.x, aim.y);
+        if (enterResult === "no-torpedo") {
+          showHudToast("hud.noTorpedoToast", {
+            throttleKey: "no-torpedo",
+            throttleMs: NO_TORPEDO_TOAST_THROTTLE_MS,
+          });
         }
-        const activeSelection = getShipSelection();
-        if (!activeSelection) return;
-        enterTorpedoAim(activeSelection.list, aim.x, aim.y);
       },
     );
 

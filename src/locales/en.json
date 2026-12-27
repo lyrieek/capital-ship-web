@@ -84,6 +84,7 @@
     "torpedoAimSuffixReady": ") · Ready",
     "torpedoAimSuffixMultiReady": ") · {{ready}}/{{total}} Ready",
     "torpedoAimSuffixCooldown": ") · Cooldown: {{time}}s",
+    "noTorpedoToast": "Selected ship has no torpedoes",
     "selectionHint": "Press Esc to pause and view controls",
     "winnerRed": "Red Victory",
     "winnerBlue": "Blue Victory",

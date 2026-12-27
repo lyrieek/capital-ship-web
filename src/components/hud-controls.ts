@@ -1,5 +1,6 @@
 import { Control, Ellipse, Rectangle, StackPanel, TextBlock } from "@babylonjs/gui";
 import type { TFunction } from "i18next";
+import { getActiveHudToast } from "../game/hud-toast";
 import { getTorpedoAimShips, isTorpedoAiming, isTorpedoCancelHintPulsing } from "../game/torpedo-aim";
 import { setHudControlHovered } from "../game/ui-state";
 
@@ -662,6 +663,56 @@ export function createTorpedoAimBanner(): TorpedoAimBannerHandle {
       cancel.fontSize = pulsing ? 16.5 : 14.5;
       banner.color = ready ? "rgba(52, 211, 153, 0.55)" : "rgba(251, 191, 36, 0.45)";
       if (!banner.isVisible) banner.isVisible = true;
+    },
+  };
+}
+
+export interface HudToastHandle {
+  root: Rectangle;
+  sync: (t: TFunction, now: number) => void;
+}
+
+/** 创建并管理屏幕上方轻量 Toast 提示条 */
+export function createHudToast(): HudToastHandle {
+  const toast = new Rectangle("hudToast");
+  toast.adaptWidthToChildren = true;
+  toast.height = "34px";
+  toast.cornerRadius = 7;
+  toast.thickness = 1;
+  toast.color = "rgba(251, 191, 36, 0.55)";
+  toast.background = "rgba(18, 28, 42, 0.88)";
+  toast.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_CENTER;
+  toast.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
+  toast.top = "14px";
+  toast.paddingLeft = "20px";
+  toast.paddingRight = "20px";
+  toast.isVisible = false;
+  toast.isHitTestVisible = false;
+  toast.isPointerBlocker = false;
+
+  const label = new TextBlock("hudToastText", "");
+  label.color = "#fde68a";
+  label.fontFamily = "system-ui, sans-serif";
+  label.fontSize = 14.5;
+  label.fontWeight = "600";
+  label.resizeToFit = true;
+  label.height = "34px";
+  label.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_CENTER;
+  label.isHitTestVisible = false;
+  toast.addControl(label);
+
+  return {
+    root: toast,
+    sync(t: TFunction, now: number) {
+      const active = getActiveHudToast(now);
+      if (!active) {
+        if (toast.isVisible) toast.isVisible = false;
+        return;
+      }
+      label.text = t(active.messageKey);
+      toast.top = isTorpedoAiming() ? "58px" : "14px";
+      toast.alpha = active.alpha;
+      if (!toast.isVisible) toast.isVisible = true;
     },
   };
 }

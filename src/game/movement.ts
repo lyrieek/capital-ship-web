@@ -20,6 +20,8 @@ export function issueSailOrder(ship: Ship, x: number, y: number): void {
   ship.evasionT = 0;
   ship.evasionHeading = null;
   ship.evasionAllowFire = false;
+  ship.evasionPhase1Duration = 0;
+  ship.evasionPhase2SpeedFactor = null;
   ship.target = null;
   ship.turnFatigue = 0;
   ship.stuckT = 0;

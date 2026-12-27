@@ -4,15 +4,16 @@
  * 当前所有舰船缺省使用 DefaultEvasionBehavior。
  *
  * 现在的规避是「分层多候选轨迹前向推演」：
- *   1. 按舰船长度自适应预警时间窗，并用地形碰撞截断鱼雷有效寿命（必然撞礁的雷不误报）；
+ *   1. 按舰船长度自适应预警时间窗，并用地形与下沉残骸截断鱼雷有效寿命（必然撞礁/撞残骸的雷不误报）；
  *   2. 构造分层候选机动：
- *      - 第一优先：纯加减速不转向（急刹 0.25x / 减速 / 保持 / 全速），躲雷期间不停火；
+ *      - 第一优先：纯加减速不转向（急刹 0.1x / 减速 / 保持 / 全速），躲雷期间不停火；
  *      - 第二优先：小角度微调（±18°）配合加减速，躲雷期间同样不停火；
  *      - 地形掩体：附近有礁石/岛屿且时机允许时，生成「绕入礁石拐角阴影区」候选；
- *      - 大舵机动：相对当前航向的左/右舷转向 + 迎/顺雷梳雷；
- *   3. 对每个候选按本舰真实航速、紧急加减速与转弯速率做前向物理推演，
- *      同时检查同轮齐射及附近全部鱼雷（含撞礁截断）、地形、边界与友舰净空；
- *   4. 优先选能安全脱离且代价最低（能纯变速绝不转向、能微调绝不大甩头）的方案。
+ *      - 雷扇穿插：多发扇形来袭时，找出相邻两雷间最宽空隙中线精准穿插；
+ *      - 大船两阶段机动：舰长 ≥ 180px 时增加「先减速快转、再加速穿出」复合候选；
+ *      - 常规大舵：相对当前航向的左/右舷转向 + 迎/顺雷梳雷；
+ *   3. 对每个候选按本舰真实航速、紧急加减速与转弯速率做前向物理推演；
+ *   4. 优先选安全脱离且代价最低的方案，同级安全方案偏向保持射界与友舰编队的战术有利侧。
  */
 import type { Bounds, Ship, ThreatItem } from "./ship";
 import { shipBounds } from "./bounds";
@@ -30,6 +31,9 @@ export interface EvasionPlan {
   allowFire?: boolean;
   // 规避阶段的速度系数（相对基础航速）
   speedFactor: number;
+  // 可选两阶段规避：第一阶段时长与第二阶段速度系数（先减速快转，再加速穿隙）
+  phase1Duration?: number;
+  phase2SpeedFactor?: number;
   // 规避阶段持续时间（秒），到期重新评估或回正
   duration: number;
   // 估算规避幅度（像素，兼容旧接口）
@@ -78,6 +82,11 @@ const GENTLE_TURN_MAX = (22 * Math.PI) / 180;
 const SPEED_ONLY_BONUS = 240;
 const GENTLE_TURN_BONUS = 100;
 const TERRAIN_COVER_BONUS = 30;
+// 大船两阶段机动阈值（舰长 ≥ 180px，驱逐舰/巡洋舰）
+const TWO_PHASE_MIN_LEN = 180;
+const TWO_PHASE_P1_DURATION = 0.75;
+const TWO_PHASE_P1_SPEED = 0.45;
+const TWO_PHASE_P2_SPEED = 1.55;
 // 礁石拐角掩体探测参数
 const TERRAIN_COVER_SENSE_DIST = 360;
 const TERRAIN_COVER_TIME_MARGIN = 0.35;
@@ -98,7 +107,7 @@ export const DEFAULT_EVASION_PLAN: EvasionPlan = {
 /**
  * 按舰长自适应计算预警时间窗（秒）：
  *   - 鱼雷艇 (len=100) ≈ 3.0s，避免过早停火规避；
- *   - 护航舰 (len=156) ≈ 3.6s；
+ *   - 护卫舰 (len=156) ≈ 3.6s；
  *   - 驱逐舰 (len=194) ≈ 4.0s；
  *   - 轻巡   (len=272) ≈ 4.9s；
  *   - 重巡   (len=316) ≈ 5.4s，大船转向慢需要更早起舵。
@@ -107,30 +116,50 @@ export function threatWindowForShip(ship: Ship): number {
   return clamp(BASE_THREAT_WINDOW + ((ship.len - REF_SHIP_LEN) / 200) * 2.2, MIN_THREAT_WINDOW, MAX_THREAT_WINDOW);
 }
 
+/** 收集场上正在下沉的残骸（下沉舰体仍可拦截鱼雷，可作为临时盾牌） */
+function collectSinkingWrecks(): Ship[] {
+  const game = getGameInstance();
+  if (!game) return [];
+  const wrecks: Ship[] = [];
+  for (const s of game.ships) {
+    if (s.sinking) wrecks.push(s);
+  }
+  return wrecks;
+}
+
 /**
- * 计算鱼雷在地形截断后的有效寿命（秒）：
- * 鱼雷撞上岛屿/礁石会提前引爆消失，提前截断可消除假警报，
- * 也能让轨迹推演自然识别「躲到礁石拐角后面」的安全收益。
+ * 计算鱼雷在地形与下沉残骸截断后的有效寿命（秒）：
+ * 鱼雷撞上岛屿/礁石或下沉残骸会提前引爆消失，提前截断可消除假警报，
+ * 也能让轨迹推演自然识别「躲到礁石拐角或残骸背后」的安全收益。
  */
-export function computeTorpedoEffectiveLife(p: Projectile, field: TerrainField | null, maxWindow: number): number {
+export function computeTorpedoEffectiveLife(
+  p: Projectile,
+  field: TerrainField | null,
+  maxWindow: number,
+  sinkingWrecks: readonly Ship[] = [],
+): number {
   const limit = Math.min(p.life, maxWindow);
-  if (!field || limit <= 0) return limit;
+  if ((!field && sinkingWrecks.length === 0) || limit <= 0) return limit;
   const steps = Math.ceil(limit / SIM_DT);
   for (let i = 1; i <= steps; i++) {
     const t = Math.min(i * SIM_DT, limit);
-    if (field.isBlockedCircle(p.x + p.vx * t, p.y + p.vy * t, p.r)) {
-      return t;
+    const px = p.x + p.vx * t;
+    const py = p.y + p.vy * t;
+    if (field?.isBlockedCircle(px, py, p.r)) return t;
+    for (const wreck of sinkingWrecks) {
+      if (shipCapsuleClearance(px, py, wreck) <= p.r) return t;
     }
   }
   return limit;
 }
 
-// 收集所有「会在本舰预警时间窗内、且撞礁前命中本舰」的鱼雷（按舰体胶囊判定）
+// 收集所有「会在本舰预警时间窗内、且撞礁/撞残骸前命中本舰」的鱼雷（按舰体胶囊判定）
 export function collectThreats(ship: Ship): ThreatItem[] {
   const game = getGameInstance();
   if (!game) return [];
   const window = threatWindowForShip(ship);
   const field = getTerrainField();
+  const wrecks = collectSinkingWrecks();
   const threats: ThreatItem[] = [];
   for (const p of game.projectiles) {
     if (p.owner === ship || p.kind !== "torpedo" || p.dead || p.fade !== undefined) continue;
@@ -143,8 +172,7 @@ export function collectThreats(ship: Ship): ThreatItem[] {
     const t = -(rx * rvx + ry * rvy) / vv;
     const maxT = Math.min(window, p.life);
     if (t < 0 || t > maxT) continue;
-    // 鱼雷在到达本舰前就会撞地形提前引爆，不构成真实威胁
-    const effectiveLife = computeTorpedoEffectiveLife(p, field, maxT);
+    const effectiveLife = computeTorpedoEffectiveLife(p, field, maxT, wrecks);
     if (t > effectiveLife) continue;
     const miss = Math.hypot(rx + rvx * t, ry + rvy * t);
     const px = p.x + p.vx * t;
@@ -184,8 +212,8 @@ interface TorpedoSnapshot {
   effectiveLife: number;
 }
 
-/** 收集附近全部可能构成碰撞风险的存活鱼雷（含同轮齐射中的其他鱼雷与撞礁截断寿命） */
-function collectNearbyTorpedoes(ship: Ship, window: number, field: TerrainField | null): TorpedoSnapshot[] {
+/** 收集附近全部可能构成碰撞风险的存活鱼雷（含同轮齐射中的其他鱼雷与撞礁/撞残骸截断寿命） */
+function collectNearbyTorpedoes(ship: Ship, window: number, field: TerrainField | null, wrecks: readonly Ship[]): TorpedoSnapshot[] {
   const game = getGameInstance();
   if (!game) return [];
   const maxDist = window * 180 + ship.len + 260;
@@ -199,7 +227,7 @@ function collectNearbyTorpedoes(ship: Ship, window: number, field: TerrainField 
     list.push({
       p,
       dangerRadius: getWeaponSpec(p.type).dangerRadius,
-      effectiveLife: computeTorpedoEffectiveLife(p, field, window),
+      effectiveLife: computeTorpedoEffectiveLife(p, field, window, wrecks),
     });
   }
   return list;
@@ -208,7 +236,9 @@ function collectNearbyTorpedoes(ship: Ship, window: number, field: TerrainField 
 interface ManeuverCandidate {
   heading: number;
   speedFactor: number;
-  /** 是否为「梳雷」（与来袭鱼雷方向平行） */
+  phase1Duration?: number;
+  phase2SpeedFactor?: number;
+  /** 是否为「梳雷」（与来袭鱼雷方向平行或对准雷扇空隙） */
   isCombing: boolean;
   /** 是否为「礁石/岛屿拐角掩体」机动 */
   isTerrainCover: boolean;
@@ -226,11 +256,7 @@ function hasCoverExit(field: TerrainField, bounds: Bounds, x: number, y: number,
   return false;
 }
 
-/**
- * 探测附近礁石/岛屿拐角掩体：
- * 当附近有礁石、且能在鱼雷到达前绕入其「背雷阴影区」并且不会钻死胡同时，
- * 生成至多 2 个掩体候选航向交由物理推演验证。
- */
+/** 探测附近礁石/岛屿拐角掩体，生成至多 2 个掩体候选航向交由物理推演验证 */
 function buildTerrainCoverCandidates(ship: Ship, primary: ThreatItem, field: TerrainField | null, bounds: Bounds): ManeuverCandidate[] {
   if (!field) return [];
   const radius = ship.wid / 2 + TERRAIN_MARGIN;
@@ -245,7 +271,6 @@ function buildTerrainCoverCandidates(ship: Ship, primary: ThreatItem, field: Ter
     const turnTime = Math.abs(offset) / (P.turnRate * SIM_TURN_EFFICIENCY);
     for (const dist of TERRAIN_COVER_PROBE_DISTS) {
       const arriveTime = turnTime + dist / Math.max(20, maxSpeed);
-      // 时机判断：必须比鱼雷命中留出足够舵机余量，避免船头刚进掩体船尾还在外吃雷
       if (arriveTime > primary.t - TERRAIN_COVER_TIME_MARGIN) continue;
 
       const cx = ship.x + Math.cos(heading) * dist;
@@ -255,7 +280,6 @@ function buildTerrainCoverCandidates(ship: Ship, primary: ThreatItem, field: Ter
       if (field.isPathBlocked(ship.x, ship.y, heading, dist, radius)) continue;
       if (!hasCoverExit(field, bounds, cx, cy, heading, radius)) continue;
 
-      // 验证在 arriveTime 时刻，鱼雷到落点的视线是否被礁石/岛屿真正挡住
       const tx = primary.p.x + primary.p.vx * arriveTime;
       const ty = primary.p.y + primary.p.vy * arriveTime;
       const dx = cx - tx;
@@ -279,10 +303,47 @@ function buildTerrainCoverCandidates(ship: Ship, primary: ThreatItem, field: Ter
   }));
 }
 
-/** 构造分层候选规避机动：纯加减速 > 小角度微调 > 礁石拐角掩体 > 左/右舷大转向与梳雷 */
+/**
+ * 雷扇空隙穿插候选（Gap Threading）：
+ * 面对同群多发扇形鱼雷，按航向排序找出相邻两雷之间最宽夹角的中线，
+ * 针对性生成迎向/顺向穿隙候选，避免只取平均角度反而撞上正中精准弹。
+ */
+function buildGapThreadingCandidates(torpedoes: readonly TorpedoSnapshot[], primary: ThreatItem): ManeuverCandidate[] {
+  if (torpedoes.length < 2) return [];
+  const baseAngle = Math.atan2(primary.p.vy, primary.p.vx);
+  const offsets: number[] = [];
+  for (const item of torpedoes) {
+    if (Math.hypot(item.p.vx, item.p.vy) < 1) continue;
+    const diff = angleDiff(baseAngle, Math.atan2(item.p.vy, item.p.vx));
+    // 只聚合与主威胁方向夹角在 60° 内的同扇区鱼雷
+    if (Math.abs(diff) <= Math.PI / 3) offsets.push(diff);
+  }
+  if (offsets.length < 2) return [];
+  offsets.sort((a, b) => a - b);
+
+  let bestGap = 0;
+  let bestMid = 0;
+  for (let i = 0; i < offsets.length - 1; i++) {
+    const gap = offsets[i + 1] - offsets[i];
+    if (gap > bestGap) {
+      bestGap = gap;
+      bestMid = (offsets[i] + offsets[i + 1]) / 2;
+    }
+  }
+  if (bestGap < (3 * Math.PI) / 180) return [];
+
+  const gapHeading = baseAngle + bestMid;
+  return [
+    { heading: gapHeading + Math.PI, speedFactor: 1.15, isCombing: true, isTerrainCover: false },
+    { heading: gapHeading, speedFactor: 1.5, isCombing: true, isTerrainCover: false },
+  ];
+}
+
+/** 构造分层候选规避机动：纯加减速 > 小角度微调 > 礁石掩体 > 雷扇穿插 / 两阶段 / 大舵转向 */
 function buildManeuverCandidates(
   ship: Ship,
   threats: ThreatItem[],
+  torpedoes: readonly TorpedoSnapshot[],
   primary: ThreatItem,
   field: TerrainField | null,
   bounds: Bounds,
@@ -309,12 +370,37 @@ function buildManeuverCandidates(
     { heading: cur - 115 * deg, speedFactor: 0.85, isCombing: false, isTerrainCover: false },
   ];
 
-  // 4. 礁石/岛屿拐角掩体候选（时机允许时绕进背雷阴影区）
+  // 4. 大船两阶段机动：先压低速度缩小转弯半径甩头，对准后全速冲出雷线
+  if (ship.len >= TWO_PHASE_MIN_LEN) {
+    candidates.push(
+      {
+        heading: cur + 75 * deg,
+        speedFactor: TWO_PHASE_P1_SPEED,
+        phase1Duration: TWO_PHASE_P1_DURATION,
+        phase2SpeedFactor: TWO_PHASE_P2_SPEED,
+        isCombing: false,
+        isTerrainCover: false,
+      },
+      {
+        heading: cur - 75 * deg,
+        speedFactor: TWO_PHASE_P1_SPEED,
+        phase1Duration: TWO_PHASE_P1_DURATION,
+        phase2SpeedFactor: TWO_PHASE_P2_SPEED,
+        isCombing: false,
+        isTerrainCover: false,
+      },
+    );
+  }
+
+  // 5. 礁石/岛屿拐角掩体候选 & 雷扇最宽空隙穿插候选
   for (const cover of buildTerrainCoverCandidates(ship, primary, field, bounds)) {
     candidates.push(cover);
   }
+  for (const gap of buildGapThreadingCandidates(torpedoes, primary)) {
+    candidates.push(gap);
+  }
 
-  // 5. 计算主威胁群的平均鱼雷航向，加入「迎雷梳雷」和「顺雷梳雷」
+  // 6. 主威胁平均航向的迎雷/顺雷梳雷
   let sumVx = 0;
   let sumVy = 0;
   for (const th of threats) {
@@ -343,9 +429,12 @@ interface SimulationResult {
   allyPenalty: number;
   clearTime: number;
   displacement: number;
+  endX: number;
+  endY: number;
+  endAngle: number;
 }
 
-/** 对单个候选机动做前向物理推演，评估全程最小鱼雷净空、地形/边界安全性与脱离时刻 */
+/** 对单个候选机动做前向物理推演，评估全程最小鱼雷净空、地形/边界安全性与推演终点姿态 */
 function simulateManeuver(
   ship: Ship,
   cand: ManeuverCandidate,
@@ -360,7 +449,9 @@ function simulateManeuver(
   let angle = ship.angle;
   let speedFactor = ship.speedFactor;
   const effectiveMinSpeed = Math.min(ship.speedMin, EMERGENCY_MIN_SPEED);
-  const targetSpeed = clamp(cand.speedFactor, effectiveMinSpeed, ship.speedMax);
+  const p1Speed = clamp(cand.speedFactor, effectiveMinSpeed, ship.speedMax);
+  const p2Speed = cand.phase2SpeedFactor === undefined ? p1Speed : clamp(cand.phase2SpeedFactor, effectiveMinSpeed, ship.speedMax);
+  const p1Dur = cand.phase1Duration ?? 0;
   const maxTurnStep = P.turnRate * SIM_TURN_EFFICIENCY * SIM_DT;
   const terrainRadius = ship.wid / 2 + TERRAIN_MARGIN;
 
@@ -372,6 +463,7 @@ function simulateManeuver(
   const steps = Math.max(1, Math.ceil(simDuration / SIM_DT));
   for (let i = 1; i <= steps; i++) {
     const t = i * SIM_DT;
+    const targetSpeed = cand.phase2SpeedFactor !== undefined && t >= p1Dur ? p2Speed : p1Speed;
     speedFactor = approachValue(speedFactor, targetSpeed, ship.accelRate * EMERGENCY_ACCEL_MULT * SIM_DT);
     angle = approachAngle(angle, cand.heading, maxTurnStep);
     const stepSpeed = P.moveSpeed * ship.cruiseFactor * speedFactor;
@@ -388,7 +480,6 @@ function simulateManeuver(
     }
 
     for (const item of torpedoes) {
-      // 鱼雷已耗尽或已提前撞礁引爆
       if (t > item.effectiveLife) continue;
       const px = item.p.x + item.p.vx * t;
       const py = item.p.y + item.p.vy * t;
@@ -397,7 +488,6 @@ function simulateManeuver(
       if (clearance < CLEAR_MARGIN * 1.6) lastDangerT = t;
     }
 
-    // 轻度惩罚贴近友舰的轨迹，减少同队双船躲雷互撞
     for (const ally of allies) {
       const ax = ally.x + ally.vx * t;
       const ay = ally.y + ally.vy * t;
@@ -415,11 +505,47 @@ function simulateManeuver(
     allyPenalty,
     clearTime: Math.max(MIN_EVASION_DURATION, lastDangerT + 0.25),
     displacement: Math.hypot(x - ship.x, y - ship.y),
+    endX: x,
+    endY: y,
+    endAngle: angle,
   };
 }
 
+/** 战术有利侧加分：同为安全方案时，优先保持主炮侧舷射界、远离其他敌舰贴脸、兼顾友舰编队 */
+function computeTacticalBonus(ship: Ship, sim: SimulationResult, enemies: readonly Ship[], nearestAlly: Ship | null): number {
+  let bonus = 0;
+
+  // 1. 保持对当前目标的侧舷主炮射界（35°~145°），避免躲完背对战场
+  if (ship.target?.alive) {
+    const bearingToTarget = Math.atan2(ship.target.y - sim.endY, ship.target.x - sim.endX);
+    const rel = Math.abs(angleDiff(sim.endAngle, bearingToTarget));
+    if (rel >= (35 * Math.PI) / 180 && rel <= (145 * Math.PI) / 180) {
+      bonus += 12;
+    }
+  }
+
+  // 2. 避免躲避终点贴脸冲进敌舰怀里
+  for (const enemy of enemies) {
+    const d = Math.hypot(enemy.x - sim.endX, enemy.y - sim.endY);
+    if (d < 320) {
+      bonus -= ((320 - d) / 320) * 18;
+    }
+  }
+
+  // 3. 原本在友舰编队附近时，略微偏好不脱离友舰
+  if (nearestAlly) {
+    const curDist = Math.hypot(nearestAlly.x - ship.x, nearestAlly.y - ship.y);
+    const endDist = Math.hypot(nearestAlly.x - sim.endX, nearestAlly.y - sim.endY);
+    if (curDist <= 550 && endDist <= curDist + 40) {
+      bonus += 6;
+    }
+  }
+
+  return bonus;
+}
+
 /** 综合评价候选机动得分：安全脱险与不撞地形/边界为硬优先，其次纯加减速 > 微调 > 掩体/大转向 */
-function scoreCandidate(ship: Ship, cand: ManeuverCandidate, sim: SimulationResult): number {
+function scoreCandidate(ship: Ship, cand: ManeuverCandidate, sim: SimulationResult, enemies: readonly Ship[], nearestAlly: Ship | null): number {
   const safe = sim.minClearance >= CLEAR_MARGIN;
   const turnAbs = Math.abs(angleDiff(ship.angle, cand.heading));
   const turnCost = turnAbs * 22;
@@ -431,7 +557,6 @@ function scoreCandidate(ship: Ship, cand: ManeuverCandidate, sim: SimulationResu
   if (safe) {
     score += 10_000;
     score += Math.min(sim.minClearance, SCORE_CLEARANCE_CAP) * 0.9;
-    // 分层优先级：能纯加减速躲掉的绝不转向；能小幅微调躲掉的绝不大甩头
     if (turnAbs <= SPEED_ONLY_MAX_TURN) {
       score += SPEED_ONLY_BONUS - speedChangeCost;
     } else if (turnAbs <= GENTLE_TURN_MAX) {
@@ -439,9 +564,8 @@ function scoreCandidate(ship: Ship, cand: ManeuverCandidate, sim: SimulationResu
     } else {
       score -= turnCost;
     }
-    score += combingBonus + coverBonus;
+    score += combingBonus + coverBonus + computeTacticalBonus(ship, sim, enemies, nearestAlly);
   } else {
-    // 无法完全脱离时，以最大净空为主（两害相权取其轻）
     score += sim.minClearance * 25 - turnCost * 0.25;
   }
 
@@ -456,8 +580,9 @@ export class DefaultEvasionBehavior implements EvasionBehavior {
   decide(ship: Ship, threat: ThreatItem): EvasionPlan | null {
     const window = threatWindowForShip(ship);
     const field = getTerrainField();
+    const wrecks = collectSinkingWrecks();
     const threats = collectThreats(ship);
-    const torpedoes = collectNearbyTorpedoes(ship, window, field);
+    const torpedoes = collectNearbyTorpedoes(ship, window, field, wrecks);
 
     if (torpedoes.length === 0) {
       const torpAngle = Math.atan2(threat.p.vy, threat.p.vx);
@@ -474,22 +599,34 @@ export class DefaultEvasionBehavior implements EvasionBehavior {
     const bounds = shipBounds(ship);
     const game = getGameInstance();
     const allies: Ship[] = [];
+    const enemies: Ship[] = [];
+    let nearestAlly: Ship | null = null;
+    let nearestAllyDist = Infinity;
     if (game) {
       const allySense = ship.len * 3 + 280;
       for (const other of game.ships) {
-        if (!other.alive || other === ship || other.team !== ship.team) continue;
-        if (Math.hypot(other.x - ship.x, other.y - ship.y) <= allySense) allies.push(other);
+        if (!other.alive || other === ship) continue;
+        const d = Math.hypot(other.x - ship.x, other.y - ship.y);
+        if (other.team === ship.team) {
+          if (d <= allySense) allies.push(other);
+          if (d < nearestAllyDist) {
+            nearestAllyDist = d;
+            nearestAlly = other;
+          }
+        } else if (d <= 900) {
+          enemies.push(other);
+        }
       }
     }
 
-    const candidates = buildManeuverCandidates(ship, threats, threat, field, bounds);
+    const candidates = buildManeuverCandidates(ship, threats, torpedoes, threat, field, bounds);
     let bestCand = candidates[0];
     let bestSim: SimulationResult | null = null;
     let bestScore = -Infinity;
 
     for (const cand of candidates) {
       const sim = simulateManeuver(ship, cand, torpedoes, simDuration, bounds, field, allies);
-      const score = scoreCandidate(ship, cand, sim);
+      const score = scoreCandidate(ship, cand, sim, enemies, nearestAlly);
       if (score > bestScore) {
         bestScore = score;
         bestCand = cand;
@@ -509,6 +646,8 @@ export class DefaultEvasionBehavior implements EvasionBehavior {
       heading: bestCand.heading,
       allowFire,
       speedFactor: clamp(bestCand.speedFactor, effectiveMinSpeed, ship.speedMax),
+      phase1Duration: bestCand.phase1Duration,
+      phase2SpeedFactor: bestCand.phase2SpeedFactor === undefined ? undefined : clamp(bestCand.phase2SpeedFactor, effectiveMinSpeed, ship.speedMax),
       duration,
       amplitude,
     };

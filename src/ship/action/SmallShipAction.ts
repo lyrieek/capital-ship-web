@@ -55,6 +55,13 @@ const ALLY_SAFE_BASE_MARGIN = 65;
 const ENEMY_STANDOFF_MIN = 220;
 const ENEMY_STANDOFF_MAX = 480;
 const CLOSE_ENEMY_OVERRIDE_MAX = 340;
+// 预测性反雷扭动：附近存在带雷且即将装填完毕的敌舰时，缓慢周期性微调航向与航速打破提前量预测
+const ANTI_TORP_SENSE_DIST = 1250;
+const ANTI_TORP_READY_CD = 4.0;
+const ANTI_TORP_WIGGLE_PERIOD = 7.0;
+const ANTI_TORP_MAX_ANGLE_LARGE = (11 * Math.PI) / 180;
+const ANTI_TORP_MAX_ANGLE_SMALL = (14 * Math.PI) / 180;
+const ANTI_TORP_SPEED_DELTA = 0.12;
 
 export type SmallShipPhase = "search" | "approach" | "engage" | "loop";
 
@@ -67,6 +74,7 @@ export class SmallShipAction extends ActionMode {
   private shoreCheckTimer = 0;
   private targetLockT = 0;
   private retargetTimer = 0;
+  private wiggleT = 0;
   /** 环绕半径相对舰长的比例；子类可据此调整绕行圈大小 */
   protected orbitRadiusPerLen = ORBIT_RADIUS_PER_LEN;
 
@@ -83,6 +91,7 @@ export class SmallShipAction extends ActionMode {
     this.shoreCheckTimer = 0;
     this.targetLockT = 0;
     this.retargetTimer = 0;
+    this.wiggleT = 0;
   }
 
   update(ship: Ship, dt: number): ActionIntent {
@@ -127,7 +136,41 @@ export class SmallShipAction extends ActionMode {
     }
 
     ship.target = target;
-    return this.applySituationalAwareness(ship, { heading, speedFactor }, orbitRadius);
+    const wiggled = this.applyAntiTorpedoWiggle(ship, { heading, speedFactor }, dt);
+    return this.applySituationalAwareness(ship, wiggled, orbitRadius);
+  }
+
+  /**
+   * 预测性反雷扭动（主动防雷）：
+   * 当 1250px 内存在装备鱼雷且快装填完毕（torpCD ≤ 4s）的敌舰时，
+   * 以 7s 缓慢周期叠加微幅偏航与变速，打破敌方线性提前量鱼雷瞄准而不破坏走位节奏。
+   */
+  protected applyAntiTorpedoWiggle(ship: Ship, intent: ActionIntent, dt: number): ActionIntent {
+    const game = getGameInstance();
+    if (!game) return intent;
+
+    let hasTorpThreatShip = false;
+    for (const other of game.ships) {
+      if (!other.alive || other.team === ship.team) continue;
+      if (other.torpedoSalvoMax <= 0 || other.torpCD > ANTI_TORP_READY_CD) continue;
+      if (Math.hypot(other.x - ship.x, other.y - ship.y) <= ANTI_TORP_SENSE_DIST) {
+        hasTorpThreatShip = true;
+        break;
+      }
+    }
+    if (!hasTorpThreatShip) return intent;
+
+    this.wiggleT += dt;
+    const wave = Math.sin((this.wiggleT * Math.PI * 2) / ANTI_TORP_WIGGLE_PERIOD);
+    const maxAngle = ship.len >= 220 ? ANTI_TORP_MAX_ANGLE_LARGE : ANTI_TORP_MAX_ANGLE_SMALL;
+    return {
+      heading: intent.heading + wave * maxAngle,
+      speedFactor: clamp(
+        intent.speedFactor + Math.cos((this.wiggleT * Math.PI * 2) / ANTI_TORP_WIGGLE_PERIOD) * ANTI_TORP_SPEED_DELTA,
+        ship.speedMin,
+        ship.speedMax,
+      ),
+    };
   }
 
   /**

@@ -4,9 +4,16 @@
 import type { Ship, ShipMotionTarget } from "./ship";
 import { shipBounds } from "./bounds";
 import { angleDiff, approachValue, clamp, P } from "../game/utils";
-import { getGameInstance } from "../game/Game";
 import { getTerrainField, type TerrainField } from "../terrain";
-import { avoidNearbyShips, isShipPathBlocked } from "./ship-avoidance";
+import { avoidNearbyShips } from "./ship-avoidance";
+import {
+  avoidTerrainAndBounds,
+  ESCAPE_PIVOT_SPEED,
+  findEscapeHeading,
+  isJointPathBlocked,
+  resolveEscapeDrive,
+  type EscapeDrive,
+} from "./locomotion-escape";
 
 // 避让时椭球半宽之外再留一点余量，避免贴到礁石才反应
 const AVOID_MARGIN = 12;
@@ -64,11 +71,6 @@ const STUCK_LOG_INTERVAL = 2;
 const OSCILLATION_WINDOW = 0.8;
 const OSCILLATION_MIN_FLIPS = 4;
 const OSCILLATION_LOG_INTERVAL = 1.5;
-// 脱困时向四周试探的航向数量与前视距离
-const ESCAPE_DIRECTIONS = 16;
-const ESCAPE_LOOK_AHEAD = 200;
-// 脱困时压到最低可航行速度，转弯半径更小，更容易蹭出来
-const ESCAPE_SPEED_FACTOR = 0.7;
 
 // ---- 边界贴边平行 ----
 // 靠近边界时，如果转不到 30° 以内就能顺着边界走，就优先平行航行而不是掉头。
@@ -121,6 +123,9 @@ interface DriveMemory {
   // 舰船互避迟滞：锁定绕行侧向与保持时间，避免在碰撞走廊边缘反复跳变
   shipAvoidT: number;
   shipAvoidSign: 1 | -1;
+  // 脱困倒车剩余时长与冷却（秒）
+  escapeReverseT: number;
+  escapeReverseCooldown: number;
   // 当前物理舵量（-1 满左舵，0 正舵，+1 满右舵），用于模拟操舵过渡与反舵延迟
   rudder: number;
   // 左右摇摆诊断：上一帧有效转向符号、窗口内翻转次数、窗口计时、日志节流计时
@@ -151,6 +156,8 @@ function getDriveMemory(ship: Ship): DriveMemory {
       brake: false,
       shipAvoidT: 0,
       shipAvoidSign: 1,
+      escapeReverseT: 0,
+      escapeReverseCooldown: 0,
       rudder: 0,
       lastTurnSign: 0,
       oscillationFlips: 0,
@@ -211,9 +218,15 @@ interface BoundaryParallel {
 /**
  * 找一条「转过去不超过 maxTurn 就能贴着边界平行走」的航向。
  * 只考虑当前越界方向对应的两条平行航向（左右边界是竖线 → ±90°，上下边界是横线 → 0 / 180°），
- * 并排除本身又会撞到相邻边界的候选；找不到就返回 null，由调用方减速掉头。
+ * 并排除本身又会撞到相邻边界或前方岛屿夹角的候选；找不到就返回 null，由调用方减速掉头。
  */
-function findBoundaryParallelHeading(ship: Ship, heading: number, maxTurn = BOUNDARY_PARALLEL_MAX_TURN): BoundaryParallel | null {
+function findBoundaryParallelHeading(
+  ship: Ship,
+  heading: number,
+  field: TerrainField | null,
+  terrainRadius: number,
+  maxTurn = BOUNDARY_PARALLEL_MAX_TURN,
+): BoundaryParallel | null {
   const bounds = shipBounds(ship);
   const x = ship.x + Math.cos(heading) * BOUNDARY_LOOK_AHEAD;
   const y = ship.y + Math.sin(heading) * BOUNDARY_LOOK_AHEAD;
@@ -231,14 +244,15 @@ function findBoundaryParallelHeading(ship: Ship, heading: number, maxTurn = BOUN
     candidates.push({ heading: 0, axis: "y", side }, { heading: Math.PI, axis: "y", side });
   }
 
+  const parallelLook = Math.max(BOUNDARY_LOOK_AHEAD, ship.len * 0.9);
   let best: BoundaryParallel | null = null;
   let bestTurn = maxTurn;
   for (const candidate of candidates) {
     // 「不到 30°」是严格小于；转向代价相同时按候选顺序取第一个
     const turn = Math.abs(angleDiff(ship.angle, candidate.heading));
     if (turn >= bestTurn) continue;
-    // 平行航向本身可能马上就撞到另一条边（角落），这种候选不能用
-    if (isHeadingOutOfBounds(ship, candidate.heading)) continue;
+    // 平行航向本身可能马上撞到相邻边界或前方岛屿死角，这种候选不能用
+    if (isJointPathBlocked(ship, field, candidate.heading, parallelLook, terrainRadius, true)) continue;
     best = candidate;
     bestTurn = turn;
   }
@@ -356,30 +370,6 @@ function updateOscillationLog(ship: ShipMotionTarget, memory: DriveMemory, dt: n
   memory.reqCrossFlips = 0;
 }
 
-/** 卡位脱困：挑一个前方通畅、尽量远离边界、且不要突然掉头的方向 */
-function findEscapeHeading(ship: Ship, field: TerrainField | null): number {
-  const bounds = shipBounds(ship);
-  const radius = ship.wid / 2 + AVOID_MARGIN;
-  const ships = getGameInstance()?.ships ?? [];
-  let best = ship.angle;
-  let bestScore = -Infinity;
-  for (let i = 0; i < ESCAPE_DIRECTIONS; i++) {
-    const heading = (i * Math.PI * 2) / ESCAPE_DIRECTIONS;
-    // 优先保持当前航向，避免脱困时又来回甩头
-    let score = -Math.abs(angleDiff(ship.angle, heading)) * 0.4;
-    if (!field || !field.isPathBlocked(ship.x, ship.y, heading, ESCAPE_LOOK_AHEAD, radius)) score += 3;
-    if (!isShipPathBlocked(ship, heading, ships)) score += 1.5;
-    const px = ship.x + Math.cos(heading) * ESCAPE_LOOK_AHEAD;
-    const py = ship.y + Math.sin(heading) * ESCAPE_LOOK_AHEAD;
-    if (px < bounds.minX || px > bounds.maxX || py < bounds.minY || py > bounds.maxY) score -= 4;
-    if (score > bestScore) {
-      bestScore = score;
-      best = heading;
-    }
-  }
-  return best;
-}
-
 /** 按舰长计算本舰基础转舵速率：舰体越长，打舵与反舵过渡越沉稳 */
 function shipRudderShiftRate(ship: Ship): number {
   const lenScale = clamp(Math.sqrt(RUDDER_REF_LEN / Math.max(1, ship.len)), RUDDER_LEN_SCALE_MIN, RUDDER_LEN_SCALE_MAX);
@@ -445,23 +435,25 @@ function stepRudderAngle(
   rudderAuthority: number,
   useTurnFatigue: boolean,
   hardForced: boolean,
+  turnRateMult = 1,
 ): { nextAngle: number; signedTurn: number } {
   const error = angleDiff(ship.angle, desired);
   const shiftMult = hardForced ? RUDDER_EMERGENCY_MULT : useTurnFatigue ? 1 : RUDDER_MANUAL_MULT;
   const shiftRate = shipRudderShiftRate(ship) * shiftMult;
+  const effectiveTurnRate = P.turnRate * turnRateMult;
 
   let targetRudder = 0;
   const fatigueControl = useTurnFatigue && !hardForced ? evaluateTurnFatigue(ship.turnFatigue, error) : { deadZone: 0, authorityScale: 1 };
   if (Math.abs(error) >= fatigueControl.deadZone) {
     const maxRudder = hardForced ? 1 : clamp(rudderAuthority, 0, 1) * fatigueControl.authorityScale;
-    const stopAngle = (memory.rudder * memory.rudder * P.turnRate) / (2 * shiftRate);
+    const stopAngle = (memory.rudder * memory.rudder * effectiveTurnRate) / (2 * shiftRate);
     const leadError = error - Math.sign(memory.rudder) * stopAngle;
     targetRudder = clamp(leadError / RUDDER_PROPORTIONAL_ANGLE, -1, 1) * maxRudder;
   }
 
   memory.rudder = approachValue(memory.rudder, targetRudder, shiftRate * dt);
   const prevAngle = ship.angle;
-  const rudderStep = memory.rudder * P.turnRate * dt;
+  const rudderStep = memory.rudder * effectiveTurnRate * dt;
   let nextAngle = prevAngle + rudderStep;
   // 舵接近回正且单步可覆盖剩余误差时直接对齐，防止目标航向附近微幅抖动
   if (Math.abs(error) <= Math.abs(rudderStep) && Math.sign(rudderStep) === Math.sign(error) && Math.abs(memory.rudder) <= RUDDER_SETTLE_MAX) {
@@ -475,7 +467,7 @@ function stepRudderAngle(
  * 舵角运动的内部积分器。外部控制输入只能通过 steerShip 提供舵角；
  * 此处统一做地形/边界处理、舵角惯性、方向性转向疲劳、速度平滑和位置积分。
  */
-// oxlint-disable-next-line max-statements complexity
+// oxlint-disable-next-line max-statements complexity max-lines-per-function
 function integrateSteering(
   ship: ShipMotionTarget,
   requestedHeading: number,
@@ -492,6 +484,10 @@ function integrateSteering(
   const memory = getDriveMemory(ship);
   updateStuck(ship, memory, dt);
   const escaping = options.bounce === true && ship.stuckT >= STUCK_WINDOW;
+  if (!escaping) {
+    memory.escapeReverseT = 0;
+    memory.escapeReverseCooldown = Math.max(0, memory.escapeReverseCooldown - dt);
+  }
   const field = getTerrainField();
   const terrainRadius = ship.wid / 2 + AVOID_MARGIN;
   const avoidTerrain = options.avoidTerrain !== false && field !== null;
@@ -502,14 +498,14 @@ function integrateSteering(
   let hardForced = options.emergency === true;
   let terrainAvoided = false;
   if (avoidTerrain) {
-    const avoided = field.avoidAngle(ship.x, ship.y, desired, terrainRadius, undefined, ship.angle);
+    const avoided = avoidTerrainAndBounds(ship, field, desired, terrainRadius, options.bounce === true);
     if (Math.abs(angleDiff(avoided, desired)) > TERRAIN_FORCE_THRESHOLD) {
       hardForced = true;
       terrainAvoided = true;
     }
     desired = avoided;
   }
-  // 行动模式的原始意图（已做地形避让）：贴边但离边界还远时，用它作为「索敌」方向把航向拉回来
+  // 行动模式的原始意图（已做地形与边界联合避让）：贴边但离边界还远时，用它作为「索敌」方向把航向拉回来
   const intentHeading = desired;
 
   // 边界处理：优先浅浅转成贴边平行；实在转不到平行才减速掉头。
@@ -518,20 +514,21 @@ function integrateSteering(
   // 是否真正贴着边界在平行（决定下面是否持续恢复转向疲劳）
   let edgeHugging = false;
   if (options.bounce && !escaping) {
+    const parallelLook = Math.max(BOUNDARY_LOOK_AHEAD, ship.len * 0.9);
     // 0. 摆不到平行时已经开始减速：一直减到最低速，避免刚掉一点头又恢复巡航
     if (memory.brake) {
       boundarySlow = true;
       if (ship.speedFactor <= ship.speedMin + 1e-3) memory.brake = false;
     }
 
-    // 1. 还在平行保持期：继续沿边界走，直到计时结束或前方又要撞到相邻边界
+    // 1. 还在平行保持期：继续沿边界走，直到计时结束或前方又要撞到相邻边界/岛屿死角
     if (memory.parallelT > 0) {
       memory.parallelT = Math.max(0, memory.parallelT - dt);
-      if (memory.parallelT > 0 && !isHeadingOutOfBounds(ship, memory.parallelHeading)) {
+      if (memory.parallelT > 0 && !isJointPathBlocked(ship, avoidTerrain ? field : null, memory.parallelHeading, parallelLook, terrainRadius, true)) {
         const plan: BoundaryParallel = { heading: memory.parallelHeading, axis: memory.parallelAxis, side: memory.parallelSide };
         const follow = followEdgeHeading(ship, plan, intentHeading);
         edgeHugging = follow.distance <= BOUNDARY_PARALLEL_NEAR;
-        desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, follow.heading, terrainRadius, undefined, ship.angle) : follow.heading;
+        desired = avoidTerrain ? avoidTerrainAndBounds(ship, field, follow.heading, terrainRadius, true) : follow.heading;
         // 只有真正贴边时才算硬紧急；离边界较远、混入索敌意图时仍受疲劳与正常舵机约束
         if (edgeHugging) hardForced = true;
       } else {
@@ -539,15 +536,15 @@ function integrateSteering(
       }
     }
 
-    // 2. 期望航向会越界：先看能不能在 30° 内摆成平行
+    // 2. 期望航向会越界：先看能不能在 30° 内摆成平行（且前方不被岛屿封死）
     if (memory.parallelT <= 0 && isHeadingOutOfBounds(ship, desired)) {
-      const parallel = findBoundaryParallelHeading(ship, desired);
+      const parallel = findBoundaryParallelHeading(ship, desired, avoidTerrain ? field : null, terrainRadius);
       if (parallel === null) {
-        // 需要超过 30° 的转向：压到最低航速换更小的转弯半径
+        // 需要超过 30° 的转向或平行通道被岛屿封死：压到最低航速换更小的转弯半径
         boundarySlow = true;
         memory.brake = true;
         const reflected = reflectHeadingInsideBounds(ship, desired);
-        desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, reflected, terrainRadius, undefined, ship.angle) : reflected;
+        desired = avoidTerrain ? avoidTerrainAndBounds(ship, field, reflected, terrainRadius, true) : reflected;
         hardForced = true;
       } else {
         // 浅转即可贴边：保持速度；贴得够近就纯平行，离得远则按距离偏向索敌意图
@@ -557,7 +554,7 @@ function integrateSteering(
         memory.parallelT = BOUNDARY_PARALLEL_HOLD;
         const follow = followEdgeHeading(ship, parallel, intentHeading);
         edgeHugging = follow.distance <= BOUNDARY_PARALLEL_NEAR;
-        desired = avoidTerrain ? field.avoidAngle(ship.x, ship.y, follow.heading, terrainRadius, undefined, ship.angle) : follow.heading;
+        desired = avoidTerrain ? avoidTerrainAndBounds(ship, field, follow.heading, terrainRadius, true) : follow.heading;
         if (edgeHugging) hardForced = true;
       }
     }
@@ -566,9 +563,11 @@ function integrateSteering(
   memory.shipAvoidT = Math.max(0, memory.shipAvoidT - dt);
   let shipAvoidSlow = false;
   let shipAvoided = false;
+  let escapeDrive: EscapeDrive | null = null;
   if (escaping) {
-    desired = findEscapeHeading(ship, field);
+    desired = findEscapeHeading(ship, avoidTerrain ? field : null, AVOID_MARGIN);
     hardForced = true;
+    escapeDrive = resolveEscapeDrive(ship, memory, avoidTerrain ? field : null, desired, terrainRadius, dt);
   } else {
     const shipAvoid = avoidNearbyShips(ship, desired, avoidTerrain ? field : null, terrainRadius, memory);
     shipAvoidSlow = shipAvoid.slowDown;
@@ -580,17 +579,18 @@ function integrateSteering(
     }
   }
 
-  // 平滑加减速：不要瞬间从 0.7 跳到 1.6；硬紧急机动（如急刹躲雷）允许压到 0.1 最低速
-  const effectiveMinSpeed = options.emergency ? Math.min(ship.speedMin, 0.1) : ship.speedMin;
+  // 平滑加减速：不要瞬间从 0.7 跳到 1.6；硬紧急机动（躲雷/脱困原地回转）允许压到极低速
+  const effectiveMinSpeed = options.emergency || escaping ? Math.min(ship.speedMin, ESCAPE_PIVOT_SPEED) : ship.speedMin;
   let targetSpeed = clamp(speedFactor, effectiveMinSpeed, ship.speedMax);
-  if (escaping) targetSpeed = clamp(ESCAPE_SPEED_FACTOR, ship.speedMin, ship.speedMax);
+  if (escapeDrive) targetSpeed = escapeDrive.targetSpeed;
   else if (boundarySlow || shipAvoidSlow) targetSpeed = ship.speedMin;
   const slowing = targetSpeed < ship.speedFactor - 1e-3;
-  // 紧急急刹/全速躲雷时允许更快的动力响应
-  const accelMult = options.emergency ? 1.6 : 1;
+  // 紧急急刹/全速躲雷或脱困倒车/回转时允许更快的动力响应
+  const accelMult = options.emergency || escaping ? 1.8 : 1;
   ship.speedFactor = approachValue(ship.speedFactor, targetSpeed, ship.accelRate * accelMult * dt);
 
-  const step = stepRudderAngle(ship, memory, desired, dt, rudderAuthority, options.useTurnFatigue === true, hardForced);
+  const turnRateMult = escapeDrive ? escapeDrive.turnRateMult : 1;
+  const step = stepRudderAngle(ship, memory, desired, dt, rudderAuthority, options.useTurnFatigue === true, hardForced, turnRateMult);
   let { nextAngle } = step;
   const { signedTurn } = step;
   updateOscillationLog(ship, memory, dt, signedTurn, {
@@ -608,26 +608,36 @@ function integrateSteering(
     updateSignedTurnFatigue(ship, signedTurn, dt, slowing, boundarySlow, edgeHugging);
   }
 
-  // 手动航行保留「航向偏得多就慢一点」的旧手感；行动模式则始终按船头速度前进
+  // 手动航行保留「航向偏得多就慢一点」的旧手感；行动模式则始终按船头速度前进（脱困倒车时沿船尾方向后退）
   const alignment = options.alignSpeed ? Math.max(0, Math.cos(angleDiff(nextAngle, desired))) : 1;
   const speed = P.moveSpeed * ship.cruiseFactor * ship.speedFactor * alignment;
+  const travelSign = escapeDrive ? escapeDrive.travelSign : 1;
 
-  let nextX = ship.x + Math.cos(nextAngle) * speed * dt;
-  let nextY = ship.y + Math.sin(nextAngle) * speed * dt;
+  let nextX = ship.x + Math.cos(nextAngle) * speed * travelSign * dt;
+  let nextY = ship.y + Math.sin(nextAngle) * speed * travelSign * dt;
 
   if (options.bounce) {
     let bounced = false;
+    let bouncedAngle = nextAngle;
     if (nextX < bounds.minX || nextX > bounds.maxX) {
       nextX = clamp(nextX, bounds.minX, bounds.maxX);
-      nextAngle = Math.PI - nextAngle;
+      bouncedAngle = Math.PI - bouncedAngle;
       bounced = true;
     }
     if (nextY < bounds.minY || nextY > bounds.maxY) {
       nextY = clamp(nextY, bounds.minY, bounds.maxY);
-      nextAngle = -nextAngle;
+      bouncedAngle = -bouncedAngle;
       bounced = true;
     }
-    if (bounced) memory.rudder = 0;
+    // 脱困期间只做位置 clamp，不做硬反弹与清舵，避免把船头重新弹回岛屿夹角里
+    if (bounced && !escaping) {
+      if (avoidTerrain && field && isJointPathBlocked(ship, field, bouncedAngle, Math.max(120, ship.len * 0.6), terrainRadius, true)) {
+        nextAngle = avoidTerrainAndBounds(ship, field, bouncedAngle, terrainRadius, true, Math.max(140, ship.len * 0.7));
+      } else {
+        nextAngle = bouncedAngle;
+      }
+      memory.rudder = 0;
+    }
   }
 
   nextX = clamp(nextX, bounds.minX, bounds.maxX);
