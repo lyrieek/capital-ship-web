@@ -126,7 +126,8 @@ test.describe("Capital Ship 集成测试", () => {
         return gl?.getContextAttributes()?.antialias ?? null;
       });
 
-    expect(await readAntialias()).toBe(false);
+    // 默认开启 MSAA，第一次点击关闭，第二次点击重新开启
+    expect(await readAntialias()).toBe(true);
 
     // controlsStack 右对齐 left=-22, top=36, height=30，从右到左依次为 speed(154) + gap(8) + camera(164) + gap(8) + msaa(76)
     const box = await canvas.boundingBox();
@@ -135,12 +136,12 @@ test.describe("Capital Ship 集成测试", () => {
     const msaaY = box!.y + 36 + 15;
 
     await page.mouse.click(msaaX, msaaY);
-    await expect.poll(readAntialias, { timeout: 5000 }).toBe(true);
+    await expect.poll(readAntialias, { timeout: 5000 }).toBe(false);
     // 等待新场景的 React HUD 挂载完成后再点击第二次
     await page.waitForTimeout(350);
 
     await page.mouse.click(msaaX, msaaY);
-    await expect.poll(readAntialias, { timeout: 5000 }).toBe(false);
+    await expect.poll(readAntialias, { timeout: 5000 }).toBe(true);
 
     expect(errors).toEqual([]);
     expect(guiWarnings).toEqual([]);
