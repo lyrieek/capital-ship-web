@@ -145,10 +145,18 @@ export default function Hud({ scene, allow2x }: HudProps) {
     controlsStack.addControl(speedSlider.root);
     speedPillRef.current = speedSlider.root;
 
+    const renderCanvas = engine.getRenderingCanvas();
+    let hudReadyMarked = false;
+    if (renderCanvas) renderCanvas.dataset.hudReady = "false";
+
     let lastAnimTime = performance.now();
     let lastShipHudTick = 0;
     let lastShipTarget: unknown = null;
     const renderObserver = scene.onAfterRenderObservable.add(() => {
+      if (!hudReadyMarked && renderCanvas) {
+        hudReadyMarked = true;
+        renderCanvas.dataset.hudReady = "true";
+      }
       const now = performance.now();
       const animDt = Math.min(0.05, (now - lastAnimTime) / 1000);
       lastAnimTime = now;
@@ -185,6 +193,7 @@ export default function Hud({ scene, allow2x }: HudProps) {
       unsubscribeMsaa();
       unsubscribeViewMode();
       scene.onAfterRenderObservable.remove(renderObserver);
+      if (renderCanvas) delete renderCanvas.dataset.hudReady;
       layer.dispose();
       selectionHintRef.current = null;
       cameraSliderRef.current = null;

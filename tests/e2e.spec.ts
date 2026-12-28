@@ -117,7 +117,8 @@ test.describe("Capital Ship 集成测试", () => {
     await page.locator(".map-select-start").click();
     const canvas = page.locator(".battle-canvas");
     await expect(canvas).toBeVisible();
-    await page.waitForTimeout(400);
+    const waitForHudReady = () => expect(canvas).toHaveAttribute("data-hud-ready", "true", { timeout: 10_000 });
+    await waitForHudReady();
 
     const readAntialias = () =>
       page.evaluate(() => {
@@ -136,12 +137,13 @@ test.describe("Capital Ship 集成测试", () => {
     const msaaY = box!.y + 36 + 15;
 
     await page.mouse.click(msaaX, msaaY);
-    await expect.poll(readAntialias, { timeout: 5000 }).toBe(false);
-    // 等待新场景的 React HUD 挂载完成后再点击第二次
-    await page.waitForTimeout(350);
+    await expect.poll(readAntialias, { timeout: 10_000 }).toBe(false);
+    // 等待新场景的 React HUD 挂载并完成首帧渲染（含 GUI 布局）后再点击第二次，避免慢速软件 WebGL 下丢点击
+    await waitForHudReady();
 
     await page.mouse.click(msaaX, msaaY);
-    await expect.poll(readAntialias, { timeout: 5000 }).toBe(true);
+    await expect.poll(readAntialias, { timeout: 10_000 }).toBe(true);
+    await waitForHudReady();
 
     expect(errors).toEqual([]);
     expect(guiWarnings).toEqual([]);
