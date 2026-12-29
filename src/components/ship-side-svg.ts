@@ -1,4 +1,6 @@
-import { getShipClassSpec, type ShipClassId } from "../ship/ship-class";
+import { resolveAutoTurretPedestals, resolveHullModuleAnchors, resolveTurretElevation } from "../ship/deck-layout";
+import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "../ship/hull-spec";
+import { getShipClassSpec, isBuiltinShipClass, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
 
 /**
  * 统一侧面剪影视口与舰长分级比例（居中于 x = 60，统一水线 y = 19.0）：
@@ -259,8 +261,111 @@ function resolveStyleKey(shipClass: ShipClassId): ShipSideStyleKey {
   return "torpedoBoat";
 }
 
+function clampNum(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+/** 按自定义蓝图真实尺寸、首楼、上层建筑与主炮布局动态生成侧面剪影 SVG 形状 */
+function buildDynamicShipSideSpec(spec: ShipClassSpec): ShipSideSpec {
+  const hullPx = clampNum(24 + spec.len * 0.203, 34, 112);
+  const cx = SHIP_SIDE_VIEW_WIDTH * 0.5;
+  const xMin = round1(cx - hullPx * 0.5);
+  const xMax = round1(cx + hullPx * 0.5);
+  const wlY = 19.0;
+  const pxPerX = hullPx / Math.max(1, spec.len);
+  const pxPerZ = clampNum(pxPerX * 1.12, 0.2, 0.36);
+
+  const toX = (localX: number) => round1(cx + localX * pxPerX);
+  const toY = (hAboveSea: number) => round1(clampNum(wlY - hAboveSea * pxPerZ, 1.2, wlY));
+
+  const keelH = round1(clampNum(spec.hull.draft * pxPerZ * 1.15, 2.2, 4.0));
+  const deckH = spec.hull.freeboard + spec.hull.deckThick;
+  const yDeck = toY(deckH);
+  const shapes: ShipSideShape[] = [
+    // 水线下船体与龙骨
+    {
+      tag: "path",
+      d: `M${xMin} ${wlY} L${round1(xMax - 1.5)} ${wlY} L${round1(xMax - 4.5)} ${round1(wlY + keelH)} L${round1(xMin + 3)} ${round1(wlY + keelH)} Z`,
+      fill: "dark",
+    },
+  ];
+
+  // 干舷 + 可选首楼阶差
+  const fc = spec.hull.forecastle;
+  if (fc && fc.height > 0.05) {
+    const fcX = toX(fc.startXRatio * spec.len);
+    const yFc = toY(deckH + fc.height);
+    shapes.push({
+      tag: "path",
+      d: `M${xMin} ${yDeck} L${fcX} ${yDeck} L${round1(fcX + 2)} ${yFc} L${round1(xMax - 2.5)} ${yFc} L${xMax} ${round1(yFc - 0.6)} L${round1(xMax - 1.5)} ${wlY} L${xMin} ${wlY} Z`,
+      fill: "light",
+    });
+  } else {
+    shapes.push({
+      tag: "path",
+      d: `M${xMin} ${yDeck} L${round1(xMax - 2)} ${yDeck} L${xMax} ${wlY} L${xMin} ${wlY} Z`,
+      fill: "light",
+    });
+  }
+
+  // 上层建筑与甲板模块
+  const { list: modules, byId } = resolveHullModuleAnchors(spec.hull, spec.len, spec.wid);
+  for (const mod of modules) {
+    if (mod.kind === "breakwater" || mod.kind === "floatplane" || mod.kind === "secondaryTurret") continue;
+    const mx1 = toX(mod.minX);
+    const mx2 = toX(mod.maxX);
+    const mw = round1(Math.max(mod.kind === "mast" ? 0.9 : 1.8, mx2 - mx1));
+    const myTop = toY(mod.hTop);
+    const myBot = toY(mod.hBase);
+    const mh = round1(Math.max(0.8, myBot - myTop));
+    const fill: ShipSideTone = mod.kind === "torpedoPod" ? "dark" : "light";
+    shapes.push({ tag: "rect", x: round1((mx1 + mx2 - mw) * 0.5), y: myTop, width: mw, height: mh, fill });
+  }
+
+  // 背负式自动装甲座台
+  for (const ped of resolveAutoTurretPedestals(spec)) {
+    const px1 = toX(ped.x - ped.len * 0.5);
+    const pw = round1(Math.max(2.2, ped.len * pxPerX));
+    const pyBot = toY(-ped.zDeck);
+    const pyTop = toY(-ped.zDeck + ped.height);
+    shapes.push({ tag: "rect", x: px1, y: pyTop, width: pw, height: round1(Math.max(0.8, pyBot - pyTop)), fill: "light" });
+  }
+
+  // 全舰主炮塔与炮管朝向
+  const tRadius = spec.hull.turretRadius ?? DEFAULT_TURRET_RADIUS;
+  const tBarrel = spec.hull.turretBarrelLen ?? DEFAULT_TURRET_BARREL;
+  for (const mount of spec.turrets) {
+    const elev = resolveTurretElevation(spec.hull, spec.len, spec.wid, mount, byId);
+    const tx = toX(mount.offsetRatio * spec.len);
+    const houseW = round1(clampNum(tRadius * mount.scale * 1.45 * pxPerX, 2.4, 7.2));
+    const houseH = round1(clampNum(tRadius * mount.scale * 0.72 * pxPerZ, 1.3, 3.0));
+    const yBase = toY(elev.hPivot - spec.hull.barbetteHeight * 0.5);
+    const yTop = round1(Math.max(1.2, yBase - houseH));
+    shapes.push({ tag: "rect", x: round1(tx - houseW * 0.5), y: yTop, width: houseW, height: round1(yBase - yTop), fill: "light" });
+
+    const barrelW = round1(clampNum(tBarrel * mount.scale * pxPerX * 0.75, 2.8, 9.8));
+    const barrelH = round1(clampNum(houseH * 0.34, 0.55, 0.95));
+    const barrelX = mount.facing === "aft" ? round1(tx - houseW * 0.45 - barrelW) : round1(tx + houseW * 0.45);
+    shapes.push({ tag: "rect", x: barrelX, y: round1(yTop + houseH * 0.28), width: barrelW, height: barrelH, fill: "light" });
+  }
+
+  return { shapes, xRange: [xMin, xMax] };
+}
+
+function getCustomSvgSignature(spec: ShipClassSpec): string {
+  const turrets = spec.turrets.map((t) => `${t.offsetRatio},${t.scale},${t.facing ?? "f"},${t.zLift ?? 0},${t.mountOn ?? ""}`).join(";");
+  return `${spec.id}|${spec.len}|${spec.wid}|${spec.hull.freeboard}|${spec.hull.draft}|${spec.hull.forecastle?.height ?? 0}|${spec.hull.modules.length}|${turrets}`;
+}
+
 export function getShipSideSpec(shipClass: ShipClassId): ShipSideSpec {
-  return SHIP_SIDE_SPECS[resolveStyleKey(shipClass)];
+  if (isBuiltinShipClass(shipClass)) {
+    return SHIP_SIDE_SPECS[resolveStyleKey(shipClass)];
+  }
+  return buildDynamicShipSideSpec(getShipClassSpec(shipClass));
 }
 
 export function getShipSideShapes(shipClass: ShipClassId): readonly ShipSideShape[] {
@@ -298,12 +403,13 @@ const svgUrlCache = new Map<string, string>();
  * 生成带缓存的船体侧面 SVG Data URL（默认 2× 像素尺寸），供 Babylon GUI Image 使用。
  */
 export function getShipSideSvgUrl(shipClass: ShipClassId, light: string, dark: string): string {
-  const styleKey = resolveStyleKey(shipClass);
-  const cacheKey = `${styleKey}|${light}|${dark}`;
+  const cacheKey = isBuiltinShipClass(shipClass)
+    ? `${resolveStyleKey(shipClass)}|${light}|${dark}`
+    : `${getCustomSvgSignature(getShipClassSpec(shipClass))}|${light}|${dark}`;
   const cached = svgUrlCache.get(cacheKey);
   if (cached) return cached;
 
-  const markup = buildShipSideSvgMarkup(styleKey, light, dark);
+  const markup = buildShipSideSvgMarkup(shipClass, light, dark);
   const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
   svgUrlCache.set(cacheKey, url);
   return url;

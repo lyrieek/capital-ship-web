@@ -30,7 +30,7 @@ import { createShip, getTeamColors, type Ship } from "../ship/index";
 import type { ShipMotionTarget } from "../ship/ship";
 import { createShipHudLayer, type ShipHudLayer } from "../ship/hud";
 import { createShipVisual, disposeShipVisual, syncShipVisual, type ShipVisual } from "../ship/render-visual";
-import { getShipClassIds, getShipClassSpec, type ShipClassId } from "../ship/ship-class";
+import { getShipClassIds, getShipClassSpec, hasShipClass, type ShipClassId } from "../ship/ship-class";
 import { shiftHue } from "../ship/ship-manager";
 import { usePreventContextMenu } from "../hooks/use-prevent-context-menu";
 import Model from "../components/Model";
@@ -321,7 +321,10 @@ export default function TestShip() {
 
   usePreventContextMenu(canvasRef);
 
-  const [classFilter, setClassFilter] = useState<ShipClassFilter>("all");
+  const [classFilter, setClassFilter] = useState<ShipClassFilter>(() => {
+    const q = new URLSearchParams(globalThis.location.search).get("class");
+    return q && hasShipClass(q) ? q : "all";
+  });
   const [teamFilter, setTeamFilter] = useState<ShipTeamFilter>("both");
   const [shipSize, setShipSize] = useState(1);
   const [hueOffset, setHueOffset] = useState(0);

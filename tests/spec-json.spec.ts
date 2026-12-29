@@ -29,6 +29,8 @@ import {
   importShipBlueprintJson,
   saveCustomBlueprint,
 } from "../src/shipyard/blueprint-store";
+import { autoFixDeckConflict, findSmartTurretMount } from "../src/shipyard/shipyard-helpers";
+import { buildShipSideSvgMarkup, getShipSideSpec } from "../src/components/ship-side-svg";
 
 function withTurretPatch(spec: ShipClassSpec, index: number, patch: Partial<ShipTurretSpec>): ShipClassSpec {
   const next = structuredClone(spec);
@@ -159,7 +161,9 @@ test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验
     const badStyle = { ...structuredClone(DEFAULT_MAP_SPEC), styleId: "desert-mars" };
     expect(validateMapSpec(badStyle).ok).toBe(false);
   });
+});
 
+test.describe("海军造船局：蓝图存储、改舰辅助与动态侧视剪影", () => {
   test("海军造船局蓝图指标估算、自定义蓝图注册与导入冲突自动转副本生效", () => {
     const ptMetrics = estimateShipMetrics(getShipClassSpec("torpedoBoat"));
     const caMetrics = estimateShipMetrics(getShipClassSpec("heavyCruiser"));
@@ -184,7 +188,7 @@ test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验
   });
 
   test("清理项校验：炮塔型号推断、自定义蓝图连续派生不叠加后缀、删除回退与冲突 i18n 字段", () => {
-    expect(resolveMountVariant(undefined)).toBe("heavy");
+    expect(resolveMountVariant()).toBe("heavy");
     expect(resolveMountVariant({ scale: 0.9 })).toBe("heavy");
     expect(resolveMountVariant({ scale: 0.85 })).toBe("light");
     expect(resolveMountVariant({ scale: 0.72, variant: "triple203" })).toBe("triple203");
@@ -223,5 +227,42 @@ test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验
     // 宽松校验模式允许跳过甲板干涉检查（供本地旧蓝图读取修复），默认严格模式仍拦截
     expect(validateShipClassSpec(noSuperfire).ok).toBe(false);
     expect(validateShipClassSpec(noSuperfire, { skipInterference: true }).ok).toBe(true);
+  });
+
+  test("优化与增强校验：智能加炮、一键冲突修复、指标延迟字节缓存与自定义蓝图动态侧视 SVG", () => {
+    const cl = getShipClassSpec("lightCruiser");
+    const smartMount = findSmartTurretMount(cl);
+    expect(checkShipDeckInterference({ ...cl, turrets: [...cl.turrets, smartMount] }).ok).toBe(true);
+
+    // 背负高度不足 -> 一键自动抬升修复
+    const dd = getShipClassSpec("destroyer");
+    const brokenSuperfire = withTurretPatch(dd, 1, { zLift: 0 });
+    const fixedSuperfire = autoFixDeckConflict(brokenSuperfire);
+    expect(fixedSuperfire.fixed).toBe(true);
+    expect(checkShipDeckInterference(fixedSuperfire.spec).ok).toBe(true);
+
+    // 炮圈重叠 -> 一键自动挪位修复
+    const overlapping = withTurretPatch(dd, 1, { offsetRatio: 0.335 });
+    const fixedOverlap = autoFixDeckConflict(overlapping);
+    expect(fixedOverlap.fixed).toBe(true);
+    expect(checkShipDeckInterference(fixedOverlap.spec).conflicts.length).toBeLessThan(checkShipDeckInterference(overlapping).conflicts.length);
+
+    // 延迟计算 jsonBytes 且命中 WeakMap 缓存
+    const freshClone = structuredClone(dd);
+    const fastMetrics = estimateShipMetrics(freshClone, false);
+    expect(fastMetrics.jsonBytes).toBe(0);
+    const fullMetrics = estimateShipMetrics(freshClone, true);
+    expect(fullMetrics.jsonBytes).toBeGreaterThan(200);
+    expect(estimateShipMetrics(freshClone, false).jsonBytes).toBe(fullMetrics.jsonBytes);
+
+    // 自定义蓝图动态生成侧视 SVG 剪影
+    const custom = createCustomBlueprintFromBase({ ...dd, len: 340 }, "超长试航型");
+    const saved = saveCustomBlueprint(custom);
+    expect(saved.ok).toBe(true);
+    const sideSpec = getShipSideSpec(custom.id);
+    expect(sideSpec.shapes.length).toBeGreaterThan(8);
+    const svg = buildShipSideSvgMarkup(custom.id, "#9cc9ff", "#2a5d99");
+    expect(svg.startsWith("<svg ")).toBe(true);
+    expect(deleteCustomBlueprint(custom.id)).toBe(true);
   });
 });

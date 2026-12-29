@@ -1,17 +1,18 @@
 // 海军造船局 Babylon GUI 三大页签构建器（舰体 / 主炮 / 蓝图），均采用纯 Babylon GUI 控件（含原生 InputText 蓝图改名框）。
 import { Control, InputText, StackPanel, type Button } from "@babylonjs/gui";
-import { checkShipDeckInterference } from "../ship/deck-layout";
+import { DEFAULT_SHIP_STERN, DEFAULT_STERN_WIDTH_RATIO } from "../ship/hull-spec";
 import {
   DEFAULT_TURRET_HALF_ARC_DEG,
   isBuiltinShipClass,
   resolveMountVariant,
+  type ShipActionType,
   type ShipClassSpec,
   type ShipTurretSpec,
   type ShipTurretVariant,
 } from "../ship/ship-class";
-import { TURRET_SPECS } from "../weapons/turret-3d";
+import { TURRET_SPECS, getTurretSpec } from "../weapons/turret-3d";
 import { estimateShipMetrics } from "./blueprint-store";
-import type { ShipyardGuiCallbacks, ShipyardGuiState } from "./shipyard-gui";
+import type { ShipyardDerivedAnalysis, ShipyardGuiCallbacks, ShipyardGuiState } from "./shipyard-gui";
 import {
   addSliderControl,
   makeLabel,
@@ -25,14 +26,22 @@ import {
 
 export const SHIPYARD_CONTENT_W = 286;
 
-export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => boolean, callbacks: ShipyardGuiCallbacks) {
-  const section = new StackPanel("shipyardHullSection");
-  section.width = `${SHIPYARD_CONTENT_W}px`;
-  section.spacing = 5;
+const STANDARD_RANGING_CURVE: readonly number[] = [1.3, 0.82, 0.68];
+const ACTION_TYPES: readonly { id: ShipActionType; label: string }[] = [
+  { id: "torpedoBoat", label: "PT" },
+  { id: "frigate", label: "DE" },
+  { id: "destroyer", label: "DD" },
+  { id: "heavyCruiser", label: "CA" },
+];
+const HULL_CODES = ["PT", "DE", "DD", "CL", "CA", "BB", "CS"] as const;
 
+function resolveEffectiveActionType(spec: ShipClassSpec): ShipActionType {
+  if (spec.actionType) return spec.actionType;
+  return spec.id === "frigate" ? "frigate" : "torpedoBoat";
+}
+
+function buildHullDimensionSliders(section: StackPanel, initial: ShipyardGuiState, isSyncing: () => boolean, callbacks: ShipyardGuiCallbacks) {
   const { t, onPatchSpec } = callbacks;
-  section.addControl(makeSectionHeader(t("shipyard.hullDimensions")));
-
   const lenSlider = addSliderControl(section, {
     name: "hullLen",
     label: t("shipyard.len"),
@@ -43,7 +52,7 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.len,
     format: (v) => `${Math.round(v)}`,
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, len: v })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, len: v }), "full", "len"),
   });
   const widSlider = addSliderControl(section, {
     name: "hullWid",
@@ -55,7 +64,43 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.wid,
     format: (v) => `${Math.round(v)}`,
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, wid: v })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, wid: v }), "full", "wid"),
+  });
+  const bowSlider = addSliderControl(section, {
+    name: "hullBow",
+    label: t("shipyard.bowLength"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 14,
+    max: 96,
+    step: 2,
+    initialValue: initial.spec.hull.bowLength,
+    format: (v) => `${Math.round(v)}`,
+    isSyncing,
+    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, bowLength: v } }), "full", "bowLength"),
+  });
+  const sternSlider = addSliderControl(section, {
+    name: "hullStern",
+    label: t("shipyard.sternLength"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 10,
+    max: 76,
+    step: 2,
+    initialValue: initial.spec.hull.sternLength ?? DEFAULT_SHIP_STERN,
+    format: (v) => `${Math.round(v)}`,
+    isSyncing,
+    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, sternLength: v } }), "full", "sternLength"),
+  });
+  const sternWidSlider = addSliderControl(section, {
+    name: "hullSternWid",
+    label: t("shipyard.sternWidthRatio"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 0.35,
+    max: 0.95,
+    step: 0.02,
+    initialValue: initial.spec.hull.sternWidthRatio ?? DEFAULT_STERN_WIDTH_RATIO,
+    format: (v) => `${Math.round(v * 100)}%`,
+    isSyncing,
+    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, sternWidthRatio: Math.round(v * 100) / 100 } }), "full", "sternWidthRatio"),
   });
   const freeboardSlider = addSliderControl(section, {
     name: "hullFreeboard",
@@ -67,7 +112,7 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.hull.freeboard,
     format: (v) => v.toFixed(1),
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, freeboard: v } })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, freeboard: v } }), "full", "freeboard"),
   });
   const draftSlider = addSliderControl(section, {
     name: "hullDraft",
@@ -79,7 +124,7 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.hull.draft,
     format: (v) => v.toFixed(1),
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, draft: v } })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, hull: { ...s.hull, draft: v } }), "full", "draft"),
   });
   const fcSlider = addSliderControl(section, {
     name: "hullForecastle",
@@ -92,14 +137,29 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     format: (v) => (v <= 0.05 ? t("shipyard.off") : v.toFixed(1)),
     isSyncing,
     onChange: (v) =>
-      onPatchSpec((s) => ({
-        ...s,
-        hull: {
-          ...s.hull,
-          forecastle: v <= 0.05 ? undefined : { startXRatio: s.hull.forecastle?.startXRatio ?? 0.13, height: v },
-        },
-      })),
+      onPatchSpec(
+        (s) => ({
+          ...s,
+          hull: {
+            ...s.hull,
+            forecastle: v <= 0.05 ? undefined : { startXRatio: s.hull.forecastle?.startXRatio ?? 0.13, height: v },
+          },
+        }),
+        "full",
+        "forecastle",
+      ),
   });
+  return { lenSlider, widSlider, bowSlider, sternSlider, sternWidSlider, freeboardSlider, draftSlider, fcSlider };
+}
+
+export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => boolean, callbacks: ShipyardGuiCallbacks) {
+  const section = new StackPanel("shipyardHullSection");
+  section.width = `${SHIPYARD_CONTENT_W}px`;
+  section.spacing = 5;
+
+  const { t, onPatchSpec } = callbacks;
+  section.addControl(makeSectionHeader(t("shipyard.hullDimensions")));
+  const dims = buildHullDimensionSliders(section, initial, isSyncing, callbacks);
 
   section.addControl(makeSectionHeader(t("shipyard.hullPerformance")));
 
@@ -113,7 +173,7 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.maxHp,
     format: (v) => `${Math.round(v)}`,
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, maxHp: v })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, maxHp: v }), "none", "maxHp"),
   });
   const cruiseSlider = addSliderControl(section, {
     name: "hullCruise",
@@ -125,7 +185,7 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.cruiseFactor,
     format: (v) => `×${v.toFixed(2)}`,
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, cruiseFactor: v })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, cruiseFactor: v }), "none", "cruiseFactor"),
   });
   const costSlider = addSliderControl(section, {
     name: "hullCost",
@@ -137,26 +197,61 @@ export function buildHullTabSection(initial: ShipyardGuiState, isSyncing: () => 
     initialValue: initial.spec.cost ?? 10,
     format: (v) => `${Math.round(v)}`,
     isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, cost: v })),
+    onChange: (v) => onPatchSpec((s) => ({ ...s, cost: v }), "none", "cost"),
   });
 
   const syncCostBtn = makePillButton("syncRecommendedCostBtn", t("shipyard.syncRecommendedCost"), SHIPYARD_CONTENT_W, 28);
   syncCostBtn.onPointerClickObservable.add(() => {
-    onPatchSpec((s) => ({ ...s, cost: estimateShipMetrics(s).recommendedBudget }));
+    onPatchSpec((s) => ({ ...s, cost: estimateShipMetrics(s, false).recommendedBudget }), "none");
   });
   section.addControl(syncCostBtn);
+
+  section.addControl(makeSectionHeader(t("shipyard.tacticsSection")));
+  const actionRow = makeRow("hullActionTypeRow", SHIPYARD_CONTENT_W, 26, 6);
+  const actionButtons = new Map<ShipActionType, Button>();
+  for (const item of ACTION_TYPES) {
+    const btn = makePillButton(`actionType_${item.id}`, item.label, 67, 26);
+    btn.onPointerClickObservable.add(() => onPatchSpec((s) => ({ ...s, actionType: item.id }), "none"));
+    actionRow.addControl(btn);
+    actionButtons.set(item.id, btn);
+  }
+  section.addControl(actionRow);
+
+  const rangingBtn = makePillButton("hullRangingBtn", t("shipyard.rangingOff"), SHIPYARD_CONTENT_W, 26);
+  rangingBtn.onPointerClickObservable.add(() => {
+    onPatchSpec(
+      (s) => ({
+        ...s,
+        rangingScatterMultipliers: s.rangingScatterMultipliers?.length ? undefined : [...STANDARD_RANGING_CURVE],
+      }),
+      "none",
+    );
+  });
+  section.addControl(rangingBtn);
 
   return {
     section,
     sync(spec: ShipClassSpec) {
-      lenSlider.sync(spec.len);
-      widSlider.sync(spec.wid);
-      freeboardSlider.sync(spec.hull.freeboard);
-      draftSlider.sync(spec.hull.draft);
-      fcSlider.sync(spec.hull.forecastle?.height ?? 0);
+      dims.lenSlider.sync(spec.len);
+      dims.widSlider.sync(spec.wid);
+      dims.bowSlider.sync(spec.hull.bowLength);
+      dims.sternSlider.sync(spec.hull.sternLength ?? DEFAULT_SHIP_STERN);
+      dims.sternWidSlider.sync(spec.hull.sternWidthRatio ?? DEFAULT_STERN_WIDTH_RATIO);
+      dims.freeboardSlider.sync(spec.hull.freeboard);
+      dims.draftSlider.sync(spec.hull.draft);
+      dims.fcSlider.sync(spec.hull.forecastle?.height ?? 0);
       hpSlider.sync(spec.maxHp);
       cruiseSlider.sync(spec.cruiseFactor);
       costSlider.sync(spec.cost ?? 10);
+
+      const act = resolveEffectiveActionType(spec);
+      for (const [id, btn] of actionButtons) styleSelectableButton(btn, id === act);
+
+      const hasRanging = Boolean(spec.rangingScatterMultipliers?.length);
+      styleSelectableButton(rangingBtn, hasRanging, "rgba(31, 138, 108, 0.92)");
+      if (rangingBtn.textBlock) {
+        rangingBtn.textBlock.text = hasRanging ? t("shipyard.rangingOn") : t("shipyard.rangingOff");
+      }
     },
   };
 }
@@ -187,7 +282,7 @@ function buildTurretSliders(
   firstTurret: ShipTurretSpec | undefined,
   isSyncing: () => boolean,
   t: ShipyardGuiCallbacks["t"],
-  patchSelectedTurret: (fn: (m: ShipTurretSpec) => ShipTurretSpec) => void,
+  patchSelectedTurret: (fn: (m: ShipTurretSpec) => ShipTurretSpec, mode?: "none" | "gizmo" | "turrets" | "full", patchKey?: string) => void,
 ) {
   const offsetSlider: SliderControlHandle = addSliderControl(section, {
     name: "turretOffset",
@@ -199,7 +294,7 @@ function buildTurretSliders(
     initialValue: firstTurret?.offsetRatio ?? 0.2,
     format: (v) => v.toFixed(3),
     isSyncing,
-    onChange: (v) => patchSelectedTurret((m) => ({ ...m, offsetRatio: Math.round(v * 1000) / 1000 })),
+    onChange: (v) => patchSelectedTurret((m) => ({ ...m, offsetRatio: Math.round(v * 1000) / 1000 }), "full", "turretOffset"),
   });
   const scaleSlider: SliderControlHandle = addSliderControl(section, {
     name: "turretScale",
@@ -211,7 +306,7 @@ function buildTurretSliders(
     initialValue: firstTurret?.scale ?? 1,
     format: (v) => `${v.toFixed(2)}x`,
     isSyncing,
-    onChange: (v) => patchSelectedTurret((m) => ({ ...m, scale: Math.round(v * 100) / 100 })),
+    onChange: (v) => patchSelectedTurret((m) => ({ ...m, scale: Math.round(v * 100) / 100 }), "full", "turretScale"),
   });
   const zLiftSlider: SliderControlHandle = addSliderControl(section, {
     name: "turretZLift",
@@ -224,14 +319,18 @@ function buildTurretSliders(
     format: (v) => v.toFixed(1),
     isSyncing,
     onChange: (v) =>
-      patchSelectedTurret((m) => {
-        const rounded = Math.round(v * 10) / 10;
-        return {
-          ...m,
-          zLift: rounded > 0 ? rounded : undefined,
-          pedestal: rounded > 0 && !m.mountOn ? (m.pedestal ?? "auto") : m.pedestal,
-        };
-      }),
+      patchSelectedTurret(
+        (m) => {
+          const rounded = Math.round(v * 10) / 10;
+          return {
+            ...m,
+            zLift: rounded > 0 ? rounded : undefined,
+            pedestal: rounded > 0 && !m.mountOn ? (m.pedestal ?? "auto") : m.pedestal,
+          };
+        },
+        "full",
+        "turretZLift",
+      ),
   });
   const halfArcSlider: SliderControlHandle = addSliderControl(section, {
     name: "turretHalfArc",
@@ -243,9 +342,21 @@ function buildTurretSliders(
     initialValue: firstTurret?.halfArcDeg ?? DEFAULT_TURRET_HALF_ARC_DEG,
     format: (v) => `±${Math.round(v)}°`,
     isSyncing,
-    onChange: (v) => patchSelectedTurret((m) => ({ ...m, halfArcDeg: Math.round(v) })),
+    onChange: (v) => patchSelectedTurret((m) => ({ ...m, halfArcDeg: Math.round(v) }), "gizmo", "turretHalfArc"),
   });
-  return { offsetSlider, scaleSlider, zLiftSlider, halfArcSlider };
+  const turnRateSlider: SliderControlHandle = addSliderControl(section, {
+    name: "turretTurnRate",
+    label: t("shipyard.turnRateScale"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 0.4,
+    max: 2.0,
+    step: 0.05,
+    initialValue: firstTurret?.turnRateScale ?? 1,
+    format: (v) => `×${v.toFixed(2)}`,
+    isSyncing,
+    onChange: (v) => patchSelectedTurret((m) => ({ ...m, turnRateScale: Math.round(v * 100) / 100 }), "none", "turretTurnRate"),
+  });
+  return { offsetSlider, scaleSlider, zLiftSlider, halfArcSlider, turnRateSlider };
 }
 
 function listMountableModuleIds(spec: ShipClassSpec, currentMountOn?: string): (string | undefined)[] {
@@ -259,6 +370,107 @@ function listMountableModuleIds(spec: ShipClassSpec, currentMountOn?: string): (
   return result;
 }
 
+function rebuildTurretSlotButtons(slotListContainer: StackPanel, count: number, onSelectTurret: (index: number) => void): Button[] {
+  while (slotListContainer.children.length > 0) {
+    const child = slotListContainer.children.at(-1)!;
+    slotListContainer.removeControl(child);
+    child.dispose();
+  }
+  const buttons: Button[] = [];
+  for (let i = 0; i < count; i += 4) {
+    const slice = Math.min(4, count - i);
+    const row = makeRow(`slotRow_${i}`, SHIPYARD_CONTENT_W, 26, 6);
+    const btnW = Math.floor((SHIPYARD_CONTENT_W - 6 * (slice - 1)) / slice);
+    for (let j = 0; j < slice; j++) {
+      const idx = i + j;
+      const btn = makePillButton(`slotBtn_${idx}`, `#${idx + 1}`, btnW, 26);
+      btn.onPointerClickObservable.add(() => onSelectTurret(idx));
+      row.addControl(btn);
+      buttons.push(btn);
+    }
+    slotListContainer.addControl(row);
+  }
+  return buttons;
+}
+
+function styleTurretSlotButtons(slotButtons: readonly Button[], spec: ShipClassSpec, selectedIdx: number, derived: ShipyardDerivedAnalysis): void {
+  const conflictIndices = new Set<number>();
+  for (const c of derived.interference.conflicts) {
+    conflictIndices.add(c.turretIndex);
+    if (c.otherIndex !== undefined) conflictIndices.add(c.otherIndex);
+  }
+
+  for (let i = 0; i < slotButtons.length; i++) {
+    const btn = slotButtons[i];
+    const mount = spec.turrets[i];
+    const arrow = mount?.facing === "aft" ? "↓" : "↑";
+    const hasConflict = conflictIndices.has(i);
+    const arc = derived.arcs[i];
+    const isClipped = Boolean(arc && arc.configuredHalfArcDeg - arc.effectiveHalfArcDeg > 0.5);
+    if (btn.textBlock) btn.textBlock.text = `#${i + 1}${arrow}`;
+
+    const isSelected = i === selectedIdx;
+    if (hasConflict) {
+      styleSelectableButton(btn, isSelected, "rgba(196, 52, 52, 0.94)");
+      if (!isSelected) btn.background = "rgba(128, 34, 34, 0.72)";
+      btn.color = "#ffdede";
+    } else if (isClipped) {
+      styleSelectableButton(btn, isSelected, "rgba(176, 114, 24, 0.94)");
+      if (!isSelected) btn.color = "#fde68a";
+    } else {
+      styleSelectableButton(btn, isSelected);
+    }
+  }
+}
+
+function buildFirepowerSliders(section: StackPanel, initial: ShipyardGuiState, isSyncing: () => boolean, callbacks: ShipyardGuiCallbacks) {
+  const { t, onPatchSpec } = callbacks;
+  section.addControl(makeSectionHeader(t("shipyard.firepowerGlobal")));
+  const cdSlider = addSliderControl(section, {
+    name: "gunCdFactor",
+    label: t("shipyard.gunCooldownFactor"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 0.6,
+    max: 2.4,
+    step: 0.1,
+    initialValue: initial.spec.gunCooldownFactor,
+    format: (v) => `×${v.toFixed(1)}`,
+    isSyncing,
+    onChange: (v) => onPatchSpec((s) => ({ ...s, gunCooldownFactor: Math.round(v * 10) / 10 }), "none", "gunCd"),
+  });
+  const torpMinSlider = addSliderControl(section, {
+    name: "torpSalvoMin",
+    label: t("shipyard.torpedoSalvoMin"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 0,
+    max: 8,
+    step: 1,
+    initialValue: initial.spec.torpedoSalvoMin,
+    format: (v) => (v === 0 ? t("shipyard.off") : `${Math.round(v)}`),
+    isSyncing,
+    onChange: (v) => {
+      const minVal = Math.round(v);
+      onPatchSpec((s) => ({ ...s, torpedoSalvoMin: minVal, torpedoSalvoMax: Math.max(s.torpedoSalvoMax, minVal) }), "none", "torpMin");
+    },
+  });
+  const torpMaxSlider = addSliderControl(section, {
+    name: "torpSalvoMax",
+    label: t("shipyard.torpedoSalvoMax"),
+    widthPx: SHIPYARD_CONTENT_W,
+    min: 0,
+    max: 8,
+    step: 1,
+    initialValue: initial.spec.torpedoSalvoMax,
+    format: (v) => (v === 0 ? t("shipyard.off") : `${Math.round(v)}`),
+    isSyncing,
+    onChange: (v) => {
+      const maxVal = Math.round(v);
+      onPatchSpec((s) => ({ ...s, torpedoSalvoMin: Math.min(s.torpedoSalvoMin, maxVal), torpedoSalvoMax: maxVal }), "none", "torpMax");
+    },
+  });
+  return { cdSlider, torpMinSlider, torpMaxSlider };
+}
+
 export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () => boolean, callbacks: ShipyardGuiCallbacks) {
   const section = new StackPanel("shipyardTurretSection");
   section.width = `${SHIPYARD_CONTENT_W}px`;
@@ -268,13 +480,21 @@ export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () =
   let currentSelectedIdx = initial.selectedTurretIndex;
   let currentSpec = initial.spec;
 
-  const patchSelectedTurret = (patch: (mount: ShipTurretSpec) => ShipTurretSpec) => {
-    onPatchSpec((s) => {
-      if (currentSelectedIdx < 0 || currentSelectedIdx >= s.turrets.length) return s;
-      const nextTurrets = [...s.turrets];
-      nextTurrets[currentSelectedIdx] = patch(nextTurrets[currentSelectedIdx]);
-      return { ...s, turrets: nextTurrets };
-    });
+  const patchSelectedTurret = (
+    patch: (mount: ShipTurretSpec) => ShipTurretSpec,
+    mode: "none" | "gizmo" | "turrets" | "full" = "full",
+    patchKey?: string,
+  ) => {
+    onPatchSpec(
+      (s) => {
+        if (currentSelectedIdx < 0 || currentSelectedIdx >= s.turrets.length) return s;
+        const nextTurrets = [...s.turrets];
+        nextTurrets[currentSelectedIdx] = patch(nextTurrets[currentSelectedIdx]);
+        return { ...s, turrets: nextTurrets };
+      },
+      mode,
+      patchKey,
+    );
   };
 
   section.addControl(makeSectionHeader(t("shipyard.turretSlots")));
@@ -293,7 +513,9 @@ export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () =
   section.addControl(slotActionRow);
 
   section.addControl(makeSectionHeader(t("shipyard.turretVariant")));
-  const variantButtons = buildTurretVariantButtons(section, t, (variant) => patchSelectedTurret((m) => ({ ...m, variant })));
+  const variantButtons = buildTurretVariantButtons(section, t, (variant) => patchSelectedTurret((m) => ({ ...m, variant }), "turrets"));
+  const variantStatsLabel = makeLabel("", "#9ad8ff", 11, 18);
+  section.addControl(variantStatsLabel);
 
   section.addControl(makeSectionHeader(t("shipyard.turretPlacement")));
   const sliders = buildTurretSliders(section, initial.spec.turrets[0], isSyncing, t, patchSelectedTurret);
@@ -301,8 +523,8 @@ export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () =
   const facingRow = makeRow("turretFacingRow", SHIPYARD_CONTENT_W, 26, 6);
   const fwdBtn = makePillButton("turretFacingFwd", t("shipyard.facingForward"), 140, 26);
   const aftBtn = makePillButton("turretFacingAft", t("shipyard.facingAft"), 140, 26);
-  fwdBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, facing: "forward" })));
-  aftBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, facing: "aft" })));
+  fwdBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, facing: "forward" }), "turrets"));
+  aftBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, facing: "aft" }), "turrets"));
   facingRow.addControl(fwdBtn);
   facingRow.addControl(aftBtn);
   section.addControl(facingRow);
@@ -312,112 +534,72 @@ export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () =
     patchSelectedTurret((m) => {
       const choices = listMountableModuleIds(currentSpec, m.mountOn);
       const curIdx = choices.indexOf(m.mountOn);
-      const nextHost = choices[(curIdx + 1) % choices.length];
-      return { ...m, mountOn: nextHost };
-    });
+      return { ...m, mountOn: choices[(curIdx + 1) % choices.length] };
+    }, "full");
   });
   section.addControl(mountOnBtn);
 
   const pedRow = makeRow("turretPedestalRow", SHIPYARD_CONTENT_W, 26, 6);
   const pedAutoBtn = makePillButton("turretPedAuto", t("shipyard.pedestalAuto"), 140, 26);
   const pedNoneBtn = makePillButton("turretPedNone", t("shipyard.pedestalNone"), 140, 26);
-  pedAutoBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, pedestal: "auto" })));
-  pedNoneBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, pedestal: "none" })));
+  pedAutoBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, pedestal: "auto" }), "full"));
+  pedNoneBtn.onPointerClickObservable.add(() => patchSelectedTurret((m) => ({ ...m, pedestal: "none" }), "full"));
   pedRow.addControl(pedAutoBtn);
   pedRow.addControl(pedNoneBtn);
   section.addControl(pedRow);
 
-  section.addControl(makeSectionHeader(t("shipyard.firepowerGlobal")));
-  const cdSlider = addSliderControl(section, {
-    name: "gunCdFactor",
-    label: t("shipyard.gunCooldownFactor"),
-    widthPx: SHIPYARD_CONTENT_W,
-    min: 0.6,
-    max: 2.4,
-    step: 0.1,
-    initialValue: initial.spec.gunCooldownFactor,
-    format: (v) => `×${v.toFixed(1)}`,
-    isSyncing,
-    onChange: (v) => onPatchSpec((s) => ({ ...s, gunCooldownFactor: Math.round(v * 10) / 10 })),
-  });
-  const torpSlider = addSliderControl(section, {
-    name: "torpSalvoMax",
-    label: t("shipyard.torpedoSalvoMax"),
-    widthPx: SHIPYARD_CONTENT_W,
-    min: 0,
-    max: 8,
-    step: 1,
-    initialValue: initial.spec.torpedoSalvoMax,
-    format: (v) => (v === 0 ? t("shipyard.off") : `${Math.max(1, v - 2)}–${Math.round(v)}`),
-    isSyncing,
-    onChange: (v) => {
-      const maxVal = Math.round(v);
-      const minVal = maxVal === 0 ? 0 : Math.max(1, maxVal - 2);
-      onPatchSpec((s) => ({ ...s, torpedoSalvoMin: minVal, torpedoSalvoMax: maxVal }));
-    },
-  });
+  const firepower = buildFirepowerSliders(section, initial, isSyncing, callbacks);
 
   let slotCountRendered = -1;
-  const slotButtons: Button[] = [];
-
-  const rebuildSlotButtons = (count: number) => {
-    while (slotListContainer.children.length > 0) {
-      const child = slotListContainer.children.at(-1)!;
-      slotListContainer.removeControl(child);
-      child.dispose();
-    }
-    slotButtons.length = 0;
-    slotCountRendered = count;
-
-    for (let i = 0; i < count; i += 4) {
-      const slice = Math.min(4, count - i);
-      const row = makeRow(`slotRow_${i}`, SHIPYARD_CONTENT_W, 26, 6);
-      const btnW = Math.floor((SHIPYARD_CONTENT_W - 6 * (slice - 1)) / slice);
-      for (let j = 0; j < slice; j++) {
-        const idx = i + j;
-        const btn = makePillButton(`slotBtn_${idx}`, `#${idx + 1}`, btnW, 26);
-        btn.onPointerClickObservable.add(() => callbacks.onSelectTurret(idx));
-        row.addControl(btn);
-        slotButtons.push(btn);
-      }
-      slotListContainer.addControl(row);
-    }
-  };
+  let slotButtons: Button[] = [];
 
   return {
     section,
-    sync(state: ShipyardGuiState) {
+    sync(state: ShipyardGuiState, derived: ShipyardDerivedAnalysis) {
       currentSelectedIdx = state.selectedTurretIndex;
       currentSpec = state.spec;
       const count = state.spec.turrets.length;
-      if (count !== slotCountRendered) rebuildSlotButtons(count);
-      for (let i = 0; i < slotButtons.length; i++) styleSelectableButton(slotButtons[i], i === currentSelectedIdx);
-
-      setButtonEnabled(addTurretBtn, count < 8);
-      setButtonEnabled(removeTurretBtn, count > 1);
+      if (count !== slotCountRendered) {
+        slotCountRendered = count;
+        slotButtons = rebuildTurretSlotButtons(slotListContainer, count, callbacks.onSelectTurret);
+      }
+      styleTurretSlotButtons(slotButtons, state.spec, currentSelectedIdx, derived);
 
       const mount = state.spec.turrets[currentSelectedIdx];
       const hasMount = Boolean(mount);
+      setButtonEnabled(addTurretBtn, count < 8);
+      setButtonEnabled(removeTurretBtn, count > 1 && hasMount);
       sliders.offsetSlider.setEnabled(hasMount);
       sliders.scaleSlider.setEnabled(hasMount);
       sliders.zLiftSlider.setEnabled(hasMount);
       sliders.halfArcSlider.setEnabled(hasMount);
+      sliders.turnRateSlider.setEnabled(hasMount);
       setButtonEnabled(mountOnBtn, hasMount);
+      setButtonEnabled(fwdBtn, hasMount);
+      setButtonEnabled(aftBtn, hasMount);
+      for (const btn of variantButtons.values()) setButtonEnabled(btn, hasMount);
 
       if (mount) {
         const variant = resolveMountVariant(mount);
+        const tSpec = getTurretSpec(variant);
         for (const [id, btn] of variantButtons) styleSelectableButton(btn, id === variant);
+        variantStatsLabel.text = t("shipyard.variantStats", {
+          barrels: tSpec.barrels,
+          damage: tSpec.damage,
+          range: tSpec.range,
+          cdMin: tSpec.cooldownMin,
+          cdMax: tSpec.cooldownMax,
+        });
         sliders.offsetSlider.sync(mount.offsetRatio);
         sliders.scaleSlider.sync(mount.scale);
         sliders.zLiftSlider.sync(mount.zLift ?? 0);
         sliders.halfArcSlider.sync(mount.halfArcDeg ?? DEFAULT_TURRET_HALF_ARC_DEG);
+        sliders.turnRateSlider.sync(mount.turnRateScale ?? 1);
         styleSelectableButton(fwdBtn, mount.facing !== "aft");
         styleSelectableButton(aftBtn, mount.facing === "aft");
 
         const hostLabel = mount.mountOn ?? t("shipyard.mountMainDeck");
-        if (mountOnBtn.textBlock) {
-          mountOnBtn.textBlock.text = t("shipyard.mountSurface", { host: hostLabel });
-        }
+        if (mountOnBtn.textBlock) mountOnBtn.textBlock.text = t("shipyard.mountSurface", { host: hostLabel });
         styleSelectableButton(mountOnBtn, Boolean(mount.mountOn), "rgba(44, 118, 178, 0.94)");
 
         const hasHost = Boolean(mount.mountOn);
@@ -426,12 +608,18 @@ export function buildTurretTabSection(initial: ShipyardGuiState, isSyncing: () =
         styleSelectableButton(pedAutoBtn, !hasHost && mount.pedestal !== "none");
         styleSelectableButton(pedNoneBtn, !hasHost && mount.pedestal === "none");
       } else {
+        variantStatsLabel.text = "";
+        for (const btn of variantButtons.values()) styleSelectableButton(btn, false);
+        styleSelectableButton(fwdBtn, false);
+        styleSelectableButton(aftBtn, false);
+        styleSelectableButton(mountOnBtn, false);
         setButtonEnabled(pedAutoBtn, false);
         setButtonEnabled(pedNoneBtn, false);
       }
 
-      cdSlider.sync(state.spec.gunCooldownFactor);
-      torpSlider.sync(state.spec.torpedoSalvoMax);
+      firepower.cdSlider.sync(state.spec.gunCooldownFactor);
+      firepower.torpMinSlider.sync(state.spec.torpedoSalvoMin);
+      firepower.torpMaxSlider.sync(state.spec.torpedoSalvoMax);
     },
   };
 }
@@ -440,7 +628,7 @@ export function buildBlueprintTabSection(isSyncing: () => boolean, callbacks: Sh
   const section = new StackPanel("shipyardBlueprintSection");
   section.width = `${SHIPYARD_CONTENT_W}px`;
   section.spacing = 6;
-  const { t } = callbacks;
+  const { t, onPatchSpec } = callbacks;
 
   section.addControl(makeSectionHeader(t("shipyard.blueprintNameLabel")));
   const nameInput = new InputText("bpNameInput", "");
@@ -458,6 +646,17 @@ export function buildBlueprintTabSection(isSyncing: () => boolean, callbacks: Sh
   });
   section.addControl(nameInput);
 
+  section.addControl(makeSectionHeader(t("shipyard.hullCodeLabel")));
+  const codeRow = makeRow("bpCodeRow", SHIPYARD_CONTENT_W, 26, 4);
+  const codeButtons = new Map<string, Button>();
+  for (const code of HULL_CODES) {
+    const btn = makePillButton(`bpCode_${code}`, code, 37, 26);
+    btn.onPointerClickObservable.add(() => onPatchSpec((s) => ({ ...s, code }), "none"));
+    codeRow.addControl(btn);
+    codeButtons.set(code, btn);
+  }
+  section.addControl(codeRow);
+
   section.addControl(makeSectionHeader(t("shipyard.blueprintActions")));
 
   const saveBtn = makePillButton("bpSaveBtn", t("shipyard.saveBlueprint"), SHIPYARD_CONTENT_W, 30);
@@ -465,6 +664,12 @@ export function buildBlueprintTabSection(isSyncing: () => boolean, callbacks: Sh
   saveBtn.color = "#ffffff";
   saveBtn.onPointerClickObservable.add(() => callbacks.onSaveBlueprint());
   section.addControl(saveBtn);
+
+  const trialBtn = makePillButton("bpSeaTrialBtn", t("shipyard.seaTrial"), SHIPYARD_CONTENT_W, 28);
+  trialBtn.background = "rgba(44, 118, 178, 0.9)";
+  trialBtn.color = "#ffffff";
+  trialBtn.onPointerClickObservable.add(() => callbacks.onSeaTrial());
+  section.addControl(trialBtn);
 
   const ioRow = makeRow("bpIoRow", SHIPYARD_CONTENT_W, 28, 6);
   const exportBtn = makePillButton("bpExportBtn", t("shipyard.exportJson"), 140, 28);
@@ -497,14 +702,17 @@ export function buildBlueprintTabSection(isSyncing: () => boolean, callbacks: Sh
 
   return {
     section,
-    sync(spec: ShipClassSpec, draftName: string) {
+    sync(state: ShipyardGuiState, derived: ShipyardDerivedAnalysis) {
+      const { spec, draftName } = state;
       const isCustom = !isBuiltinShipClass(spec.id);
-      if (nameInput.text !== draftName) {
-        nameInput.text = draftName;
-      }
+      if (nameInput.text !== draftName) nameInput.text = draftName;
+      for (const [code, btn] of codeButtons) styleSelectableButton(btn, spec.code === code);
       setButtonEnabled(deleteBtn, isCustom);
-      const metrics = estimateShipMetrics(spec);
-      const interference = checkShipDeckInterference(spec);
+      saveBtn.thickness = state.isDirty ? 2 : 1;
+
+      if (!section.isVisible) return;
+      const metrics = estimateShipMetrics(spec, true);
+      const { interference } = derived;
       metaText.text = [
         `Schema: v${spec.schemaVersion ?? 1} · ID: ${spec.id}`,
         `${t("shipyard.metaType")}: ${isCustom ? t("shipyard.customTag") : t("shipyard.builtinTag")}`,

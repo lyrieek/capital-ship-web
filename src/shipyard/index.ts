@@ -12,7 +12,8 @@ export {
 } from "./blueprint-store";
 export type { ShipDesignMetrics } from "./blueprint-store";
 export { createShipyardScene } from "./shipyard-scene";
-export type { ShipyardCameraPreset, ShipyardSceneCallbacks, ShipyardSceneHandle, ShipyardTeam } from "./shipyard-scene";
+export type { ShipyardCameraPreset, ShipyardRebuildMode, ShipyardSceneCallbacks, ShipyardSceneHandle, ShipyardTeam } from "./shipyard-scene";
+export { autoFixDeckConflict, findSmartTurretMount } from "./shipyard-helpers";
 export { createShipyardGui } from "./shipyard-gui";
 export type { ShipyardGuiCallbacks, ShipyardGuiHandle, ShipyardGuiState, ShipyardTab } from "./shipyard-gui";
 export { mountShipyardController } from "./shipyard-controller";

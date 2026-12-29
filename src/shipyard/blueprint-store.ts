@@ -52,8 +52,18 @@ const TURRET_TONNAGE_BY_VARIANT: Record<TurretVariant, number> = {
   triple203: 295,
 };
 
-/** 估算舰船的排水量、石油/钢铁造价、建议预算与理论火力指标 */
-export function estimateShipMetrics(spec: ShipClassSpec): ShipDesignMetrics {
+const METRICS_CACHE = new WeakMap<object, ShipDesignMetrics>();
+
+/** 估算舰船的排水量、石油/钢铁造价、建议预算与理论火力指标（按 spec 引用弱缓存，支持延迟计算 jsonBytes） */
+export function estimateShipMetrics(spec: ShipClassSpec, includeBytes = true): ShipDesignMetrics {
+  const cached = METRICS_CACHE.get(spec);
+  if (cached) {
+    if (!includeBytes || cached.jsonBytes > 0) return cached;
+    const withBytes: ShipDesignMetrics = { ...cached, jsonBytes: serializeShipClassSpec(spec).length };
+    METRICS_CACHE.set(spec, withBytes);
+    return withBytes;
+  }
+
   const hullVolume = spec.len * spec.wid * (spec.hull.draft + spec.hull.freeboard * 0.55);
   let turretTonnage = 0;
   let totalBarrels = 0;
@@ -85,9 +95,9 @@ export function estimateShipMetrics(spec: ShipClassSpec): ShipDesignMetrics {
   const rawBudget = spec.maxHp * 0.015 + gunDps * 0.36 + spec.torpedoSalvoMax * 1.1 + spec.cruiseFactor * 6;
   const recommendedBudget = Math.max(5, Math.round(rawBudget / 5) * 5);
 
-  const jsonBytes = serializeShipClassSpec(spec).length;
+  const jsonBytes = includeBytes ? serializeShipClassSpec(spec).length : 0;
 
-  return {
+  const result: ShipDesignMetrics = {
     tonnage,
     steelCost,
     oilCost,
@@ -99,6 +109,8 @@ export function estimateShipMetrics(spec: ShipClassSpec): ShipDesignMetrics {
     cruiseSpeed: Math.round(P.moveSpeed * spec.cruiseFactor),
     jsonBytes,
   };
+  METRICS_CACHE.set(spec, result);
+  return result;
 }
 
 function getBrowserStorage(): Storage | null {
