@@ -2,6 +2,7 @@
 // 将 3D 干船坞场景、纯 Babylon GUI 与蓝图持久化组装成一个完整可挂载实例，
 // 当前由 /shipyard 路由宿主挂载，未来可直接接入主游戏 Canvas 无缝切换场景。
 import { getShipClassSpec, isBuiltinShipClass, type ShipClassId, type ShipClassSpec, type ShipTurretSpec } from "../ship/ship-class";
+import { shipManager } from "../ship/ship-manager";
 import {
   cloneShipClassSpec,
   createCustomBlueprintFromBase,
@@ -22,6 +23,7 @@ export interface ShipyardControllerOptions {
 
 export interface ShipyardControllerHandle {
   importJsonText(rawText: string): void;
+  refreshLanguage(): void;
   dispose(): void;
 }
 
@@ -39,6 +41,13 @@ function triggerJsonDownload(filename: string, content: string): void {
 
 function defaultDisplayName(spec: { id: string; name?: string; nameKey: string }, t: ShipyardControllerOptions["t"]): string {
   return spec.name ?? t(spec.nameKey, { defaultValue: spec.id });
+}
+
+/** 合并草稿名称（用于导出/复制 JSON，避免漏掉尚未点击保存的改名） */
+function specWithDraftName(state: ShipyardGuiState, t: ShipyardControllerOptions["t"]): ShipClassSpec {
+  const cleanName = state.draftName.trim();
+  if (!cleanName || cleanName === defaultDisplayName(state.spec, t)) return state.spec;
+  return { ...state.spec, name: cleanName };
 }
 
 function createNextTurretMount(spec: ShipClassSpec): ShipTurretSpec {
@@ -176,8 +185,9 @@ export function mountShipyardController(options: ShipyardControllerOptions): Shi
       flashStatus("ok", t("shipyard.savedOk", { name: cleanName }));
     },
     onExportJson() {
-      triggerJsonDownload(`${state.spec.id}.ship.json`, exportShipBlueprintJson(state.spec));
-      flashStatus("ok", t("shipyard.exportedOk", { file: `${state.spec.id}.ship.json` }));
+      const exportSpec = specWithDraftName(state, t);
+      triggerJsonDownload(`${exportSpec.id}.ship.json`, exportShipBlueprintJson(exportSpec));
+      flashStatus("ok", t("shipyard.exportedOk", { file: `${exportSpec.id}.ship.json` }));
     },
     onImportJson: onRequestFileImport,
     onCopyJson() {
@@ -186,7 +196,7 @@ export function mountShipyardController(options: ShipyardControllerOptions): Shi
         return;
       }
       navigator.clipboard
-        .writeText(exportShipBlueprintJson(state.spec))
+        .writeText(exportShipBlueprintJson(specWithDraftName(state, t)))
         .then(() => flashStatus("ok", t("shipyard.copiedOk")))
         .catch(() => flashStatus("error", t("shipyard.copyFailed")));
     },
@@ -199,9 +209,13 @@ export function mountShipyardController(options: ShipyardControllerOptions): Shi
       if (isBuiltinShipClass(state.spec.id)) return;
       const removedId = state.spec.id;
       deleteCustomBlueprint(removedId);
+      const affectedCount = shipManager.fallbackRemovedClass(removedId, "torpedoBoat");
       const fallback = cloneShipClassSpec("destroyer");
       pushState({ ...state, spec: fallback, draftName: defaultDisplayName(fallback, t), selectedTurretIndex: 0 }, true);
-      flashStatus("info", t("shipyard.deletedOk", { id: removedId }));
+      flashStatus(
+        "info",
+        affectedCount > 0 ? t("shipyard.deletedWithFallback", { id: removedId, count: affectedCount }) : t("shipyard.deletedOk", { id: removedId }),
+      );
     },
   };
 
@@ -222,6 +236,11 @@ export function mountShipyardController(options: ShipyardControllerOptions): Shi
       } catch (err) {
         flashStatus("error", err instanceof Error ? err.message : t("shipyard.importFailed"));
       }
+    },
+    refreshLanguage() {
+      if (!scene) return;
+      gui?.dispose();
+      gui = createShipyardGui(scene.scene, state, callbacks);
     },
     dispose() {
       globalThis.clearTimeout(statusTimer);

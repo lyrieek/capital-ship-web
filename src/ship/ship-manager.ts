@@ -305,6 +305,19 @@ export class ShipManager {
     this.notify();
   }
 
+  /** 将引用已删除自定义舰种的舰船条目回退到指定默认舰种，返回受影响数量 */
+  fallbackRemovedClass(removedId: ShipClassId, fallbackId: ShipClassId = "torpedoBoat"): number {
+    let updated = 0;
+    for (const ship of this.ships) {
+      if (ship.shipClass === removedId) {
+        ship.shipClass = fallbackId;
+        updated += 1;
+      }
+    }
+    if (updated > 0) this.notify();
+    return updated;
+  }
+
   duplicate(id: string): ShipEntry | undefined {
     const index = this.ships.findIndex((s) => s.id === id);
     if (index === -1) return undefined;

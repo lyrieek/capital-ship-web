@@ -114,8 +114,13 @@ function validateHull(hull: unknown, errors: string[]): Set<string> {
   return declaredIds;
 }
 
+export interface ShipSpecValidateOptions {
+  /** 跳过甲板几何干涉检查（用于宽松读取历史本地存档，避免规则收紧后静默丢失用户蓝图） */
+  skipInterference?: boolean;
+}
+
 /** 校验任意未知数据是否为合法的 ShipClassSpec */
-export function validateShipClassSpec(raw: unknown): ShipSpecValidateResult {
+export function validateShipClassSpec(raw: unknown, options?: ShipSpecValidateOptions): ShipSpecValidateResult {
   const errors: string[] = [];
   if (!isRecord(raw)) {
     return { ok: false, errors: ["[ShipSpec] 顶层数据必须是 JSON 对象"] };
@@ -144,7 +149,7 @@ export function validateShipClassSpec(raw: unknown): ShipSpecValidateResult {
   const moduleIds = validateHull(raw.hull, errors);
   validateTurrets(raw.turrets, moduleIds, errors);
 
-  if (errors.length === 0) {
+  if (errors.length === 0 && !options?.skipInterference) {
     const interference = checkShipDeckInterference(raw as unknown as ShipClassSpec);
     for (const item of interference.conflicts) {
       errors.push(`[ShipSpec] ${item.message}`);
@@ -157,8 +162,8 @@ export function validateShipClassSpec(raw: unknown): ShipSpecValidateResult {
 /** 将 ShipClassSpec 序列化为带最新 schemaVersion 的纯 JSON 字符串 */
 export function serializeShipClassSpec(spec: ShipClassSpec): string {
   const normalized: ShipClassSpec = {
-    schemaVersion: SHIP_SPEC_SCHEMA_VERSION,
     ...spec,
+    schemaVersion: SHIP_SPEC_SCHEMA_VERSION,
   };
   return JSON.stringify(normalized, null, 2);
 }

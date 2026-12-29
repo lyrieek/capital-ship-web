@@ -15,9 +15,11 @@ import {
   SHIP_SPEC_SCHEMA_VERSION,
   getShipClassSpec,
   hasShipClass,
+  resolveMountVariant,
   type ShipClassSpec,
   type ShipTurretSpec,
 } from "../src/ship/ship-class";
+import { ShipManager } from "../src/ship/ship-manager";
 import { parseShipClassSpec, serializeShipClassSpec, validateShipClassSpec } from "../src/ship/ship-spec-json";
 import {
   createCustomBlueprintFromBase,
@@ -179,5 +181,47 @@ test.describe("海军造船局：纯数据 Spec JSON 往返与几何去耦校验
 
     expect(deleteCustomBlueprint(custom.id)).toBe(true);
     expect(hasShipClass(custom.id)).toBe(false);
+  });
+
+  test("清理项校验：炮塔型号推断、自定义蓝图连续派生不叠加后缀、删除回退与冲突 i18n 字段", () => {
+    expect(resolveMountVariant(undefined)).toBe("heavy");
+    expect(resolveMountVariant({ scale: 0.9 })).toBe("heavy");
+    expect(resolveMountVariant({ scale: 0.85 })).toBe("light");
+    expect(resolveMountVariant({ scale: 0.72, variant: "triple203" })).toBe("triple203");
+
+    const base = getShipClassSpec("destroyer");
+    const first = createCustomBlueprintFromBase(base, "驱逐甲");
+    const second = createCustomBlueprintFromBase(first, "驱逐乙");
+    expect(first.id).toMatch(/^custom_destroyer_[a-z0-9]{4,8}$/u);
+    expect(second.id).toMatch(/^custom_destroyer_[a-z0-9]{4,8}$/u);
+    expect(second.id).not.toBe(first.id);
+
+    const noSuperfire = withTurretPatch(base, 1, { zLift: 0 });
+    const result = checkShipDeckInterference(noSuperfire);
+    expect(result.ok).toBe(false);
+    expect(result.conflicts[0].messageKey).toBe("shipyard.conflictSuperfiringClearance");
+    expect(result.conflicts[0].messageParams.rear).toBe(2);
+
+    const manager = new ShipManager();
+    const added = manager.add({ shipClass: first.id, team: "blue" });
+    expect(manager.fallbackRemovedClass(first.id, "torpedoBoat")).toBe(1);
+    expect(manager.findById(added.id)?.shipClass).toBe("torpedoBoat");
+    expect(manager.fallbackRemovedClass(first.id, "torpedoBoat")).toBe(0);
+
+    // 小幅 zLift (< 0.6) 不生成高出炮座的自动座台；zLift = 0.6 时座台高度不超过 zLift
+    const tinyLift = withTurretPatch(base, 1, { zLift: 0.4, pedestal: "auto" });
+    expect(resolveAutoTurretPedestals(tinyLift)).toHaveLength(0);
+    const smallLift = withTurretPatch(base, 1, { zLift: 0.6, pedestal: "auto" });
+    const smallPeds = resolveAutoTurretPedestals(smallLift);
+    expect(smallPeds).toHaveLength(1);
+    expect(smallPeds[0].height).toBeLessThanOrEqual(0.6);
+
+    // serializeShipClassSpec 始终写入最新 schemaVersion，不被旧值/undefined 覆盖
+    const serialized = serializeShipClassSpec({ ...base, schemaVersion: undefined });
+    expect(JSON.parse(serialized).schemaVersion).toBe(SHIP_SPEC_SCHEMA_VERSION);
+
+    // 宽松校验模式允许跳过甲板干涉检查（供本地旧蓝图读取修复），默认严格模式仍拦截
+    expect(validateShipClassSpec(noSuperfire).ok).toBe(false);
+    expect(validateShipClassSpec(noSuperfire, { skipInterference: true }).ok).toBe(true);
   });
 });

@@ -65,6 +65,12 @@ export function turretHalfArcRad(mount: ShipTurretSpec): number {
   return degToRad(mount.halfArcDeg ?? DEFAULT_TURRET_HALF_ARC_DEG);
 }
 
+/** 解析炮塔挂载点的火炮型号（未显式指定时按缩放 >= 0.9 回落 heavy / light） */
+export function resolveMountVariant(mount?: Pick<ShipTurretSpec, "variant" | "scale">): ShipTurretVariant {
+  if (!mount) return "heavy";
+  return mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+}
+
 /** 一种舰船的完整纯数据参数（100% JSON 可序列化） */
 export interface ShipClassSpec {
   /** 数据协议版本号（当前固定为 1） */

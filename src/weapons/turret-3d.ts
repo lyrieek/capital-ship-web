@@ -11,6 +11,7 @@ import type { TurretBarrelRig, TurretMeshBuilders } from "./turret-parts";
 export interface TurretSpec {
   id: TurretVariant;
   label: string;
+  labelKey: string;
   scale: number;
   /** 炮管数量（单装 1 / 双联 2 / 三联 3） */
   barrels: 1 | 2 | 3;
@@ -33,6 +34,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "heavy",
     label: "102mm炮",
+    labelKey: "weapons.turret.heavy",
     scale: 1,
     barrels: 1,
     minElevationDeg: 4,
@@ -45,6 +47,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "twin",
     label: "114mm双联炮",
+    labelKey: "weapons.turret.twin",
     scale: 1,
     barrels: 2,
     minElevationDeg: 4,
@@ -57,6 +60,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "light",
     label: "76mm炮",
+    labelKey: "weapons.turret.light",
     scale: 0.85,
     barrels: 1,
     minElevationDeg: 4,
@@ -69,6 +73,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "single127",
     label: "127mm单装炮",
+    labelKey: "weapons.turret.single127",
     scale: 1,
     barrels: 1,
     minElevationDeg: 4,
@@ -81,6 +86,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "twin127",
     label: "127mm双联炮",
+    labelKey: "weapons.turret.twin127",
     scale: 1.06,
     barrels: 2,
     minElevationDeg: 4,
@@ -93,6 +99,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "triple152",
     label: "152mm三联炮",
+    labelKey: "weapons.turret.triple152",
     scale: 1.08,
     barrels: 3,
     minElevationDeg: 4,
@@ -105,6 +112,7 @@ export const TURRET_SPECS: readonly TurretSpec[] = [
   {
     id: "triple203",
     label: "203mm三联炮",
+    labelKey: "weapons.turret.triple203",
     scale: 1.15,
     barrels: 3,
     minElevationDeg: 4,

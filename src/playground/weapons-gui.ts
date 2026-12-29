@@ -247,6 +247,7 @@ function renderTurretThumbnails(scene: Scene, images: Map<TurretVariant, GuiImag
 /** 构建 Babylon Grid UI 展示公共火炮集合 */
 function buildTurretGrid(
   specs: readonly TurretSpec[],
+  t: (key: string, opts?: Record<string, unknown>) => string,
   onSelect: (id: TurretVariant) => void,
 ): {
   grid: Grid;
@@ -289,7 +290,7 @@ function buildTurretGrid(
     img.stretch = GuiImage.STRETCH_UNIFORM;
     card.addControl(img);
 
-    const label = new TextBlock(`turretLabel_${spec.id}`, spec.label);
+    const label = new TextBlock(`turretLabel_${spec.id}`, t(spec.labelKey, { defaultValue: spec.label }));
     label.fontSize = 11;
     label.color = "#d8ebff";
     label.height = "20px";
@@ -399,8 +400,8 @@ export function createWeaponsGui(scene: Scene, initialState: WeaponsGuiState, ca
   }
 
   // 2. 火炮类型（Babylon Grid 展示公共火炮集合 TURRET_SPECS）
-  stack.addControl(makeSectionHeader("火炮类型"));
-  const { grid: turretGrid, cards: turretCards, images: turretImages } = buildTurretGrid(TURRET_SPECS, callbacks.onTurretChange);
+  stack.addControl(makeSectionHeader(t("weapons.turretType")));
+  const { grid: turretGrid, cards: turretCards, images: turretImages } = buildTurretGrid(TURRET_SPECS, t, callbacks.onTurretChange);
   stack.addControl(turretGrid);
 
   scene.onAfterRenderObservable.addOnce(() => {

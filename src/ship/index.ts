@@ -21,6 +21,7 @@ export {
   hasShipClass,
   isBuiltinShipClass,
   registerShipClass,
+  resolveMountVariant,
   turretHalfArcRad,
   unregisterShipClass,
 } from "./ship-class";

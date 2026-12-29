@@ -3,14 +3,7 @@ import type { Scene } from "@babylonjs/core";
 import { Control, Rectangle, ScrollViewer, StackPanel, type Button } from "@babylonjs/gui";
 import { acquireGuiLayer } from "../babylon/gui";
 import { analyzeShipTurretArcs, checkShipDeckInterference } from "../ship/deck-layout";
-import {
-  getShipClassIds,
-  getShipClassSpec,
-  isBuiltinShipClass,
-  type ShipClassId,
-  type ShipClassSpec,
-  type ShipTurretVariant,
-} from "../ship/ship-class";
+import { getShipClassIds, getShipClassSpec, isBuiltinShipClass, resolveMountVariant, type ShipClassId, type ShipClassSpec } from "../ship/ship-class";
 import { getTurretSpec } from "../weapons/turret-3d";
 import { estimateShipMetrics } from "./blueprint-store";
 import { SHIPYARD_CONTENT_W, buildBlueprintTabSection, buildHullTabSection, buildTurretTabSection } from "./shipyard-gui-tabs";
@@ -197,8 +190,9 @@ function buildBottomStatusBar(root: Control & { addControl(c: Control): void }, 
       const mount = state.spec.turrets[selIdx];
       const arc = arcs[selIdx];
       if (mount && arc) {
-        const variant: ShipTurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
-        const tLabel = getTurretSpec(variant).label;
+        const variant = resolveMountVariant(mount);
+        const tSpec = getTurretSpec(variant);
+        const tLabel = callbacks.t(tSpec.labelKey, { defaultValue: tSpec.label });
         if (arc.configuredHalfArcDeg - arc.effectiveHalfArcDeg > 0.5) {
           arcLine.color = "#fbbf24";
           arcLine.text = callbacks.t("shipyard.arcClipped", {
@@ -229,7 +223,11 @@ function buildBottomStatusBar(root: Control & { addControl(c: Control): void }, 
         checkLine.text = callbacks.t("shipyard.deckValid");
       } else {
         checkLine.color = "#ff7b7b";
-        checkLine.text = `✕ ${interference.conflicts[0]?.message ?? callbacks.t("shipyard.deckInvalid")}`;
+        const firstConflict = interference.conflicts[0];
+        const msg = firstConflict
+          ? callbacks.t(firstConflict.messageKey, { ...firstConflict.messageParams, defaultValue: firstConflict.message })
+          : callbacks.t("shipyard.deckInvalid");
+        checkLine.text = `✕ ${msg}`;
       }
     },
   };
@@ -243,6 +241,10 @@ export function createShipyardGui(scene: Scene, initialState: ShipyardGuiState, 
 
   const topBar = buildTopToolbar(scene, root, callbacks);
   const statusBar = buildBottomStatusBar(root, callbacks);
+  topBar.panel.transformCenterX = 1;
+  topBar.panel.transformCenterY = 0;
+  statusBar.panel.transformCenterX = 1;
+  statusBar.panel.transformCenterY = 1;
 
   const panel = new Rectangle("shipyardLeftPanel");
   panel.width = "332px";
@@ -258,6 +260,21 @@ export function createShipyardGui(scene: Scene, initialState: ShipyardGuiState, 
   root.addControl(panel);
 
   const blockerPanels: readonly Control[] = [panel, topBar.panel, statusBar.panel];
+
+  // 小视口自适应：右侧顶栏/底栏保持 612px 内部排版，窄屏时按可用宽度等比缩放，避免与左侧 332px 面板重叠
+  const syncResponsiveLayout = () => {
+    const adtW = layer.adt.getSize().width;
+    if (adtW <= 0) return;
+    const availRight = Math.max(260, adtW - 350 - 36);
+    const barScale = Math.min(1, availRight / 612);
+    topBar.panel.scaleX = barScale;
+    topBar.panel.scaleY = barScale;
+    statusBar.panel.scaleX = barScale;
+    statusBar.panel.scaleY = barScale;
+  };
+  syncResponsiveLayout();
+  const engine = scene.getEngine();
+  const resizeObserver = engine.onResizeObservable.add(syncResponsiveLayout);
 
   const scroll = new ScrollViewer("shipyardLeftScroll");
   scroll.width = "100%";
@@ -383,6 +400,7 @@ export function createShipyardGui(scene: Scene, initialState: ShipyardGuiState, 
       return false;
     },
     dispose() {
+      engine.onResizeObservable.remove(resizeObserver);
       topBar.dispose();
       layer.dispose();
     },

@@ -1,6 +1,6 @@
 import type { CombatTarget, ManualAimStatus, SailOrder, Ship } from "./ship";
 import { resolveEffectiveTurretHalfArcRad } from "./deck-layout";
-import { turretRestAngle, type ShipClassSpec } from "./ship-class";
+import { resolveMountVariant, turretRestAngle, type ShipClassSpec } from "./ship-class";
 import { P, rand, clamp, angleDiff, approachValue } from "../game/utils";
 import { getGameInstance } from "../game/Game";
 import {
@@ -12,7 +12,6 @@ import {
   SHELL_ARC_CLEARANCE,
   withinRange,
   type TurretSpec,
-  type TurretVariant,
 } from "../weapons";
 
 const CANNON = getWeaponSpec("shell");
@@ -56,8 +55,7 @@ export interface TurretHost extends Ship {
 /** 取指定炮塔的公共火炮规格 */
 export function resolveTurretSpec(spec: ShipClassSpec, index: number): TurretSpec {
   const mount = spec.turrets[index];
-  const variant: TurretVariant = mount ? (mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light")) : "heavy";
-  return getTurretSpec(variant);
+  return getTurretSpec(resolveMountVariant(mount));
 }
 
 /** 计算指定炮塔在世界坐标系中的炮座位置 */

@@ -31,9 +31,8 @@ import {
 import { buildShipShadowMesh } from "../ship/hull-details";
 import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS, degToRad } from "../ship/hull-spec";
 import { createLitShipMaterial, createShipHullMesh, getTurretPivotOffset } from "../ship/model-3d";
-import { turretRestAngle, type ShipClassSpec } from "../ship/ship-class";
+import { resolveMountVariant, turretRestAngle, type ShipClassSpec } from "../ship/ship-class";
 import { createTurret3D, type Turret3DObject } from "../weapons/turret-3d";
-import type { TurretVariant } from "../weapons/launcher";
 
 export type ShipyardCameraPreset = "hero" | "side" | "top" | "bow";
 export type ShipyardTeam = "red" | "blue";
@@ -79,6 +78,16 @@ function clamp(v: number, min: number, max: number): number {
 
 function autoDistanceForShip(len: number, factor = 1.38): number {
   return clamp(Math.max(185, len * factor), MIN_DISTANCE, MAX_DISTANCE);
+}
+
+/** 按当前画布宽高比与左侧 350px 面板占比计算精确水平偏心，使舰体居中于右侧可视区 */
+function computePanelOffset(engine: Engine, canvas: HTMLCanvasElement, camera: FreeCamera, distance: number): number {
+  const viewW = Math.max(1, engine.getRenderWidth());
+  const viewH = Math.max(1, engine.getRenderHeight());
+  const dpr = Math.max(1, globalThis.devicePixelRatio || 1);
+  const cssW = Math.max(1, canvas.clientWidth || viewW / dpr);
+  const halfPanelFrac = Math.min(0.32, (350 / cssW) * 0.5);
+  return -halfPanelFrac * 2 * distance * Math.tan(camera.fov * 0.5) * (viewW / viewH);
 }
 
 /** 创建半透明扇形填充网格（XY 平面，局部 +X 为基准角 0） */
@@ -414,7 +423,7 @@ function buildDrydockShipAssembly(
   const turretPickNodes: Mesh[] = [];
 
   const turrets = spec.turrets.map((mount, i) => {
-    const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+    const variant = resolveMountVariant(mount);
     const turret = createTurret3D({
       name: `shipyardTurret_${i}`,
       scene,
@@ -586,7 +595,7 @@ export function createShipyardScene(canvas: HTMLCanvasElement, callbacks: Shipya
     const sinP = Math.sin(pitch);
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
-    const panelOffset = -distance * 0.13;
+    const panelOffset = computePanelOffset(engine, canvas, camera, distance);
     const focusX = -sinY * panelOffset;
     const focusY = cosY * panelOffset;
 

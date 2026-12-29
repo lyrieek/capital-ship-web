@@ -34,6 +34,8 @@ export interface ResolvedTurretPedestal {
 export interface DeckInterferenceItem {
   kind: "turret_overlap" | "superfiring_clearance" | "module_overlap";
   message: string;
+  messageKey: string;
+  messageParams: Record<string, string | number>;
   turretIndex: number;
   otherIndex?: number;
   moduleId?: string;
@@ -180,11 +182,13 @@ export function resolveAutoTurretPedestals(spec: Pick<ShipClassSpec, "len" | "wi
     if (mount.mountOn || zLift <= 0 || mount.pedestal === "none") continue;
 
     const custom: TurretPedestalSpec | undefined = typeof mount.pedestal === "object" ? mount.pedestal : undefined;
+    // 极小背负抬升（< 0.6）由炮圈圆柱本身承托即可，避免生成高于 zLift 的装甲座台穿出炮座
+    if (custom?.height === undefined && zLift < 0.6) continue;
     const effRadius = turretRadius * mount.scale;
     const pedLen = custom?.len ?? effRadius * 2.22;
     const pedWid =
       custom?.widRatio === undefined ? Math.min(spec.wid * 0.5, Math.max(spec.wid * 0.44, effRadius * 2.26)) : custom.widRatio * spec.wid;
-    const pedHeight = custom?.height ?? Math.max(0.6, zLift - 0.4);
+    const pedHeight = custom?.height ?? Math.min(zLift, Math.max(0.4, zLift - 0.4));
 
     pedestals.push({
       turretIndex: i,
@@ -213,10 +217,14 @@ function checkTurretPair(a: TurretCheckInfo, b: TurretCheckInfo, barrelLen: numb
   const dx = Math.abs(a.x - b.x);
   const minTrunkDist = (a.barbRadius + b.barbRadius) * 0.92;
   if (dx < minTrunkDist) {
+    const dist = Number(dx.toFixed(1));
+    const minDist = Number(minTrunkDist.toFixed(1));
     return {
       kind: "turret_overlap",
       turretIndex: a.idx,
       otherIndex: b.idx,
+      messageKey: "shipyard.conflictTurretOverlap",
+      messageParams: { a: a.idx + 1, b: b.idx + 1, dist, minDist },
       message: `炮塔 #${a.idx + 1} 与 #${b.idx + 1} 炮圈距离 ${dx.toFixed(1)} 小于最小净空 ${minTrunkDist.toFixed(1)}`,
     };
   }
@@ -231,10 +239,14 @@ function checkTurretPair(a: TurretCheckInfo, b: TurretCheckInfo, barrelLen: numb
   const minSuperfireLift = front.effRadius * 0.35;
   if (dx < barrelReach && rear.hPivot < front.hPivot + minSuperfireLift) {
     const requiredLift = front.hPivot + minSuperfireLift - rear.hMountSurface - barbetteHeight;
+    const dist = Number(dx.toFixed(1));
+    const lift = Number(requiredLift.toFixed(1));
     return {
       kind: "superfiring_clearance",
       turretIndex: rear.idx,
       otherIndex: front.idx,
+      messageKey: "shipyard.conflictSuperfiringClearance",
+      messageParams: { rear: rear.idx + 1, front: front.idx + 1, dist, requiredLift: lift },
       message: `后位同向炮塔 #${rear.idx + 1} 距前炮 #${front.idx + 1} 仅 ${dx.toFixed(1)}，需设置背负抬升 (zLift >= ${requiredLift.toFixed(1)}) 才能越过前炮室`,
     };
   }
@@ -282,11 +294,14 @@ export function checkShipDeckInterference(spec: Pick<ShipClassSpec, "len" | "wid
       const nearestX = Math.max(mod.minX, Math.min(t.x, mod.maxX));
       const nearestY = mod.minAbsY;
       if (Math.hypot(t.x - nearestX, nearestY) < rCheck) {
+        const moduleId = mod.id ?? mod.kind;
         conflicts.push({
           kind: "module_overlap",
           turretIndex: t.idx,
-          moduleId: mod.id ?? mod.kind,
-          message: `炮塔 #${t.idx + 1} 与上层建筑模块 "${mod.id ?? mod.kind}" 发生几何穿模`,
+          moduleId,
+          messageKey: "shipyard.conflictModuleOverlap",
+          messageParams: { turret: t.idx + 1, module: moduleId },
+          message: `炮塔 #${t.idx + 1} 与上层建筑模块 "${moduleId}" 发生几何穿模`,
         });
       }
     }

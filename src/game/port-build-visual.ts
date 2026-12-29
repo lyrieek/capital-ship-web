@@ -3,7 +3,7 @@ import { worldToScene } from "../babylon";
 import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "../ship/hull-spec";
 import { createLitShipMaterial, createShipHullMesh, createShipTorpedoTubeMesh, getTurretPivotOffset } from "../ship/model-3d";
 import { RG_SHIP } from "../ship/render-visual";
-import { getShipClassSpec, turretRestAngle } from "../ship/ship-class";
+import { getShipClassSpec, resolveMountVariant, turretRestAngle } from "../ship/ship-class";
 import { getTeamColors } from "../ship/create-ship";
 import { getTerrainSpec } from "../terrain/spec";
 import { toShipyardWorld } from "../terrain/shipyard-zone";
@@ -56,7 +56,7 @@ export function createPortBuildVisual(port: Port, scene: Scene): PortBuildVisual
 
   const turretMat = createLitShipMaterial(`portBuildTurretMat_${port.id}`, scene);
   const turrets: Turret3DObject[] = classSpec.turrets.map((mount, i) => {
-    const variant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+    const variant = resolveMountVariant(mount);
     const turret = createTurret3D({
       name: `portBuildTurret_${port.id}_${i}`,
       scene,

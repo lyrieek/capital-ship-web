@@ -6,10 +6,12 @@ import { mountShipyardController, type ShipyardControllerHandle } from "./shipya
 import "../playground/playground.css";
 
 export default function ShipyardPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const controllerRef = useRef<ShipyardControllerHandle | null>(null);
+  const translateRef = useRef(t);
+  translateRef.current = t;
 
   usePreventContextMenu(canvasRef);
 
@@ -18,7 +20,7 @@ export default function ShipyardPage() {
     if (!canvas) return;
     const ctrl = mountShipyardController({
       canvas,
-      t: (key, opts) => t(key, opts),
+      t: (key, opts) => translateRef.current(key, opts),
       onRequestFileImport: () => fileInputRef.current?.click(),
     });
     controllerRef.current = ctrl;
@@ -26,7 +28,11 @@ export default function ShipyardPage() {
       controllerRef.current = null;
       ctrl.dispose();
     };
-  }, [t]);
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.refreshLanguage();
+  }, [i18n.language, t]);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

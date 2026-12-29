@@ -4,8 +4,10 @@ import { P } from "../game/utils";
 import {
   SHIP_SPEC_SCHEMA_VERSION,
   getShipClassSpec,
+  hasShipClass,
   isBuiltinShipClass,
   registerShipClass,
+  resolveMountVariant,
   unregisterShipClass,
   type ShipClassId,
   type ShipClassSpec,
@@ -60,7 +62,7 @@ export function estimateShipMetrics(spec: ShipClassSpec): ShipDesignMetrics {
   let maxGunRange = 0;
 
   for (const mount of spec.turrets) {
-    const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+    const variant = resolveMountVariant(mount);
     const tSpec = getTurretSpec(variant);
     const scaleFactor = mount.scale * mount.scale;
     turretTonnage += (TURRET_TONNAGE_BY_VARIANT[variant] ?? 40) * scaleFactor;
@@ -118,12 +120,11 @@ function readStorageRaw(): ShipClassSpec[] {
     if (!Array.isArray(parsed)) return [];
     const valid: ShipClassSpec[] = [];
     for (const item of parsed) {
-      const check = validateShipClassSpec(item);
-      if (check.ok) {
-        const spec = item as ShipClassSpec;
-        if (!isBuiltinShipClass(spec.id)) {
-          valid.push({ ...spec, schemaVersion: SHIP_SPEC_SCHEMA_VERSION });
-        }
+      // 宽松读取：只要数据结构合法就保留，避免甲板干涉规则微调后静默丢失玩家已存蓝图（打开造船局时再由状态栏提示修复）
+      if (!validateShipClassSpec(item, { skipInterference: true }).ok) continue;
+      const spec = item as ShipClassSpec;
+      if (!isBuiltinShipClass(spec.id)) {
+        valid.push({ ...spec, schemaVersion: SHIP_SPEC_SCHEMA_VERSION });
       }
     }
     return valid;
@@ -190,11 +191,28 @@ export function deleteCustomBlueprint(id: ShipClassId): boolean {
   return unregisterShipClass(id) || after.length < before.length;
 }
 
+function extractBaseSlug(baseId: string): string {
+  const stripped = baseId.replace(/^custom_/u, "");
+  // 去掉已有的随机后缀（如 destroyer_ab12 -> destroyer），避免连续另存时出现 _ab12_cd34 叠加
+  const match = /^(?<slug>.+)_[a-z0-9]{4,8}$/u.exec(stripped);
+  return match?.groups?.slug ?? stripped;
+}
+
+function generateCustomBlueprintId(baseId: string): string {
+  const slug = extractBaseSlug(baseId) || "ship";
+  const storedIds = new Set(readStorageRaw().map((item) => item.id));
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const suffix = attempt < 16 ? Math.random().toString(36).slice(2, 6) : Math.random().toString(36).slice(2, 10);
+    const candidate = `custom_${slug}_${suffix}`;
+    if (!hasShipClass(candidate) && !storedIds.has(candidate)) return candidate;
+  }
+  return `custom_${slug}_${Date.now().toString(36)}`;
+}
+
 /** 基于当前舰种生成一份可编辑、可持久化入库的新自定义蓝图副本 */
 export function createCustomBlueprintFromBase(base: ShipClassSpec, displayName: string): ShipClassSpec {
-  const suffix = Math.random().toString(36).slice(2, 6);
   const baseCode = base.code ?? "CS";
-  const nextId = `custom_${base.id.replace(/^custom_/u, "")}_${suffix}`;
+  const nextId = generateCustomBlueprintId(base.id);
   const clone = structuredClone(base);
   return {
     ...clone,

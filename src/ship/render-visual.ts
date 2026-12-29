@@ -5,11 +5,11 @@ import { emitWake } from "../game/fx";
 import { createSelectionRing, type SelectionRing } from "../game/selection";
 import { P } from "../game/utils";
 import { worldToScene } from "../babylon";
-import { createTurret3D, getTurretSpec, type Turret3DObject, type TurretVariant } from "../weapons";
+import { createTurret3D, getTurretSpec, type Turret3DObject } from "../weapons";
 import { DEFAULT_TURRET_BARREL, DEFAULT_TURRET_RADIUS } from "./hull-spec";
 import { createShipFlags, type ShipFlagsVisual } from "./flags-3d";
 import { applyShipMaterialState, createLitShipMaterial, createShipHullMesh, createShipShadowMesh, getTurretPivotOffset } from "./model-3d";
-import { getShipClassSpec, turretRestAngle, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
+import { getShipClassSpec, resolveMountVariant, turretRestAngle, type ShipClassSpec, type ShipTurretSpec } from "./ship-class";
 import { createShipWaterlineVisual, type ShipWaterlineVisual } from "./waterline";
 import type { ShipHud, ShipHudLayer } from "./hud";
 import type { Ship } from "./ship";
@@ -267,7 +267,7 @@ function createTurret(
 ): TurretVisual {
   const classSpec = resolveClassSpec(ship);
   const restAngle = mount.facing === "aft" ? Math.PI : 0;
-  const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+  const variant = resolveMountVariant(mount);
   const turret = createTurret3D({
     name,
     scene,
@@ -406,7 +406,7 @@ export function createShipVisual(ship: Ship, scene: Scene, hudLayer: ShipHudLaye
 
   // 射程扇形：选中时显示每门炮 1 秒内可转到的扇形区域，跟随各炮当前朝向旋转，射程按各自 TurretSpec 定义
   const rangeArcs = classSpec.turrets.map((mount, index) => {
-    const variant: TurretVariant = mount.variant ?? (mount.scale >= 0.9 ? "heavy" : "light");
+    const variant = resolveMountVariant(mount);
     const range = getTurretSpec(variant).range;
     return createRangeArc(`${ship.name}_arc_${index}`, scene, range, P.turretTurnRate * (mount.turnRateScale ?? 1));
   });
