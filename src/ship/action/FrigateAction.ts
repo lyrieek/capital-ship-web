@@ -47,6 +47,7 @@ export class FrigateAction extends SmallShipAction {
   private readonly engageOrbitRadius = ENGAGE_ORBIT_RADIUS;
 
   override getDisplayState(): ActionDisplayState {
+    if (this.target && !("shipClass" in this.target)) return "shore";
     return this.holdT > 0 ? "hold" : super.getDisplayState();
   }
 
@@ -69,7 +70,7 @@ export class FrigateAction extends SmallShipAction {
   protected override onTargetChanged(ship: Ship): void {
     this.holdT = 0;
     const target = this.target;
-    if (!target) return;
+    if (!target || !("shipClass" in target)) return;
     if (Math.hypot(target.x - ship.x, target.y - ship.y) <= FAR_TARGET_DISTANCE) return;
     if (!FrigateAction.hasNearbyAlly(ship)) return;
     // 70% 概率：这 5 秒内不主动去追这个远处的敌人
@@ -92,10 +93,10 @@ export class FrigateAction extends SmallShipAction {
     return this.applyAllySpacing(ship, intent);
   }
 
-  /** 观望的提前解除条件：目标逼近、友舰走散、队友被咬 */
+  /** 观望的提前解除条件：目标转为港口、目标逼近、友舰走散、队友被咬 */
   private shouldBreakHold(ship: Ship): boolean {
     const target = this.target;
-    if (!target) return true;
+    if (!target || !("shipClass" in target)) return true;
     if (Math.hypot(target.x - ship.x, target.y - ship.y) <= HOLD_BREAK_DISTANCE) return true;
 
     const game = getGameInstance();

@@ -400,9 +400,7 @@ test.describe("海军造船局：蓝图存储、改舰辅助与动态侧视剪�
     expect(contourCustom[0].rNorm).not.toBeCloseTo(contourDefault[0].rNorm, 2);
 
     const invalidLobeSpec = structuredClone(DEFAULT_MAP_SPEC);
-    invalidLobeSpec.terrain = invalidLobeSpec.terrain.map((t, idx) =>
-      idx === 0 ? { ...t, lobes: [{ x: 0, y: 0, r: 9.9, peakHeight: 1 }] } : t,
-    );
+    invalidLobeSpec.terrain = invalidLobeSpec.terrain.map((t, idx) => (idx === 0 ? { ...t, lobes: [{ x: 0, y: 0, r: 9.9, peakHeight: 1 }] } : t));
     expect(validateMapSpec(invalidLobeSpec).ok).toBe(false);
   });
 });

@@ -55,9 +55,10 @@ export class DestroyerAction extends SmallShipAction {
   private readonly minOrbitRadius = MIN_DD_ORBIT_RADIUS;
 
   override getDisplayState(): ActionDisplayState {
+    if (this.ddMode === "disengage") return "retreat";
+    if (this.target && !("shipClass" in this.target)) return "shore";
     if (this.ddMode === "screen") return "hold";
     if (this.ddMode === "torpedoRun") return "approach";
-    if (this.ddMode === "disengage") return "retreat";
     return super.getDisplayState();
   }
 

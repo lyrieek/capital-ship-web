@@ -8,8 +8,8 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
-        "lint": "oxfmt src --check && oxlint src && tsc --noEmit",
-        "format": "oxfmt src --write",
+        "lint": "oxfmt src tests --check && oxlint src tests && tsc --noEmit && tsc -p tests/tsconfig.json --noEmit",
+        "format": "oxfmt src tests --write",
         "test": "playwright test",
         "test:headed": "playwright test --headed",
         "test:ui": "playwright test --ui"
