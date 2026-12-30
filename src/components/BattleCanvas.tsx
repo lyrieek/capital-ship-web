@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { PointerEventTypes, type Scene, type FreeCamera } from "@babylonjs/core";
 import { useTranslation } from "react-i18next";
 import { getGameInstance, initializeGame, getRestrictAreas, getGameSpeedMultiplier, clearGameInstance, toggleAutoTorpedoEnabled } from "../game/Game";
@@ -34,8 +35,9 @@ import { W, H } from "../game/utils";
 import { MIN_VIEW_H, MIN_VIEW_W } from "../game/world";
 import { fitViewport, type ViewportSize } from "../game/viewport";
 import { usePreventContextMenu } from "../hooks/use-prevent-context-menu";
-import { getMaps, type GameMap } from "../map";
+import { getMap, getMaps, type GameMap } from "../map";
 import {
+  createFleetShips,
   createRandomFleetSelection,
   DEFAULT_FLEET_SCALE,
   generateRandomTeamFleet,
@@ -716,6 +718,10 @@ export interface BattleCanvasProps {
 // 选图 → 战斗 → 结束后返回选图。战场以地图 id 为 key，换图时完整重建场景。
 // 舰队选择放在这一层，战斗结束返回选图时仍保留上一次的编队。
 export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps) {
+  const [searchParams] = useSearchParams();
+  const requestedMapId = searchParams.get("map");
+  const autoplayRequested = searchParams.get("autoplay") === "1";
+  const autoplayHandledRef = useRef<string | null>(null);
   const [battle, setBattle] = useState<{ map: GameMap; fleets: FleetShips } | null>(null);
   const [rematchSeq, setRematchSeq] = useState(0);
   const [enableDeepSea, setEnableDeepSea] = useState(() => getOceanKind() === "deep");
@@ -723,6 +729,15 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
   const [fleetScale, setFleetScale] = useState<FleetScale>(DEFAULT_FLEET_SCALE);
   const fleetBudget = getFleetBudget(fleetScale);
   const [selection, setSelection] = useState<FleetSelection>(() => createRandomFleetSelection(getFleetBudget(DEFAULT_FLEET_SCALE)));
+
+  useEffect(() => {
+    if (!autoplayRequested || !requestedMapId || autoplayHandledRef.current === requestedMapId) return;
+    const targetMap = getMap(requestedMapId);
+    if (!targetMap) return;
+    autoplayHandledRef.current = requestedMapId;
+    setBattle({ map: targetMap, fleets: createFleetShips(selection) });
+    onBattleActiveChange?.(true);
+  }, [autoplayRequested, onBattleActiveChange, requestedMapId, selection]);
 
   const rerollTeam = useCallback(
     (team: FleetTeam) => {
@@ -755,6 +770,7 @@ export default function BattleCanvas({ onBattleActiveChange }: BattleCanvasProps
     return (
       <MapSelect
         maps={getMaps()}
+        initialMapId={requestedMapId}
         selection={selection}
         fleetScale={fleetScale}
         fleetBudget={fleetBudget}

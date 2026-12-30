@@ -11,6 +11,7 @@ const TestExpanse = lazy(() => import("./playground/TestExpanse"));
 const TestWeapons = lazy(() => import("./playground/TestWeapons"));
 const TestShip = lazy(() => import("./playground/TestShip"));
 const ShipyardPage = lazy(() => import("./shipyard/ShipyardPage"));
+const MapEditorPage = lazy(() => import("./map-editor/MapEditorPage"));
 const ShipListPage = lazy(() => import("./components/ShipList"));
 
 function App() {
@@ -48,6 +49,7 @@ function App() {
     { to: "/weapons", label: t("weapons.title") },
     { to: "/ship", label: t("ship.title") },
     { to: "/shipyard", label: t("shipyard.navTitle") },
+    { to: "/map-editor", label: t("mapEditor.navTitle") },
     { to: "/ships", label: t("ships.title") },
   ];
 
@@ -85,6 +87,7 @@ function App() {
             <Route path="/weapons" element={<TestWeapons />} />
             <Route path="/ship" element={<TestShip />} />
             <Route path="/shipyard" element={<ShipyardPage />} />
+            <Route path="/map-editor" element={<MapEditorPage />} />
             <Route path="/ships" element={<ShipListPage />} />
           </Routes>
         </Suspense>

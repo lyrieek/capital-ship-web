@@ -15,6 +15,14 @@
 /** 地物类型：island-岛屿，reef-礁石，shipyard-船厂 */
 export type TerrainKind = "island" | "reef" | "shipyard";
 
+/** 构成岛屿骨架的单个控制点（归一化局部坐标，基准半径 1.0，局部 Y 向上） */
+export interface IslandLobe {
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  readonly peakHeight: number;
+}
+
 /** 全部地物类型（按渲染 / 图例展示顺序） */
 export const TERRAIN_KINDS: TerrainKind[] = ["island", "reef", "shipyard"];
 
@@ -34,6 +42,8 @@ export interface TerrainItem {
   rotation?: number;
   /** 形状种子：决定海岸线 / 岩体分布；缺省由 id 派生 */
   seed?: number;
+  /** 自定义岛屿控制点骨架（1~3 个）；缺省由 seed 自动派生 */
+  lobes?: readonly IslandLobe[];
   /** 阵营归属（船厂用于旗帜配色，缺省按位置左右推导） */
   team?: "red" | "blue";
 }

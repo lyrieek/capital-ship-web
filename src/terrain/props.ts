@@ -153,7 +153,7 @@ export function buildIslandZoneProfile(item: TerrainItem, islandRadius: number, 
   const sdfAtLocal = (lx: number, ly: number): number => {
     const rx = cosR * lx + sinR * ly;
     const ry = -sinR * lx + cosR * ly;
-    return islandSdfNormalized(rx / rWorld, -ry / rWorld, seed);
+    return islandSdfNormalized(rx / rWorld, -ry / rWorld, seed, item.lobes);
   };
 
   // 1. 决定整座岛的疏密性格与尺度倾向（疏岛 / 均衡岛 / 密林岛）
@@ -740,7 +740,7 @@ export function placeIslandProps(
     sdfAtLocal: (lx, ly) => {
       const rx = cosR * lx + sinR * ly;
       const ry = -sinR * lx + cosR * ly;
-      return islandSdfNormalized(rx / rWorld, -ry / rWorld, seed);
+      return islandSdfNormalized(rx / rWorld, -ry / rWorld, seed, item.lobes);
     },
     surfaceAt,
     tint: (spread = 0.18) => {

@@ -1,15 +1,9 @@
 // 海岸线几何与 1/2/3 点 SDF 势场：纯数学，不依赖 Babylon。
 // 3D 岛屿网格、浅滩裙边、小地图、碰撞系统、船厂落位校验都引用同一份实现，保证岸线完全同源。
 import type { TerrainSpec } from "./spec";
-import type { TerrainItem } from "./types";
+import type { IslandLobe, TerrainItem } from "./types";
 
-/** 构成岛屿骨架的单个控制点（归一化局部坐标，基准半径 1.0） */
-export interface IslandLobe {
-  readonly x: number;
-  readonly y: number;
-  readonly r: number;
-  readonly peakHeight: number;
-}
+export type { IslandLobe } from "./types";
 
 const LOBE_CACHE = new Map<number, readonly IslandLobe[]>();
 const MAX_RADIUS_CACHE = new Map<number, number>();
@@ -153,34 +147,59 @@ export function getIslandLobes(seed: number): readonly IslandLobe[] {
   return lobes;
 }
 
+/** 解析实际生效的岛屿控制点（优先使用自定义 lobes，缺省按 seed 派生） */
+export function resolveIslandLobes(seed: number, customLobes?: readonly IslandLobe[]): readonly IslandLobe[] {
+  return customLobes && customLobes.length > 0 ? customLobes : getIslandLobes(seed);
+}
+
 /**
  * 归一化局部坐标下的岛屿有符号距离（< 0 在陆地内，= 0 在岸线，> 0 在海面）。
  * 单位为 spec.radius 的倍数。
  */
-export function islandSdfNormalized(nx: number, ny: number, seed: number): number {
-  const lobes = getIslandLobes(seed);
+export function islandSdfNormalized(nx: number, ny: number, seed: number, customLobes?: readonly IslandLobe[]): number {
+  const lobes = resolveIslandLobes(seed, customLobes);
   return lobesSdf(nx, ny, lobes) + coastNoise(nx, ny, seed);
+}
+
+function estimateLobesOuterBound(lobes: readonly IslandLobe[]): number {
+  let maxR = 1.75;
+  for (const lobe of lobes) {
+    const reach = Math.hypot(lobe.x, lobe.y) + lobe.r + 0.25;
+    if (reach > maxR) maxR = reach;
+  }
+  return maxR;
 }
 
 /**
  * 岸线在指定角度上的半径（世界单位，未乘 item.scale）
  * 渲染、小地图、避让与碰撞半径共用同一个函数。
  */
-export function islandRadiusAt(angle: number, spec: TerrainSpec, seed: number): number {
+export function islandRadiusAt(angle: number, spec: TerrainSpec, seed: number, customLobes?: readonly IslandLobe[]): number {
   const ca = Math.cos(angle);
   const sa = Math.sin(angle);
-  let lo = 0.25;
-  let hi = 1.75;
-  for (let i = 0; i < 8; i++) {
+  const hasCustom = Boolean(customLobes && customLobes.length > 0);
+  let lo = 0.05;
+  let hi = hasCustom ? estimateLobesOuterBound(customLobes as readonly IslandLobe[]) : 1.75;
+  const iterations = hasCustom ? 10 : 8;
+  for (let i = 0; i < iterations; i++) {
     const mid = (lo + hi) * 0.5;
-    if (islandSdfNormalized(ca * mid, sa * mid, seed) <= 0) lo = mid;
+    if (islandSdfNormalized(ca * mid, sa * mid, seed, customLobes) <= 0) lo = mid;
     else hi = mid;
   }
   return spec.radius * ((lo + hi) * 0.5);
 }
 
 /** 缓存指定 seed 下的最大归一化外接圆半径（供 Broad-phase 快速剔除使用） */
-export function getIslandMaxRadiusRatio(seed: number): number {
+export function getIslandMaxRadiusRatio(seed: number, customLobes?: readonly IslandLobe[]): number {
+  if (customLobes && customLobes.length > 0) {
+    let maxR = 1.0;
+    for (const lobe of customLobes) {
+      const reach = Math.hypot(lobe.x, lobe.y) + lobe.r;
+      if (reach > maxR) maxR = reach;
+    }
+    return maxR + 0.14;
+  }
+
   const key = Math.floor(seed);
   const cached = MAX_RADIUS_CACHE.get(key);
   if (cached !== undefined) return cached;
@@ -198,10 +217,13 @@ export function getIslandMaxRadiusRatio(seed: number): number {
 }
 
 /** 缓存闭合岸线轮廓（归一化半径），供小地图与网格复用，避免每帧重复二分求解 */
-export function getIslandContour(seed: number, segments: number): readonly IslandContourPoint[] {
-  const key = `${Math.floor(seed)}_${segments}`;
-  const cached = CONTOUR_CACHE.get(key);
-  if (cached) return cached;
+export function getIslandContour(seed: number, segments: number, customLobes?: readonly IslandLobe[]): readonly IslandContourPoint[] {
+  const hasCustom = Boolean(customLobes && customLobes.length > 0);
+  if (!hasCustom) {
+    const key = `${Math.floor(seed)}_${segments}`;
+    const cached = CONTOUR_CACHE.get(key);
+    if (cached) return cached;
+  }
 
   const dummySpec = { kind: "island" as const, radius: 1, height: 0, solid: true, collisionRadius: 1, color: "" };
   const points: IslandContourPoint[] = [];
@@ -209,10 +231,12 @@ export function getIslandContour(seed: number, segments: number): readonly Islan
     const angle = (i / segments) * Math.PI * 2;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    const rNorm = islandRadiusAt(angle, dummySpec, seed);
+    const rNorm = islandRadiusAt(angle, dummySpec, seed, customLobes);
     points.push({ angle, cos, sin, rNorm });
   }
-  CONTOUR_CACHE.set(key, points);
+  if (!hasCustom) {
+    CONTOUR_CACHE.set(`${Math.floor(seed)}_${segments}`, points);
+  }
   return points;
 }
 
@@ -229,7 +253,7 @@ export function islandSdfWorld(item: TerrainItem, spec: TerrainSpec, worldX: num
   const lx = cos * dx + sin * dy;
   const ly = -sin * dx + cos * dy;
   // 局部 Y 轴取反与场景网格对齐
-  return islandSdfNormalized(lx / r, -ly / r, item.seed ?? 0) * r;
+  return islandSdfNormalized(lx / r, -ly / r, item.seed ?? 0, item.lobes) * r;
 }
 
 /** 世界坐标点处岛屿 SDF 的外法线单位向量（指向海面） */

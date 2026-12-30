@@ -69,7 +69,7 @@ function drawTerrain(ctx: CanvasRenderingContext2D): void {
 
     if (item.kind === "island") {
       const seed = item.seed ?? 0;
-      const contour = getIslandContour(seed, 48);
+      const contour = getIslandContour(seed, 48, item.lobes);
       const radiusScaled = spec.radius * scale;
       ctx.beginPath();
       for (let i = 0; i < contour.length; i++) {

@@ -23,6 +23,34 @@ function isValidPoint(value: unknown): value is { x: number; y: number } {
   return isRecord(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y);
 }
 
+function validateIslandLobesRaw(lobes: unknown, itemIndex: number, errors: string[]): boolean {
+  if (!Array.isArray(lobes) || lobes.length === 0 || lobes.length > 3) {
+    errors.push(`[MapSpec] terrain[${itemIndex}].lobes 必须是长度 1~3 的控制点数组`);
+    return false;
+  }
+  let ok = true;
+  for (let j = 0; j < lobes.length; j++) {
+    const l = lobes[j];
+    const invalid =
+      !isRecord(l) ||
+      !isFiniteNumber(l.x) ||
+      !isFiniteNumber(l.y) ||
+      !isFiniteNumber(l.r) ||
+      !isFiniteNumber(l.peakHeight) ||
+      Math.abs(l.x) > 2.5 ||
+      Math.abs(l.y) > 2.5 ||
+      l.r <= 0.15 ||
+      l.r > 2.0 ||
+      l.peakHeight < 0.2 ||
+      l.peakHeight > 2.2;
+    if (invalid) {
+      errors.push(`[MapSpec] terrain[${itemIndex}].lobes[${j}] 控制点参数超出有效范围`);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 function validateTerrainRaw(terrain: unknown, mapId: string, defaultSeed: number, errors: string[]): boolean {
   if (!Array.isArray(terrain)) {
     errors.push("[MapSpec] terrain 必须是数组");
@@ -64,6 +92,10 @@ function validateTerrainRaw(terrain: unknown, mapId: string, defaultSeed: number
       }
     } else if (!isFiniteNumber(item.u) || item.u < 0 || item.u > 1 || !isFiniteNumber(item.v) || item.v < 0 || item.v > 1) {
       errors.push(`[MapSpec] terrain[${i}] 归一化坐标 u/v 必须在 [0, 1] 内`);
+      structOk = false;
+    }
+
+    if (item.lobes !== undefined && !validateIslandLobesRaw(item.lobes, i, errors)) {
       structOk = false;
     }
   }

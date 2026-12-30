@@ -87,7 +87,7 @@ function computeTerrainPushSample(
   if (item.kind === "island") {
     const spec = getTerrainSpec("island");
     const minClearance = radius + 4;
-    const maxR = spec.radius * (item.scale ?? 1) * getIslandMaxRadiusRatio(item.seed ?? 0) + minClearance;
+    const maxR = spec.radius * (item.scale ?? 1) * getIslandMaxRadiusRatio(item.seed ?? 0, item.lobes) + minClearance;
     const dx = cx - item.x;
     const dy = cy - item.y;
     if (dx * dx + dy * dy > maxR * maxR) return null;

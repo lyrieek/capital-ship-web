@@ -114,7 +114,7 @@ export class TerrainField {
       if (item.kind === "island") {
         const scale = item.scale ?? 1;
         const margin = radius + this.padding + ISLAND_SHORELINE_MARGIN;
-        const maxR = spec.radius * scale * getIslandMaxRadiusRatio(item.seed ?? 0) + margin;
+        const maxR = spec.radius * scale * getIslandMaxRadiusRatio(item.seed ?? 0, item.lobes) + margin;
         const dx = x - item.x;
         const dy = y - item.y;
         if (dx * dx + dy * dy > maxR * maxR) continue;

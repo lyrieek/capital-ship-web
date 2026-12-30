@@ -1,12 +1,12 @@
 // 岛屿：用 Babylon 的真实网格生成，不用 Canvas 贴图。
 // 支持 1/2/3 点 SDF 融合轮廓、多峰山脊高度场、阶地峭壁以及由 TerrainStyle 驱动的地表色带。
 import { Color3, Mesh, type Scene, StandardMaterial, VertexData } from "@babylonjs/core";
-import { getIslandLobes, islandRadiusAt, islandSdfNormalized } from "./coastline";
+import { islandRadiusAt, islandSdfNormalized, resolveIslandLobes } from "./coastline";
 import { createSubmergedRockMesh } from "./shore-shader";
 import type { TerrainSpec } from "./spec";
 import type { RgbColor, TerrainStyle } from "./style";
 import { TROPICAL_STYLE } from "./style-tropical";
-import type { TerrainItem } from "./types";
+import type { IslandLobe, TerrainItem } from "./types";
 
 export { islandRadiusAt } from "./coastline";
 
@@ -34,7 +34,7 @@ function surfaceNoise(nx: number, ny: number, seed: number): number {
 }
 
 // 多峰高度剖面：围绕 1~3 个控制点各自隆起，并在岸线处平滑归零
-function heightAt(nx: number, ny: number, sdf: number, seed: number, style: TerrainStyle): number {
+function heightAt(nx: number, ny: number, sdf: number, seed: number, style: TerrainStyle, customLobes?: readonly IslandLobe[]): number {
   if (sdf >= 0) return 0;
 
   // 岸线内侧约 14% 半径范围为平坦滩涂/沙带，再往内迅速抬升
@@ -43,7 +43,7 @@ function heightAt(nx: number, ny: number, sdf: number, seed: number, style: Terr
   if (beachT <= 0) return 0;
   const coastEnvelope = beachT * beachT * (3 - 2 * beachT);
 
-  const lobes = getIslandLobes(seed);
+  const lobes = resolveIslandLobes(seed, customLobes);
   let peak = 0;
   for (let i = 0; i < lobes.length; i++) {
     const lobe = lobes[i];
@@ -70,16 +70,23 @@ function heightAt(nx: number, ny: number, sdf: number, seed: number, style: Terr
  * 岛屿局部坐标 (x, y) 处的地表高度（场景 z，向上为负）。
  * 返回的是「未乘 item.scale」的局部值：网格整体会被缩放，调用方需要再乘 scale。
  */
-export function islandSurfaceZ(x: number, y: number, spec: TerrainSpec, seed: number, style: TerrainStyle = TROPICAL_STYLE): number {
+export function islandSurfaceZ(
+  x: number,
+  y: number,
+  spec: TerrainSpec,
+  seed: number,
+  style: TerrainStyle = TROPICAL_STYLE,
+  customLobes?: readonly IslandLobe[],
+): number {
   const rInv = 1 / Math.max(1, spec.radius);
   const nx = x * rInv;
   const ny = y * rInv;
-  const sdf = islandSdfNormalized(nx, ny, seed);
+  const sdf = islandSdfNormalized(nx, ny, seed, customLobes);
   if (sdf >= 0) return SINK;
   const r = Math.hypot(x, y);
-  const edge = islandRadiusAt(Math.atan2(y, x), spec, seed);
+  const edge = islandRadiusAt(Math.atan2(y, x), spec, seed, customLobes);
   const t = edge > 0 ? Math.min(1, r / edge) : 1;
-  return -(spec.height * heightAt(nx, ny, sdf, seed, style) - SINK * t);
+  return -(spec.height * heightAt(nx, ny, sdf, seed, style, customLobes) - SINK * t);
 }
 
 /** 单点岛屿地貌采样（供植被/岩石生态分区、法线贴合与贴坡阴影统一复用） */
@@ -122,10 +129,10 @@ export function sampleIslandSurface(
   const toLocalScene = (x: number, y: number): [number, number] => [(cosR * x + sinR * y) * invScale, -(-sinR * x + cosR * y) * invScale];
 
   const [lx, ly] = toLocalScene(wx, wy);
-  const sdf = islandSdfNormalized(lx * rInv, ly * rInv, seed);
+  const sdf = islandSdfNormalized(lx * rInv, ly * rInv, seed, item.lobes);
   const inland = Math.max(0, -sdf);
-  const profile = sdf >= 0 ? 0 : heightAt(lx * rInv, ly * rInv, sdf, seed, style);
-  const z = islandSurfaceZ(lx, ly, spec, seed, style) * scale;
+  const profile = sdf >= 0 ? 0 : heightAt(lx * rInv, ly * rInv, sdf, seed, style, item.lobes);
+  const z = islandSurfaceZ(lx, ly, spec, seed, style, item.lobes) * scale;
 
   // 场景坐标有限差分求表面法线：+X 对应 wx+eps，+Y 对应 wy-eps（世界 Y 向下、场景 Y 向上）
   const eps = Math.max(2.5, 4.0 * scale);
@@ -133,8 +140,10 @@ export function sampleIslandSurface(
   const [lxL, lyL] = toLocalScene(wx - eps, wy);
   const [lxU, lyU] = toLocalScene(wx, wy - eps);
   const [lxD, lyD] = toLocalScene(wx, wy + eps);
-  const dzdx = ((islandSurfaceZ(lxR, lyR, spec, seed, style) - islandSurfaceZ(lxL, lyL, spec, seed, style)) * scale) / (2 * eps);
-  const dzdy = ((islandSurfaceZ(lxU, lyU, spec, seed, style) - islandSurfaceZ(lxD, lyD, spec, seed, style)) * scale) / (2 * eps);
+  const dzdx =
+    ((islandSurfaceZ(lxR, lyR, spec, seed, style, item.lobes) - islandSurfaceZ(lxL, lyL, spec, seed, style, item.lobes)) * scale) / (2 * eps);
+  const dzdy =
+    ((islandSurfaceZ(lxU, lyU, spec, seed, style, item.lobes) - islandSurfaceZ(lxD, lyD, spec, seed, style, item.lobes)) * scale) / (2 * eps);
 
   const len = Math.hypot(dzdx, dzdy, 1);
   const nx = dzdx / len;
@@ -213,8 +222,8 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
   const rInv = 1 / Math.max(1, spec.radius);
 
   // 岛心
-  const centerSdf = islandSdfNormalized(0, 0, seed);
-  const centerProfile = heightAt(0, 0, centerSdf, seed, style);
+  const centerSdf = islandSdfNormalized(0, 0, seed, item.lobes);
+  const centerProfile = heightAt(0, 0, centerSdf, seed, style, item.lobes);
   positions.push(0, 0, -spec.height * centerProfile);
   profiles.push(centerProfile);
   uvs.push(centerProfile, Math.max(0, -centerSdf));
@@ -224,13 +233,13 @@ export function createIslandMesh(name: string, scene: Scene, spec: TerrainSpec, 
     const t = ring / RINGS;
     for (let s = 0; s < SEGMENTS; s++) {
       const angle = (s / SEGMENTS) * Math.PI * 2;
-      const r = islandRadiusAt(angle, spec, seed) * t;
+      const r = islandRadiusAt(angle, spec, seed, item.lobes) * t;
       const x = Math.cos(angle) * r;
       const y = Math.sin(angle) * r;
       const nx = x * rInv;
       const ny = y * rInv;
-      const sdf = islandSdfNormalized(nx, ny, seed);
-      const profile = heightAt(nx, ny, sdf, seed, style);
+      const sdf = islandSdfNormalized(nx, ny, seed, item.lobes);
+      const profile = heightAt(nx, ny, sdf, seed, style, item.lobes);
       const z = -(spec.height * profile - SINK * t);
       positions.push(x, y, z);
       profiles.push(profile);
@@ -326,7 +335,7 @@ export function createIslandShoalMesh(name: string, scene: Scene, spec: TerrainS
   for (const ring of rings) {
     for (let s = 0; s < SEGMENTS; s++) {
       const angle = (s / SEGMENTS) * Math.PI * 2;
-      const baseR = islandRadiusAt(angle, spec, seed);
+      const baseR = islandRadiusAt(angle, spec, seed, item.lobes);
       const lobe1 = 0.5 + 0.5 * Math.cos(angle - shoalAngle);
       const lobe2 = 0.5 + 0.5 * Math.cos(angle - secondaryAngle);
       const gentleFactor = Math.min(1, Math.max(0, (lobe1 * 0.72 + lobe2 * 0.28) * islandShoalBias));
@@ -384,7 +393,7 @@ export function createIslandShoalMesh(name: string, scene: Scene, spec: TerrainS
   const rockBaseColor = toColor3(pal.rock).scale(0.56);
   for (let i = 0; i < rockCount; i++) {
     const angle = i < 2 ? shoalAngle + (rng() - 0.5) * 1.5 : rng() * Math.PI * 2;
-    const baseR = islandRadiusAt(angle, spec, seed);
+    const baseR = islandRadiusAt(angle, spec, seed, item.lobes);
     const outFactor = 1.03 + rng() * 0.22;
     const dist = baseR * outFactor;
     const rx = spec.radius * (0.045 + rng() * 0.055);

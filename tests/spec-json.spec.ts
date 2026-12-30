@@ -3,12 +3,32 @@ import {
   ARCHIPELAGO_MAP_SPEC,
   DEFAULT_MAP_SPEC,
   STRAIT_MAP_SPEC,
+  getMap,
   getMaps,
+  hasMap,
+  isBuiltinMap,
   parseGameMap,
   parseMapSpec,
   serializeMapSpec,
+  unregisterMap,
   validateMapSpec,
 } from "../src/map";
+import {
+  autoFixMapIssues,
+  cloneMapSpec,
+  createCustomMapFromBase,
+  deleteCustomMap,
+  estimateMapMetrics,
+  exportMapJson,
+  findSmartTerrainPlacement,
+  getIslandSkeletonPoints,
+  importMapJson,
+  mirrorRedToBlue,
+  nextSeedWithSameSkeleton,
+  removeTerrainAt,
+  saveCustomMap,
+  setIslandSkeletonPoints,
+} from "../src/map-editor";
 import { analyzeShipTurretArcs, checkShipDeckInterference, resolveAutoTurretPedestals, resolveTurretElevation } from "../src/ship/deck-layout";
 import {
   SHIP_CLASS_IDS,
@@ -30,6 +50,7 @@ import {
   saveCustomBlueprint,
 } from "../src/shipyard/blueprint-store";
 import { autoFixDeckConflict, findSmartTurretMount } from "../src/shipyard/shipyard-helpers";
+import { getIslandContour } from "../src/terrain/coastline";
 import { buildShipSideSvgMarkup, getShipSideSpec } from "../src/components/ship-side-svg";
 
 function withTurretPatch(spec: ShipClassSpec, index: number, patch: Partial<ShipTurretSpec>): ShipClassSpec {
@@ -264,5 +285,124 @@ test.describe("海军造船局：蓝图存储、改舰辅助与动态侧视剪�
     const svg = buildShipSideSvgMarkup(custom.id, "#9cc9ff", "#2a5d99");
     expect(svg.startsWith("<svg ")).toBe(true);
     expect(deleteCustomBlueprint(custom.id)).toBe(true);
+  });
+
+  test("海图局阶段 1：自定义海图注册/注销、名称简介无损往返、导入自动改名与指标延迟缓存", () => {
+    // 内置海图受保护，不可覆盖或注销
+    expect(isBuiltinMap("default")).toBe(true);
+    expect(unregisterMap("default")).toBe(false);
+    expect(saveCustomMap(DEFAULT_MAP_SPEC).ok).toBe(false);
+
+    // 基于内置海图派生自定义副本，连续派生不叠加随机后缀
+    const first = createCustomMapFromBase(DEFAULT_MAP_SPEC, "自定义双子岛", "测试用自定义简介");
+    const second = createCustomMapFromBase(first, "二次派生双子岛");
+    expect(first.id).toMatch(/^custom_default_[a-z0-9]{4,8}$/u);
+    expect(second.id).toMatch(/^custom_default_[a-z0-9]{4,8}$/u);
+    expect(second.id).not.toBe(first.id);
+
+    // 保存后自动注册进 mapManager，且 name / description 无损往返
+    const saved = saveCustomMap(first);
+    expect(saved.ok).toBe(true);
+    expect(hasMap(first.id)).toBe(true);
+    const registered = getMap(first.id);
+    expect(registered?.name).toBe("自定义双子岛");
+    expect(registered?.description).toBe("测试用自定义简介");
+    expect(cloneMapSpec(first.id)).toEqual(first);
+
+    // 导入内置海图 JSON 时自动转为自定义海图 id
+    const exportedBuiltin = exportMapJson(STRAIT_MAP_SPEC);
+    const importedAsCopy = importMapJson(exportedBuiltin);
+    expect(importedAsCopy.id).not.toBe("strait");
+    expect(importedAsCopy.id.startsWith("custom_")).toBe(true);
+
+    // 指标估算与延迟 jsonBytes 缓存
+    const freshClone = structuredClone(DEFAULT_MAP_SPEC);
+    const fastMetrics = estimateMapMetrics(freshClone, false);
+    expect(fastMetrics.islandCount).toBe(2);
+    expect(fastMetrics.reefCount).toBe(6);
+    expect(fastMetrics.shipyardCount).toBe(2);
+    expect(fastMetrics.zoneCount).toBe(2);
+    expect(fastMetrics.landCoveragePct).toBeGreaterThan(0);
+    expect(fastMetrics.openWaterPct).toBeCloseTo(100 - fastMetrics.landCoveragePct, 5);
+    expect(fastMetrics.spawnDistance).toBeGreaterThan(500);
+    expect(fastMetrics.jsonBytes).toBe(0);
+
+    const fullMetrics = estimateMapMetrics(freshClone, true);
+    expect(fullMetrics.jsonBytes).toBeGreaterThan(200);
+    expect(estimateMapMetrics(freshClone, false).jsonBytes).toBe(fullMetrics.jsonBytes);
+
+    // 删除自定义海图后从全局注册表注销
+    expect(deleteCustomMap(first.id)).toBe(true);
+    expect(hasMap(first.id)).toBe(false);
+  });
+
+  test("海图局阶段 3：智能新增岛/礁/贴岸船厂、安全删岛级联清理与一键修复冲突", () => {
+    expect(getIslandSkeletonPoints(0)).toBe(1);
+    expect(getIslandSkeletonPoints(1)).toBe(2);
+    expect(getIslandSkeletonPoints(2)).toBe(3);
+
+    // 岛屿 1/2/3 点骨架切换与同点型换形态
+    expect(getIslandSkeletonPoints(setIslandSkeletonPoints(27, 1))).toBe(1);
+    expect(getIslandSkeletonPoints(setIslandSkeletonPoints(20, 2))).toBe(2);
+    expect(getIslandSkeletonPoints(setIslandSkeletonPoints(21, 3))).toBe(3);
+    const next3Pt = nextSeedWithSameSkeleton(22);
+    expect(next3Pt).not.toBe(22);
+    expect(getIslandSkeletonPoints(next3Pt)).toBe(3);
+
+    // 1) 智能新增岛屿、礁石、船厂均保持整张海图校验通过
+    let draft = structuredClone(DEFAULT_MAP_SPEC);
+    const newIsland = findSmartTerrainPlacement(draft, "island");
+    draft = { ...draft, terrain: [...draft.terrain, newIsland] };
+    expect(validateMapSpec(draft).ok).toBe(true);
+
+    const newReef = findSmartTerrainPlacement(draft, "reef");
+    draft = { ...draft, terrain: [...draft.terrain, newReef] };
+    expect(validateMapSpec(draft).ok).toBe(true);
+
+    const newShipyard = findSmartTerrainPlacement(draft, "shipyard");
+    draft = { ...draft, terrain: [...draft.terrain, newShipyard] };
+    expect(validateMapSpec(draft).ok).toBe(true);
+
+    // 2) 安全删除宿主岛屿时，自动清理挂载其上的 attachTo 船厂
+    const islandIdx = draft.terrain.findIndex((t) => t.id === newIsland.id);
+    const afterRemove = removeTerrainAt(draft, islandIdx);
+    expect(afterRemove.terrain.some((t) => t.attachTo === newIsland.id)).toBe(false);
+
+    // 3) 破坏限制区边界与出生点越界 -> 一键自动修复通过校验
+    const brokenZone = structuredClone(DEFAULT_MAP_SPEC);
+    brokenZone.zones = brokenZone.zones.map((z, idx) =>
+      idx === 0 ? { ...z, bounds: { minX: -200, maxX: 900, minY: 0, maxY: 1600 }, spawn: { x: 1800, y: 1200 } } : z,
+    );
+    expect(validateMapSpec(brokenZone).ok).toBe(false);
+    const fixed = autoFixMapIssues(brokenZone);
+    expect(fixed.fixed).toBe(true);
+    expect(validateMapSpec(fixed.spec).ok).toBe(true);
+
+    // 4) 阶段 4：中心对称镜像（红 -> 蓝）自动对称生成蓝方岛屿、船厂与限制区且整图校验通过
+    const mirrored = mirrorRedToBlue(DEFAULT_MAP_SPEC);
+    expect(validateMapSpec(mirrored).ok).toBe(true);
+    expect(mirrored.terrain.some((t) => t.kind === "shipyard" && t.team === "blue")).toBe(true);
+    expect(mirrored.terrain.some((t) => t.id === "red_base_mirror")).toBe(true);
+
+    // 5) 自定义岛屿控制点（lobes）：JSON 无损往返、非法范围拦截与轮廓几何联动
+    const customLobes = [
+      { x: -0.6, y: 0.1, r: 0.72, peakHeight: 1.2 },
+      { x: 0.65, y: -0.15, r: 0.58, peakHeight: 0.85 },
+    ];
+    const sculptedSpec = structuredClone(DEFAULT_MAP_SPEC);
+    sculptedSpec.terrain = sculptedSpec.terrain.map((t, idx) => (idx === 0 ? { ...t, lobes: customLobes } : t));
+    const sculptedJson = serializeMapSpec(sculptedSpec);
+    const restoredSculpted = parseMapSpec(sculptedJson);
+    expect(restoredSculpted.terrain[0].lobes).toEqual(customLobes);
+
+    const contourDefault = getIslandContour(2, 24);
+    const contourCustom = getIslandContour(2, 24, customLobes);
+    expect(contourCustom[0].rNorm).not.toBeCloseTo(contourDefault[0].rNorm, 2);
+
+    const invalidLobeSpec = structuredClone(DEFAULT_MAP_SPEC);
+    invalidLobeSpec.terrain = invalidLobeSpec.terrain.map((t, idx) =>
+      idx === 0 ? { ...t, lobes: [{ x: 0, y: 0, r: 9.9, peakHeight: 1 }] } : t,
+    );
+    expect(validateMapSpec(invalidLobeSpec).ok).toBe(false);
   });
 });

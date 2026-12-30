@@ -19,6 +19,16 @@ export class MapManager {
     return this.maps.get(id);
   }
 
+  /** 判断某 id 地图是否已注册 */
+  has(id: string): boolean {
+    return this.maps.has(id);
+  }
+
+  /** 从注册表注销指定 id 的地图 */
+  unregister(id: string): boolean {
+    return this.maps.delete(id);
+  }
+
   /** 所有已注册地图，按注册顺序返回 */
   getAll(): GameMap[] {
     return [...this.maps.values()];

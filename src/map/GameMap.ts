@@ -69,6 +69,10 @@ export class GameMap {
   readonly nameKey: string;
   /** 地图简介的 i18n key */
   readonly descriptionKey: string;
+  /** 自定义地图直显名称（无 i18n key 时使用） */
+  readonly name?: string;
+  /** 自定义地图直显简介（无 i18n key 时使用） */
+  readonly description?: string;
   /** 限制区（红蓝双方；已自动回填同阵营地形船厂坐标） */
   readonly zones: readonly MapZone[];
   /** 原始限制区声明（保留供 toSpec 无损导出） */
@@ -88,10 +92,14 @@ export class GameMap {
     terrain: readonly TerrainPlacement[],
     terrainStyle: TerrainStyle = TROPICAL_STYLE,
     defaultSeed = 1,
+    name?: string,
+    description?: string,
   ) {
     this.id = id;
     this.nameKey = nameKey;
     this.descriptionKey = descriptionKey;
+    this.name = name;
+    this.description = description;
     this.rawZones = zones.map((zone) => cloneZone(zone));
     this.terrain = terrain.map((item) => ({ ...item }));
     this.terrainStyle = terrainStyle;
@@ -102,7 +110,17 @@ export class GameMap {
 
   /** 由纯数据 MapSpec 构造并校验 GameMap 实例 */
   static fromSpec(spec: MapSpec): GameMap {
-    return new GameMap(spec.id, spec.nameKey, spec.descriptionKey, spec.zones, spec.terrain, getTerrainStyle(spec.styleId), spec.defaultSeed);
+    return new GameMap(
+      spec.id,
+      spec.nameKey,
+      spec.descriptionKey,
+      spec.zones,
+      spec.terrain,
+      getTerrainStyle(spec.styleId),
+      spec.defaultSeed,
+      spec.name,
+      spec.description,
+    );
   }
 
   /** 导出为 100% JSON 可序列化的纯数据 MapSpec */
@@ -113,6 +131,8 @@ export class GameMap {
       id: this.id,
       nameKey: this.nameKey,
       descriptionKey: this.descriptionKey,
+      ...(this.name === undefined ? {} : { name: this.name }),
+      ...(this.description === undefined ? {} : { description: this.description }),
       styleId,
       defaultSeed: this.defaultSeed,
       zones: this.rawZones.map((zone) => cloneZone(zone)),

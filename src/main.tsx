@@ -5,8 +5,10 @@ import App from "./App";
 import "./styles.css";
 import "./i18n";
 import { hydrateCustomBlueprints } from "./shipyard/blueprint-store";
+import { hydrateCustomMaps } from "./map-editor/map-store";
 
 hydrateCustomBlueprints();
+hydrateCustomMaps();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

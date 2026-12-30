@@ -2,7 +2,7 @@
 // 岛礁摆位使用归一化坐标（u/v），与具体世界尺寸解耦；
 // 船厂等岸线设施支持通过 attachTo + coastAngleDeg 极坐标自动贴合目标岛屿海岸线（亦兼容显式 u/v/rotation）。
 import { resolveShipyardOnIslandCoast } from "./coast-attach";
-import type { TerrainItem, TerrainKind } from "./types";
+import type { IslandLobe, TerrainItem, TerrainKind } from "./types";
 
 /** 地形摆位定义：支持绝对归一化坐标（u/v）或相对岛屿岸线锚定（attachTo + coastAngleDeg） */
 export interface TerrainPlacement {
@@ -22,6 +22,8 @@ export interface TerrainPlacement {
   scale?: number;
   /** 形状种子，缺省按出现顺序派生 */
   seed?: number;
+  /** 自定义岛屿控制点骨架（1~3 个）；缺省由 seed 自动派生 */
+  lobes?: readonly IslandLobe[];
   /** 绕 Z 轴旋转（弧度；使用 attachTo 时自动由岸线外法线解算） */
   rotation?: number;
   /** 阵营归属（船厂旗帜配色，缺省按 x < W/2 归红方、否则蓝方） */
@@ -138,6 +140,7 @@ export function createTerrainItems(
       y,
       scale: placement.scale ?? 1,
       seed: placement.seed ?? derivedSeed,
+      ...(placement.lobes && placement.lobes.length > 0 ? { lobes: placement.lobes.map((l) => ({ ...l })) } : {}),
       rotation: placement.rotation ?? 0,
       team: placement.team ?? (placement.kind === "shipyard" ? (placement.u < 0.5 ? "red" : "blue") : undefined),
     };

@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { GameMap } from "../map";
 import { getTerrainSpec } from "../terrain/spec";
 import { createTerrainItems } from "../terrain/layout";
 import { getIslandContour } from "../terrain/coastline";
+import type { IslandLobe } from "../terrain/types";
 import { WORLD_H, WORLD_W } from "../game/world";
 import { createFleetShips, FLEET_SCALE_ORDER, type FleetScale, type FleetSelection, type FleetShips, type FleetTeam } from "../game/fleet";
 import FleetPicker from "./FleetPicker";
@@ -14,6 +15,7 @@ const GRID_STEPS_Y = 5;
 
 export interface MapSelectProps {
   maps: readonly GameMap[];
+  initialMapId?: string | null;
   selection: FleetSelection;
   fleetScale: FleetScale;
   fleetBudget: number;
@@ -29,8 +31,8 @@ export interface MapSelectProps {
 
 const ISLAND_CONTOUR_SEGMENTS = 48;
 
-function buildIslandPolygonPoints(x: number, y: number, radius: number, seed: number, rotation: number): string {
-  const contour = getIslandContour(seed, ISLAND_CONTOUR_SEGMENTS);
+function buildIslandPolygonPoints(x: number, y: number, radius: number, seed: number, rotation: number, lobes?: readonly IslandLobe[]): string {
+  const contour = getIslandContour(seed, ISLAND_CONTOUR_SEGMENTS, lobes);
   const cosR = Math.cos(rotation);
   const sinR = Math.sin(rotation);
   const coords: string[] = [];
@@ -56,7 +58,7 @@ function MapTerrain({ map }: { map: GameMap }) {
         const spec = getTerrainSpec(item.kind);
         const radius = spec.radius * (item.scale ?? 1);
         if (item.kind === "island") {
-          const points = buildIslandPolygonPoints(item.x, item.y, radius, item.seed ?? 0, item.rotation ?? 0);
+          const points = buildIslandPolygonPoints(item.x, item.y, radius, item.seed ?? 0, item.rotation ?? 0, item.lobes);
           return <polygon key={item.id} points={points} fill={minimapLand} stroke={minimapShore} strokeWidth={14} strokeLinejoin="round" />;
         }
         if (item.kind === "shipyard") {
@@ -111,6 +113,7 @@ function MapPreview({ map }: { map: GameMap }) {
 
 export default function MapSelect({
   maps,
+  initialMapId,
   selection,
   fleetScale,
   fleetBudget,
@@ -124,7 +127,17 @@ export default function MapSelect({
   onSelect,
 }: MapSelectProps) {
   const { t } = useTranslation();
-  const [selectedMapId, setSelectedMapId] = useState<string | null>(() => maps[0]?.id ?? null);
+  const [selectedMapId, setSelectedMapId] = useState<string | null>(() => {
+    if (initialMapId && maps.some((map) => map.id === initialMapId)) return initialMapId;
+    return maps[0]?.id ?? null;
+  });
+
+  useEffect(() => {
+    if (initialMapId && maps.some((map) => map.id === initialMapId)) {
+      setSelectedMapId(initialMapId);
+    }
+  }, [initialMapId, maps]);
+
   const selectedMap = maps.find((map) => map.id === selectedMapId) ?? maps[0] ?? null;
 
   const totalShips = selection.red.length + selection.blue.length;
@@ -166,8 +179,8 @@ export default function MapSelect({
                 {isSelected ? <span className="map-card-badge">{t("mapSelect.selected")}</span> : null}
               </div>
               <div className="map-card-body">
-                <h3>{t(map.nameKey)}</h3>
-                <p className="map-card-description">{t(map.descriptionKey)}</p>
+                <h3>{map.name ?? t(map.nameKey, { defaultValue: map.id })}</h3>
+                <p className="map-card-description">{map.description ?? t(map.descriptionKey, { defaultValue: "" })}</p>
                 <div className="map-card-stats">
                   <span>{t("mapSelect.islandCount", { count: islandCount })}</span>
                   <span>{t("mapSelect.reefCount", { count: reefCount })}</span>
